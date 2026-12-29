@@ -27,6 +27,9 @@ const PERSON = { first: 'Riley', last: 'Sample', familyLast: 'Sample', name: 'Ri
 let rich = true;
 let uploads = 0;
 let saves: any[] = [];
+/** What a bot asked about the newsletter, as the server tells an owner, and what the owner answered. */
+let ask: Record<string, unknown> | null = null;
+let answers: { path: string; body: any }[] = [];
 let draft = { id: DRAFT, brand: 'lvlup', subject: 'Spring news', html: '<p>Hello {first}, welcome back to class.</p>', preheader: '', status: 'draft', audience: { locationIds: ['verona'], includeMembers: true } };
 const PNG = Buffer.from(samplePng({ width: 800, height: 400 }));
 
@@ -63,6 +66,12 @@ const server = createServer(async (req, res) => {
     // The real cleaner: what comes back is what the database would hold.
     draft = { ...draft, subject: body.subject, html: sanitizeNewsletterHtml(body.html), preheader: body.preheader ?? draft.preheader };
     return json({ draft, saved: true });
+  }
+  if (path === `/v1/newsletters/${DRAFT}/bot-send`) return json({ request: ask });
+  if (path.startsWith(`/v1/newsletters/${DRAFT}/bot-send/`) && req.method === 'POST') {
+    answers.push({ path, body: JSON.parse(Buffer.concat(parts).toString()) });
+    ask = null;
+    return json(path.endsWith('/approve') ? { approved: true, queued: true, recipientCount: 42, remaining: 0 } : { declined: true, sent: false });
   }
   if (path.startsWith('/v1/')) return json({ draft });
   const file = new URL('.' + path, ROOT);
@@ -478,6 +487,42 @@ test('a newsletter a bot wrote says so, and its preview line can be read and cha
   await run(`(() => { const s = document.getElementById('nl-subject'); s.value = 'Spring news!'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await saved();
   assert.equal('preheader' in saves.at(-1), false);
+});
+
+test('a bot asked to send: the owner reads the box, taps Approve, and says yes once more on the page, on an iPad and on a phone', { skip }, async () => {
+  for (const screen of [{ width: 1180, height: 820, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+    ask = { id: '00000000-0000-4000-8000-0000000000a1', bot: 'Herald', asked: 'Tue, Dec 29 at 4:10 PM', askedCount: 42, state: 'waiting', words: '', hash: 'abc123', recipientCount: 42, familyCount: 30, heldCount: 3, schools: ['Verona'] };
+    answers = [];
+    await open('<p>Hello {first}, camp starts Monday.</p>', true, { botPrepared: true, botAsksToSend: true }, screen);
+    await until(`!!document.getElementById('nl-bot-ask')`);
+    const words = await run(`document.getElementById('nl-bot-ask').innerText.replace(/\\s+/g, ' ')`);
+    assert.match(words, /A bot asks to send this newsletter\. The key “Herald” asked on Tue, Dec 29 at 4:10 PM\. Nothing has been sent\. It goes to 42 addresses at Verona\./);
+    // The box is above the subject, fits the screen, and its buttons are big enough for a finger.
+    const [boxAt, subjectAt] = [await box('#nl-bot-ask'), await box('#nl-subject')];
+    assert.ok(boxAt.y < subjectAt.y, 'the owner reads it first');
+    assert.ok(boxAt.w <= screen.width, `the box is ${boxAt.w} wide on a ${screen.width} screen`);
+    assert.equal(await run(`document.documentElement.scrollWidth <= window.innerWidth`), true, 'nothing to scroll sideways');
+    for (const act of ['bot-ask-approve', 'bot-ask-no']) assert.ok((await box(`[data-nl="${act}"]`)).h >= 44, act);
+    if (process.env.NL_ASK_SHOTS) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      (await import('node:fs')).writeFileSync(join(process.env.NL_ASK_SHOTS, `bot-ask-${screen.width}.png`), Buffer.from(shot.data, 'base64'));
+    }
+
+    await clickAt('[data-nl="bot-ask-approve"]');
+    await until(`!!document.querySelector('[data-nl="bot-ask-yes"]')`);
+    assert.deepEqual(answers, [], 'the first tap sends nothing');
+    assert.equal(await run(`document.querySelector('[data-nl="bot-ask-yes"]').innerText`), 'Yes, send to 42 addresses');
+    assert.ok((await box('[data-nl="bot-ask-yes"]')).h >= 44);
+    if (process.env.NL_ASK_SHOTS) {
+      await run(`document.getElementById('nl-bot-ask').scrollIntoView({ block: 'start' })`);
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      (await import('node:fs')).writeFileSync(join(process.env.NL_ASK_SHOTS, `bot-ask-sure-${screen.width}.png`), Buffer.from(shot.data, 'base64'));
+    }
+    await clickAt('[data-nl="bot-ask-yes"]');
+    await until(`!document.getElementById('nl-bot-ask')`);
+    assert.deepEqual(answers, [{ path: `/v1/newsletters/${DRAFT}/bot-send/approve`, body: { confirm: true, requestId: '00000000-0000-4000-8000-0000000000a1', hash: 'abc123', recipientCount: 42 } }]);
+  }
+  ask = null;
 });
 
 test('an old newsletter opened with the new tools on is not rewritten', { skip }, async () => {

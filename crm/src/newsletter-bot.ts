@@ -11,7 +11,9 @@
  *   PUT   /v1/bot/newsletters/images           upload one picture (the bytes, as the studio does)
  *   POST  /v1/bot/newsletters/:id/preview      the email as it will be sent, in HTML and plain text
  *   POST  /v1/bot/newsletters/:id/test         one test copy, to the person who made the key
- *   POST  /v1/bot/newsletters/:id/send         to families. Refused while newsletter_bot_send is off
+ *   POST  /v1/bot/newsletters/:id/send         ask for it to go to families. Refused while newsletter_bot_send
+ *                                              is off. With it on, nothing is sent either: an owner has to approve
+ *                                              this exact newsletter in the studio (src/newsletter-bot-approval.ts)
  *
  * A newsletter made here is an ordinary studio draft: a person opens it in the studio, changes it
  * and sends it. What a bot reads back is that same draft, whatever the person changed.
@@ -19,7 +21,6 @@
  * A key sees only the newsletters it made. It reads no family's name or address: a preview is
  * filled in for a made-up person and gives counts only.
  */
-import { createHash } from 'node:crypto';
 import { auditBot, botAsStaff, botCan, type BotActor } from './bot-auth.ts';
 import { SIDE_LOCATIONS, type Side } from './brand-side.ts';
 import { PICTURE_MAX, savePicture } from './email-pictures.ts';
@@ -27,10 +28,11 @@ import { isValidEmail } from './email-send.ts';
 import { CrmError } from './errors.ts';
 import { audienceOptions, planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } from './newsletter-audience.ts';
 import { BLOCK_TYPES, COLUMN_WIDTH, DOC_LIMITS, IMAGE_MIN_WIDTH, NAME_TAGS, NEWSLETTER_DOC_VERSION, parseBlocks, readDoc, type NewsletterBlock, type Problem } from './newsletter-doc.ts';
+import { askBotSend, BOT_ASKS_A_DAY, BOT_SENDS_A_DAY, botSendState, latestBotSendAsk, previewHash, sideName, sidesOfBot, storedAudience } from './newsletter-bot-approval.ts';
 import { NEWSLETTER_BOT_FLAG, NEWSLETTER_BOT_SEND_FLAG, newsletterStudioOn, newsletterSwitchOn } from './newsletter-flag.ts';
 import { cidForImage, deliveredParts } from './newsletter-render.ts';
 import { imageIdsInHtml, NEWSLETTER_FONTS, newsletterPlainText } from './newsletter-sanitize.ts';
-import { queueNewsletterSend, readHtml, sendNewsletterTest } from './newsletter-studio.ts';
+import { readHtml, sendNewsletterTest } from './newsletter-studio.ts';
 import { emailChannelEnabled, outboundRestricted, type OutboundDeps, type OutboundEnv } from './outbound.ts';
 import { isUuid, type SqlPool } from './query.ts';
 
@@ -61,21 +63,21 @@ export function isBotNewsletterImageUpload(method: string, parts: string[]): boo
 
 /**
  * The most one key may do in 24 hours. A model that loops must not fill the database with pictures,
- * the owner's inbox with tests, or a family's inbox with newsletters.
+ * the owner's inbox with tests or with asks, or a family's inbox with newsletters. `sends` are the
+ * newsletters an owner approved, and `sendRequests` the times the key asked (newsletter-bot-approval.ts).
  */
-export const BOT_DAY_LIMITS = { pictures: 40, newsletters: 30, tests: 20, sends: 2 } as const;
+export const BOT_DAY_LIMITS = { pictures: 40, newsletters: 30, tests: 20, sends: BOT_SENDS_A_DAY, sendRequests: BOT_ASKS_A_DAY } as const;
 
-async function underDayLimit(pool: SqlPool, bot: BotActor, what: keyof typeof BOT_DAY_LIMITS): Promise<void> {
+async function underDayLimit(pool: SqlPool, bot: BotActor, what: 'pictures' | 'newsletters' | 'tests'): Promise<void> {
   const sql = what === 'pictures' ? `select count(*)::int as n from newsletter_studio_images where created_by = $1 and created_at > now() - interval '24 hours'`
     : what === 'newsletters' ? `select count(*)::int as n from newsletter_studio_drafts where created_by = $1 and created_at > now() - interval '24 hours'`
-    : `select count(*)::int as n from crm_bot_audit where bot_id = $1 and action = '${what === 'tests' ? 'bot_newsletter_test' : 'bot_newsletter_send'}' and at > now() - interval '24 hours'`;
+    : `select count(*)::int as n from crm_bot_audit where bot_id = $1 and action = 'bot_newsletter_test' and at > now() - interval '24 hours'`;
   const used = Number((await pool.query(sql, [what === 'pictures' || what === 'newsletters' ? bot.email : bot.id])).rows[0]?.n || 0);
   if (used < BOT_DAY_LIMITS[what]) return;
   const said = {
     pictures: `This key uploaded ${used} pictures in the last 24 hours, and ${BOT_DAY_LIMITS.pictures} is the most. Use a picture that is already uploaded, or wait.`,
     newsletters: `This key made ${used} newsletters in the last 24 hours, and ${BOT_DAY_LIMITS.newsletters} is the most. Change one it already made with PATCH, or wait.`,
     tests: `This key sent ${used} tests in the last 24 hours, and ${BOT_DAY_LIMITS.tests} is the most. Use the preview to check the newsletter, or wait.`,
-    sends: `This key sent ${used} newsletters to families in the last 24 hours, and ${BOT_DAY_LIMITS.sends} is the most. A person can send this one from the studio.`,
   }[what];
   throw new CrmError(429, 'bot_day_limit', said);
 }
@@ -97,14 +99,6 @@ function refuse(problems: Problem[]): Answer {
       },
     },
   };
-}
-
-function sidesOfBot(bot: BotActor): Side[] {
-  return (['lvlup', 'goninja'] as Side[]).filter(side => SIDE_LOCATIONS[side].some(id => bot.locationIds.includes(id)));
-}
-
-function sideName(side: string): string {
-  return side === 'goninja' ? 'Go Ninja' : 'LVLUP';
 }
 
 /** The side a newsletter is for. A key with schools on one side only can leave it out. */
@@ -159,27 +153,6 @@ function readBotAudience(value: unknown, bot: BotActor, brand: Side, problems: P
   } catch (err) {
     problems.push({ at: 'audience', problem: err instanceof CrmError ? err.message : 'The audience could not be read.' });
     return null;
-  }
-}
-
-/** The stored audience checked again before anything is counted or sent: a person may have changed it. */
-function storedAudience(draft: Row, bot: BotActor): { audience: NewsletterAudience } | { problems: Problem[] } {
-  const brand = draft.brand === 'goninja' ? 'goninja' : 'lvlup';
-  const stored = (draft.audience || {}) as Record<string, unknown>;
-  const problems: Problem[] = [];
-  if (!sidesOfBot(bot).includes(brand)) problems.push({ at: 'brand', problem: `This key has no ${sideName(brand)} school, so it cannot preview or send a ${sideName(brand)} newsletter.` });
-  const schools = (Array.isArray(stored.locationIds) ? stored.locationIds.map(String) : []);
-  for (const id of schools) {
-    if (!bot.locationIds.includes(id) || !SIDE_LOCATIONS[brand].includes(id)) {
-      problems.push({ at: 'audience.locationIds', problem: `The audience names ${SCHOOL_NAMES[id] || id.slice(0, 40)}, which is not a ${sideName(brand)} school of this key. Send "audience" again with this key's schools.` });
-    }
-  }
-  if (problems.length) return { problems };
-  const mine = SIDE_LOCATIONS[brand].filter(id => bot.locationIds.includes(id));
-  try {
-    return { audience: readAudience({ ...stored, locationIds: schools.length ? schools : mine }, botAsStaff(bot)) };
-  } catch (err) {
-    return { problems: [{ at: 'audience', problem: err instanceof CrmError ? err.message : 'The audience could not be read.' }] };
   }
 }
 
@@ -238,13 +211,6 @@ function pictureAdvice(width: number, height: number): string[] {
   return advice;
 }
 
-/** A mark of exactly what was previewed: the words, the look and who it is for. A send must name it. */
-function previewHash(draft: Row, audience: NewsletterAudience): string {
-  return createHash('sha256')
-    .update(JSON.stringify([String(draft.brand), String(draft.subject || ''), String(draft.preheader || ''), String(draft.html || ''), audience]))
-    .digest('hex').slice(0, 32);
-}
-
 function heldCounts(held: { reason: string }[]): { reason: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const row of held) counts.set(row.reason, (counts.get(row.reason) || 0) + 1);
@@ -296,7 +262,11 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
           brands: sidesOfBot(bot),
           canDraft: botOn,
           canTest: botOn && bot.scopes.includes('newsletter.test'),
-          canSendToFamilies: sendOn && bot.scopes.includes('newsletter.send'),
+          // A key never sends to families by itself. With the switch on and the action on the key it may ask,
+          // and an owner approves the exact newsletter in the studio.
+          canSendToFamilies: false,
+          canAskToSend: sendOn && bot.scopes.includes('newsletter.send'),
+          sendNeedsOwnerApproval: true,
         },
         blocks: BLOCK_TYPES,
         fonts: Object.keys(NEWSLETTER_FONTS),
@@ -363,7 +333,8 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
 
   if (method === 'GET' && parts.length === 4) {
     await auditBot(pool, bot, 'bot_newsletter_read', null, 'newsletter_draft', String(draft.id));
-    return { status: 200, body: { newsletter: asDoc(draft) } };
+    // Where an ask to send it stands: waiting, approved, declined, or changed since (ask again).
+    return { status: 200, body: { newsletter: asDoc(draft), sendRequest: botSendState(draft, bot, await latestBotSendAsk(pool, String(draft.id))) } };
   }
 
   if (method === 'PATCH' && parts.length === 4) {
@@ -400,7 +371,8 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
     )).rows[0];
     if (!row) throw new CrmError(409, 'not_editable', 'This newsletter was sent or scheduled a moment ago. It can no longer be changed.');
     await auditBot(pool, bot, 'bot_newsletter_save', null, 'newsletter_draft', String(draft.id));
-    return { status: 200, body: { newsletter: asDoc(row), saved: true, sent: false } };
+    // An ask made before this change is for the newsletter as it was. It reads "changed" now.
+    return { status: 200, body: { newsletter: asDoc(row), saved: true, sent: false, sendRequest: botSendState(row, bot, await latestBotSendAsk(pool, String(draft.id))) } };
   }
 
   if (method === 'POST' && fourth === 'preview' && parts.length === 5) {
@@ -483,17 +455,20 @@ export async function handleBotNewsletters(input: NewsletterBotInput): Promise<A
     if (Number(body.recipientCount) !== plan.recipientCount) {
       throw new CrmError(409, 'audience_changed', `Send "recipientCount" with the number the preview gave. The audience is ${plan.recipientCount} people now. Preview again if that is not the number you expect.`);
     }
-    await underDayLimit(pool, bot, 'sends');
-    // The same request sent twice, by a retry or by two at once, must be one send. Both get the same
-    // send id here, and the send path gives each address only one copy for one send id.
-    const claimed = (await pool.query(
-      `update newsletter_studio_drafts set send_id = coalesce(send_id, gen_random_uuid()) where id = $1 and status = 'draft' returning *`,
-      [draft.id],
-    )).rows[0];
-    if (!claimed) throw new CrmError(409, 'already_sent', 'This newsletter is already scheduled, queued, or sent.');
-    const queued = await queueNewsletterSend(input, staff, claimed, stored.audience);
-    await auditBot(pool, bot, 'bot_newsletter_send', stored.audience.locationIds[0], 'newsletter_draft', String(draft.id), { hash, recipientCount: queued.plan.recipientCount, sendId: String(queued.send.send_id) });
-    return { status: 200, body: { queued: true, recipientCount: queued.plan.recipientCount, status: String(queued.send.status), sentToFamilies: true } };
+    // Nothing is sent here. The key asks, and an owner approves this exact newsletter in the studio, or does not.
+    // The owner's answer of Dec 29, 2026: a bot may send "with my approval tap".
+    const ask = await askBotSend(pool, bot, draft, hash, { recipientCount: plan.recipientCount, familyCount: plan.familyCount }, stored.audience.locationIds[0] || null);
+    return {
+      status: 202,
+      body: {
+        queued: false,
+        waitingForApproval: true,
+        requestId: ask.id,
+        recipientCount: plan.recipientCount,
+        sentToFamilies: false,
+        message: 'Nothing was sent. An owner has to approve this exact newsletter in the newsletter studio. If it is changed before that, ask again. GET this newsletter to see where the ask stands.',
+      },
+    };
   }
 
   throw new CrmError(403, 'bot_scope', 'This bot cannot do that.');

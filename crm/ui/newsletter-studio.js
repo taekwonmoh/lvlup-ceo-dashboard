@@ -18,6 +18,9 @@
     // The new editor tools (corner handles, banner, fonts, numbered lists, emoji, preview line).
     // They show only while their own switch is on. With it off the page is as it always was.
     rich: false, preheader: '', hadLine: false, range: null, emoji: false, banner: false,
+    // A bot asked for the open newsletter to be sent. Only an owner is given this. `ask` is what the server
+    // says about it, `askFor` the newsletter it is about, `askSure` the second question, `askBusy` a tap on its way.
+    ask: null, askFor: '', askSeq: 0, askSure: false, askBusy: false, askNote: '',
   };
   /** The email column. A picture is never wider. */
   var COLUMN = 600;
@@ -169,6 +172,8 @@
           if (fresh && !state.dirty && !state.saving && saves === state.saveSeq) openDraft(fresh);
         }
         ctx.render();
+        // Not waited for: the page is there first, and the box comes when its answer does.
+        pullAsk(ctx);
       });
     });
   }
@@ -186,6 +191,11 @@
       state.testNote = '';
       state.saveNote = '';
       state.visit += 1;
+      state.ask = null;
+      state.askFor = '';
+      state.askSure = false;
+      state.askNote = '';
+      state.askSeq += 1;
     }
     state.draft = draft;
     state.html = draft.html || '';
@@ -233,6 +243,60 @@
     if (state.draft && state.draft.id !== draft.id && saveTimer) save(ctx);
     openDraft(draft);
     ctx.render();
+    pullAsk(ctx);
+  }
+
+  /**
+   * What a bot asked about the open newsletter, read again from the server: who asked, whether the
+   * newsletter is still the one it asked about, and how many addresses it goes to now. Asked only for
+   * a newsletter a bot wrote that is still a draft. The server answers nothing to anybody but an owner.
+   */
+  function pullAsk(ctx) {
+    var draft = state.draft;
+    if (!draft || !draft.botPrepared || draft.status !== 'draft') {
+      if (state.ask) { state.ask = null; state.askSure = false; ctx.render(); }
+      return Promise.resolve();
+    }
+    var id = draft.id;
+    var asked = ++state.askSeq;
+    return api(ctx, '/v1/newsletters/' + id + '/bot-send').then(function (res) {
+      if (asked !== state.askSeq || !isOpen(id)) return;
+      var before = JSON.stringify([state.askFor, state.ask]);
+      state.ask = (res.ok && res.body && res.body.request) || null;
+      state.askFor = id;
+      if (!state.ask || state.ask.state !== 'waiting') state.askSure = false;
+      // Drawn again only when the box changed, so a person who is typing is left alone.
+      if (JSON.stringify([state.askFor, state.ask]) === before) return;
+      capture();
+      ctx.render();
+    });
+  }
+
+  /** The box at the top of a newsletter a bot asked to send. Nothing in it sends without the second tap. */
+  function askHtml() {
+    var ask = state.ask;
+    if (!ask || !state.draft || state.askFor !== state.draft.id) return '';
+    var who = '<p><strong>A bot asks to send this newsletter.</strong> The key “' + esc(ask.bot) + '” asked on ' + esc(ask.asked) + '. Nothing has been sent.</p>';
+    var note = state.askNote ? '<p class="nl-note" role="status">' + esc(state.askNote) + '</p>' : '';
+    var no = '<button type="button" class="big" data-nl="bot-ask-no"' + (state.askBusy ? ' disabled' : '') + '>No, do not send</button>';
+    if (ask.state !== 'waiting') {
+      return '<div class="nl-confirm nl-bot-ask" id="nl-bot-ask">' + who + '<p>' + esc(ask.words) + '</p>' + no + note + '</div>';
+    }
+    var count = Number(ask.recipientCount) || 0;
+    var many = count + (count === 1 ? ' address' : ' addresses');
+    var held = Number(ask.heldCount) || 0;
+    var body = '<p>It goes to ' + esc(many) + ((ask.schools || []).length ? ' at ' + esc(ask.schools.join(', ')) : '') + '.' +
+      (held ? ' ' + esc(held) + (held === 1 ? ' is' : ' are') + ' held back, as with any newsletter.' : '') +
+      (Number(ask.askedCount) !== count ? ' It was ' + esc(ask.askedCount) + ' when the bot asked.' : '') + '</p>' +
+      '<p class="nl-meta">Read it below first. Your yes is for this newsletter exactly as it is. If you change anything, it cannot be approved: send it yourself with Send, or have the bot ask again.</p>';
+    if (state.askSure) {
+      return '<div class="nl-confirm nl-bot-ask" id="nl-bot-ask">' + who + body +
+        '<p><strong>Send this newsletter to ' + esc(many) + ' now?</strong></p>' +
+        '<button type="button" class="big primary" data-nl="bot-ask-yes"' + (state.askBusy ? ' disabled' : '') + '>' + (state.askBusy ? 'Sending…' : 'Yes, send to ' + esc(many)) + '</button> ' +
+        '<button type="button" class="big" data-nl="bot-ask-back"' + (state.askBusy ? ' disabled' : '') + '>Not yet</button>' + note + '</div>';
+    }
+    return '<div class="nl-confirm nl-bot-ask" id="nl-bot-ask">' + who + body +
+      '<button type="button" class="big primary" data-nl="bot-ask-approve"' + (count && !state.askBusy ? '' : ' disabled') + '>Approve and send</button> ' + no + note + '</div>';
   }
 
   /** The words of the open newsletter as they stand now: the HTML view's text while that view is open, else the editor's. */
@@ -752,7 +816,7 @@
     }).join('');
     var drafts = state.drafts.map(function (row) {
       return '<button type="button" class="' + (draft && draft.id === row.id ? 'on' : '') + '" data-nl="open" data-id="' + esc(row.id) + '">' +
-        esc(row.subject || 'Untitled') + '<div class="nl-meta">' + esc(row.status) + (row.botPrepared ? ' · written by a bot' : '') + '</div></button>';
+        esc(row.subject || 'Untitled') + '<div class="nl-meta">' + esc(row.status) + (row.botPrepared ? ' · written by a bot' : '') + (row.botAsksToSend ? ' · a bot asks to send this' : '') + '</div></button>';
     }).join('');
     var history = state.history.map(function (row) {
       return '<button type="button" data-nl="history" data-id="' + esc(row.id) + '">' + esc(row.subject) +
@@ -795,6 +859,7 @@
       '<h2>Sent</h2><div class="nl-list">' + (history || '<p class="nl-meta">Nothing sent yet.</p>') + '</div>' + detail + '</details></aside>' +
       '<div class="nl-card">' +
       (draft ? (
+        askHtml() +
         (state.locked ? '<p class="nl-meta">This newsletter is scheduled. Cancel the schedule to edit it, or change the time below.</p>' : '') +
         '<label class="nl-field">Subject<input id="nl-subject" maxlength="200" value="' + esc(state.subject || draft.subject) + '"' + (state.locked ? ' disabled' : '') + '></label>' +
         (rich || state.hadLine ? '<label class="nl-field">Preview line<input id="nl-preheader" maxlength="150" value="' + esc(state.preheader) + '"' + (state.locked ? ' disabled' : '') + '>' +
@@ -1359,6 +1424,51 @@
       });
     }
     if (act === 'confirm-no') { state.confirm = false; ctx.render(); return true; }
+    // A bot asked for this newsletter to be sent. The first tap only asks "are you sure" on the page.
+    if (act === 'bot-ask-approve') {
+      if (!state.ask || state.ask.state !== 'waiting') return true;
+      // What was typed and not saved yet is saved first. If that changed the newsletter, the server says so
+      // when the ask is read again, and there is nothing to approve.
+      var approving = mark();
+      state.askNote = '';
+      return save(ctx).then(function () { return pullAsk(ctx); }).then(function () {
+        if (!approving.stayed() || !state.ask || state.ask.state !== 'waiting') return;
+        state.askSure = true;
+        ctx.render();
+      });
+    }
+    if (act === 'bot-ask-back') { state.askSure = false; ctx.render(); return true; }
+    if (act === 'bot-ask-yes' || act === 'bot-ask-no') {
+      var ask = state.ask;
+      if (!ask || state.askBusy || (act === 'bot-ask-yes' && (ask.state !== 'waiting' || !state.askSure))) return true;
+      var deciding = mark();
+      var yes = act === 'bot-ask-yes';
+      state.askBusy = true;
+      state.askNote = '';
+      ctx.render();
+      return api(ctx, '/v1/newsletters/' + deciding.id + '/bot-send/' + (yes ? 'approve' : 'decline'), {
+        method: 'POST',
+        body: yes ? { confirm: true, requestId: ask.id, hash: ask.hash, recipientCount: ask.recipientCount } : { requestId: ask.id },
+      }).then(function (res) {
+        state.askBusy = false;
+        if (res.ok) {
+          if (deciding.stayed()) { state.ask = null; state.askSure = false; }
+          tell(ctx, 'ok', deciding, !yes ? 'You said no. Nothing was sent.'
+            : 'Approved. The newsletter is on its way to ' + (res.body.recipientCount || 0) + ' addresses.' + (res.body.remaining > 0 ? ' The first ones are sent and the rest go out over the next minutes.' : ''));
+          return pull(ctx);
+        }
+        var why = (res.body && res.body.error && res.body.error.message) || (res.offline ? 'That did not go through. Check your connection and try again. Nothing was sent.' : 'That did not go through. Nothing was sent.');
+        if (!deciding.stayed()) { tell(ctx, 'bad', deciding, why); return; }
+        state.askSure = false;
+        state.askNote = why;
+        // The newsletter, the count, or the ask itself is not what was on screen. It is read again.
+        return pullAsk(ctx).then(function () { state.askNote = why; ctx.render(); });
+      }, function () {
+        state.askBusy = false;
+        state.askNote = 'That did not go through. Nothing was sent.';
+        ctx.render();
+      });
+    }
     if (act === 'confirm-send') {
       // The send, each further step of it, and what is said at the end all belong to the newsletter
       // that was open when "Yes, send" was pressed, whatever is open when the answers come.

@@ -10,6 +10,7 @@ import { signToken } from '../src/auth.ts';
 import { BOT_SCOPES, type BotActor } from '../src/bot-auth.ts';
 import { migrate } from '../src/migrate.ts';
 import { handleBotNewsletters } from '../src/newsletter-bot.ts';
+import { decideBotSend } from '../src/newsletter-bot-approval.ts';
 import { stopNewsletters } from '../src/newsletter-optouts.ts';
 import { sanitizeNewsletterHtml } from '../src/newsletter-sanitize.ts';
 import { handleNewsletters } from '../src/newsletter-studio.ts';
@@ -72,6 +73,16 @@ async function bot(name: string, method: string, path: string, body: Record<stri
 }
 async function studio(method: string, path: string, body: Record<string, unknown> = {}): Promise<Answer> {
   return await handleNewsletters({ method, parts: path.split('/').filter(Boolean), actor: owner, body, env, pool, deps: deps() }) as Answer;
+}
+/** The staff pages, as one login. A refusal comes back as its answer, the way the Worker gives it. */
+async function staffAs(actor: unknown, method: string, path: string, body: Record<string, unknown> = {}): Promise<Answer> {
+  try {
+    return await handleNewsletters({ method, parts: path.split('/').filter(Boolean), actor: actor as never, body, env, pool, deps: deps() }) as Answer;
+  } catch (err) {
+    const e = err as { status?: number; code?: string; message?: string };
+    if (!e.status || !e.code) throw err;
+    return { status: e.status, body: { error: { code: e.code, message: e.message } } };
+  }
 }
 const flag = (key: string, on: boolean) => pool.query(`update crm_feature_flags set enabled = $2 where key = $1`, [key, on]);
 const audit = async (action: string) => (await pool.query(`select count(*)::int as n from crm_bot_audit where action = $1`, [action])).rows[0].n as number;
@@ -159,7 +170,7 @@ test('everything is refused until bot access, the studio and the bot switch are 
   // The one thing a key can read while it is off: that it is off.
   const about = await bot('Scribe', 'GET', '/v1/bot/newsletters/about');
   assert.equal(about.body.on, false);
-  assert.deepEqual(about.body.key, { name: 'Scribe', schools: ['verona'], brands: ['lvlup'], canDraft: false, canTest: false, canSendToFamilies: false });
+  assert.deepEqual(about.body.key, { name: 'Scribe', schools: ['verona'], brands: ['lvlup'], canDraft: false, canTest: false, canSendToFamilies: false, canAskToSend: false, sendNeedsOwnerApproval: true });
   // A key without the draft action gets nothing at all.
   assert.equal((await bot('Reader', 'GET', '/v1/bot/newsletters/about')).body.error.code, 'bot_scope');
   assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_drafts`)).rows[0].n, 0);
@@ -168,7 +179,7 @@ test('everything is refused until bot access, the studio and the bot switch are 
   await flag('newsletter_bot', true);
   const on = (await bot('Herald', 'GET', '/v1/bot/newsletters/about')).body;
   assert.equal(on.on, true);
-  assert.deepEqual(on.key, { name: 'Herald', schools: ['verona', 'waunakee', 'goninjaW'], brands: ['lvlup', 'goninja'], canDraft: true, canTest: true, canSendToFamilies: false });
+  assert.deepEqual(on.key, { name: 'Herald', schools: ['verona', 'waunakee', 'goninjaW'], brands: ['lvlup', 'goninja'], canDraft: true, canTest: true, canSendToFamilies: false, canAskToSend: false, sendNeedsOwnerApproval: true });
   assert.equal(on.version, 1);
   assert.deepEqual(on.blocks, ['banner', 'heading', 'text', 'list', 'image', 'button', 'divider', 'spacer', 'html']);
   assert.deepEqual(on.fonts, ['system', 'arial', 'georgia', 'times', 'trebuchet', 'verdana', 'mono']);
@@ -475,7 +486,7 @@ test('a bot cannot send to families while the switch is off, whatever the key ma
   await pool.query(`delete from newsletter_studio_drafts where id = $1`, [own]);
 });
 
-test('with the switch on, a send needs the action, a yes, a preview of this exact newsletter and the right count', async () => {
+test('with the switch on, a send call only asks, and an owner approves that exact newsletter before anything goes to families', async () => {
   await flag('newsletter_bot_send', true);
   sent.length = 0;
   // Scribe has no send action.
@@ -484,7 +495,9 @@ test('with the switch on, a send needs the action, a yes, a preview of this exac
     version: 1, brand: 'lvlup', subject: `Camp starts Monday \u{1F389}`, preheader: 'What to bring', audience: VERONA,
     blocks: [{ type: 'banner', imageId: (await uploadFor('Herald', 1200, 400)), alt: 'Camp banner' }, { type: 'text', text: `Hi {first} ${FAMILY}` }, { type: 'list', items: ['Water', 'Uniform'] }],
   })).body.newsletter.id;
-  assert.equal((await bot('Herald', 'GET', '/v1/bot/newsletters/about')).body.key.canSendToFamilies, true);
+  const may = (await bot('Herald', 'GET', '/v1/bot/newsletters/about')).body.key;
+  assert.deepEqual([may.canSendToFamilies, may.canAskToSend, may.sendNeedsOwnerApproval], [false, true, true], 'a key never sends by itself');
+  assert.equal((await bot('Scribe', 'GET', '/v1/bot/newsletters/about')).body.key.canAskToSend, false);
   const send = (body: Record<string, unknown>) => bot('Herald', 'POST', `/v1/bot/newsletters/${id}/send`, body);
   assert.equal((await send({})).body.error.code, 'confirm_required');
   // Never previewed.
@@ -508,22 +521,145 @@ test('with the switch on, a send needs the action, a yes, a preview of this exac
   assert.equal(sent.length, 0);
   assert.equal((await stored(id)).status, 'draft');
 
-  // Two of the same request at once, as a retry does: one send, one copy for each address.
-  const [done, twin] = await Promise.all([
+  // The bot asks, twice at once as a retry does. Nothing goes to anybody, and the newsletter is still a draft.
+  const [asked, twin] = await Promise.all([
     send({ confirm: true, previewHash: second.previewHash, recipientCount: 2 }),
     send({ confirm: true, previewHash: second.previewHash, recipientCount: 2 }),
   ]);
-  assert.ok(twin.status === 200 || twin.body.error.code === 'already_sent', JSON.stringify(twin.body));
-  assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_sends where draft_id = $1`, [id])).rows[0].n, 1);
+  for (const answer of [asked, twin]) {
+    assert.equal(answer.status, 202, JSON.stringify(answer.body));
+    assert.deepEqual(
+      { queued: answer.body.queued, waiting: answer.body.waitingForApproval, recipientCount: answer.body.recipientCount, sentToFamilies: answer.body.sentToFamilies },
+      { queued: false, waiting: true, recipientCount: 2, sentToFamilies: false },
+    );
+    assert.match(answer.body.message, /^Nothing was sent\. An owner has to approve this exact newsletter in the newsletter studio\./);
+  }
+  const sends = async () => (await pool.query(`select count(*)::int as n from newsletter_studio_sends where draft_id = $1`, [id])).rows[0].n as number;
+  assert.deepEqual([sent.length, await sends(), (await stored(id)).status, (await stored(id)).send_id], [0, 0, 'draft', null]);
+  assert.equal(await audit('bot_newsletter_send'), 0, 'nothing is written down as sent');
+  // The same ask again is the same ask: nothing more is written.
+  const asks = await audit('bot_newsletter_send_asked');
+  const again = await send({ confirm: true, previewHash: second.previewHash, recipientCount: 2 });
+  assert.equal(await audit('bot_newsletter_send_asked'), asks);
+  const read = async () => (await bot('Herald', 'GET', `/v1/bot/newsletters/${id}`)).body;
+  assert.equal((await read()).sendRequest.state, 'waiting');
+
+  // A bot key can never approve: not on the staff route, not through the Worker, not on a route of its own.
+  const ok = { confirm: true, requestId: again.body.requestId, hash: second.previewHash, recipientCount: 2 };
+  await assert.rejects(
+    () => handleNewsletters({ method: 'POST', parts: ['v1', 'newsletters', id, 'bot-send', 'approve'], actor: null, authorization: 'Bearer ' + keys.Herald.token, body: ok, env, pool, deps: deps() }),
+    (err: { code?: string; message?: string }) => err.code === 'bot_cannot_approve' && err.message === 'A bot key cannot approve a send. An owner approves it in the newsletter studio.',
+  );
+  const byWorker = await handleWorkerRequest(new Request(`https://crm.test/v1/newsletters/${id}/bot-send/approve`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + keys.Herald.token, 'content-type': 'application/json' }, body: JSON.stringify(ok),
+  }), env, undefined, { pool });
+  assert.equal(byWorker.status, 403);
+  assert.equal((await byWorker.json() as any).error.code, 'bot_cannot_approve');
+  assert.equal((await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/approve`, ok)).body.error.code, 'bot_scope');
+  assert.equal((await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/bot-send/approve`, ok)).body.error.code, 'bot_scope');
+  // Nor a call that is dressed as a login but carries a bot's name.
+  const dressed = { ...(owner as any), email: 'bot:Herald' };
+  const asItIs = await stored(id);
+  await assert.rejects(
+    () => decideBotSend({ pool: pool as never, actor: dressed, byBot: false, draft: asItIs, what: 'approve', body: ok, queue: async () => { throw new Error('must not send'); } }),
+    (err: { code?: string }) => err.code === 'bot_cannot_approve',
+  );
+  // Nor a person who is not an owner of every school: a school lead, or an owner login kept to some schools.
+  const lead = { role: 'admin', email: 'lead@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: false, platformRole: 'school_lead' };
+  const partOwner = { ...(owner as any), email: 'part@example.test', locationIds: ['verona'], access: {} };
+  for (const who of [lead, partOwner]) {
+    const no = await staffAs(who, 'POST', `/v1/newsletters/${id}/bot-send/approve`, ok);
+    assert.deepEqual([no.status, no.body.error.code, no.body.error.message], [403, 'owner_only', 'Only an owner can approve a newsletter that a bot asks to send.']);
+    assert.equal((await staffAs(who, 'GET', `/v1/newsletters/${id}/bot-send`)).body.request, null, 'and is not shown the ask');
+    assert.equal((await staffAs(who, 'POST', `/v1/newsletters/${id}/bot-send/decline`, ok)).body.error.code, 'owner_only');
+  }
+  assert.deepEqual([sent.length, await sends()], [0, 0]);
+
+  // The owner sees it in the list and on the newsletter, with the number it goes to now.
+  const approve = (body: Record<string, unknown>) => staffAs(owner, 'POST', `/v1/newsletters/${id}/bot-send/approve`, body);
+  const card = async () => (await staffAs(owner, 'GET', `/v1/newsletters/${id}/bot-send`)).body.request;
+  const listed = async () => (await studio('GET', '/v1/newsletters')).body.drafts.find((row: { id: string }) => row.id === id);
+  assert.equal((await listed()).botAsksToSend, true);
+  const shown = await card();
+  assert.deepEqual(
+    { id: shown.id, bot: shown.bot, state: shown.state, hash: shown.hash, askedCount: shown.askedCount, recipientCount: shown.recipientCount, schools: shown.schools },
+    { id: again.body.requestId, bot: 'Herald', state: 'waiting', hash: second.previewHash, askedCount: 2, recipientCount: 2, schools: ['Verona'] },
+  );
+  assert.match(shown.asked, /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d+,? (at )?\d+:\d\d [AP]M$/);
+  // The tap must be for this ask, this newsletter and this number of people, and must say yes.
+  assert.equal((await approve({ ...ok, requestId: uuid(77) })).body.error.code, 'no_request');
+  assert.equal((await approve({ ...ok, confirm: false })).body.error.code, 'confirm_required');
+  assert.equal((await approve({ ...ok, hash: first.previewHash })).body.error.code, 'changed_since_request');
+  const off = await approve({ ...ok, recipientCount: 3 });
+  assert.equal(off.body.error.code, 'audience_changed');
+  assert.match(off.body.error.message, /goes to 2 addresses now/);
+  assert.deepEqual([sent.length, await sends(), (await stored(id)).status], [0, 0, 'draft']);
+
+  // A changed newsletter needs a new approval. The owner changes one word after the bot asked.
+  await studio('PATCH', '/v1/newsletters/' + id, { subject: 'Camp starts Tuesday' });
+  const changed = await card();
+  assert.equal(changed.state, 'changed');
+  assert.match(changed.words, /^This newsletter was changed after the bot asked\./);
+  assert.equal(changed.hash, undefined, 'there is nothing to approve');
+  const stale2 = await approve(ok);
+  assert.deepEqual([stale2.status, stale2.body.error.code], [409, 'changed_since_request']);
+  assert.equal((await read()).sendRequest.state, 'changed');
+  assert.deepEqual([sent.length, await sends()], [0, 0]);
+  // The bot changes it too, and is told the ask no longer fits. It previews and asks again.
+  const patched = await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, subject: 'Camp starts Monday at 9' });
+  assert.equal(patched.body.sendRequest.state, 'changed');
+  // Put back word for word, it is the newsletter the bot asked about again, and the ask fits it again.
+  assert.equal((await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, subject: 'Camp starts Monday' })).body.sendRequest.state, 'waiting');
+  assert.equal((await card()).state, 'waiting');
+  await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, audience: { locationIds: ['verona'], includeMembers: true } });
+  assert.equal((await card()).state, 'changed', 'who it goes to is part of what is approved');
+  await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, audience: VERONA, preheader: 'Bring water' });
+  assert.equal((await card()).state, 'changed', 'and so is the preview line');
+  const third = (await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/preview`)).body;
+  const asked2 = await send({ confirm: true, previewHash: third.previewHash, recipientCount: 2 });
+  assert.equal(asked2.status, 202);
+  assert.notEqual(asked2.body.requestId, again.body.requestId);
+  assert.equal((await approve(ok)).body.error.code, 'no_request', 'the old ask cannot be approved any more');
+
+  // The owner says no. Nothing is sent, and the ask is gone from the studio.
+  const no = await staffAs(owner, 'POST', `/v1/newsletters/${id}/bot-send/decline`, { requestId: asked2.body.requestId });
+  assert.deepEqual(no.body, { declined: true, sent: false });
+  assert.equal(await card(), null);
+  assert.equal((await listed()).botAsksToSend, undefined);
+  assert.equal((await read()).sendRequest.state, 'declined');
+  const yes2 = { confirm: true, requestId: asked2.body.requestId, hash: third.previewHash, recipientCount: 2 };
+  assert.equal((await approve(yes2)).body.error.code, 'no_request', 'a no cannot be turned into a yes: the bot has to ask again');
+  assert.deepEqual([sent.length, await sends()], [0, 0]);
+
+  // The bot asks again. With the switch turned off, or the key turned off, the ask cannot be approved.
+  const asked3 = await send({ confirm: true, previewHash: third.previewHash, recipientCount: 2 });
+  const yes = { confirm: true, requestId: asked3.body.requestId, hash: third.previewHash, recipientCount: 2 };
+  await flag('newsletter_bot_send', false);
+  assert.equal((await card()).state, 'switch_off');
+  assert.equal((await approve(yes)).body.error.code, 'cannot_approve');
+  await flag('newsletter_bot_send', true);
+  await pool.query(`update crm_bot_credentials set revoked_at = now() where id = $1`, [keys.Herald.bot.id]);
+  assert.equal((await card()).state, 'key_off');
+  assert.equal((await approve(yes)).body.error.code, 'cannot_approve');
+  await pool.query(`update crm_bot_credentials set revoked_at = null where id = $1`, [keys.Herald.bot.id]);
+  assert.deepEqual([sent.length, await sends()], [0, 0]);
+
+  // The owner approves, with two taps at once: one send, one copy for each address.
+  const [done, tap] = await Promise.all([approve(yes), approve(yes)]);
+  assert.ok(tap.status === 200 || tap.body.error.code === 'already_sent', JSON.stringify(tap.body));
+  assert.equal(await sends(), 1);
   assert.equal(done.status, 200, JSON.stringify(done.body));
-  assert.deepEqual({ queued: done.body.queued, recipientCount: done.body.recipientCount, sentToFamilies: done.body.sentToFamilies }, { queued: true, recipientCount: 2, sentToFamilies: true });
+  assert.deepEqual({ approved: done.body.approved, queued: done.body.queued, recipientCount: done.body.recipientCount }, { approved: true, queued: true, recipientCount: 2 });
+  // The other tap may still be handing over an address while this one counts what is left.
+  assert.ok(done.body.remaining >= 0 && done.body.remaining <= 2);
+  assert.equal((await pool.query(`select count(*)::int as n from newsletter_studio_recipients r join newsletter_studio_sends s on s.id = r.send_row_id where s.draft_id = $1 and r.status in ('pending', 'sending')`, [id])).rows[0].n, 0, 'nothing is left to send');
   // The studio's own send path: the one who said no is held, each email has its own unsubscribe link, and the send is in the history.
   assert.deepEqual(sent.map(row => row.to).sort(), ['pat@example.test', 'sam@example.test']);
   for (const mail of sent) {
     assert.ok(mail.subject!.endsWith('Camp starts Monday'), mail.subject);
     assert.match(mail.headers!['List-Unsubscribe'], /\/v1\/unsubscribe\?t=/);
     assert.match(mail.html!, /<img src="cid:nl-[0-9a-f]+" alt="Camp banner" width="600" /);
-    assert.ok(mail.html!.includes('>What to bring&#847;'));
+    assert.ok(mail.html!.includes('>Bring water&#847;'), 'the newsletter that was approved, not the one first asked about');
     assert.ok(mail.html!.includes(FAMILY));
     assert.ok((mail.attachments || []).some(file => file.contentId?.startsWith('nl-')));
   }
@@ -535,15 +671,47 @@ test('with the switch on, a send needs the action, a yes, a preview of this exac
   const held = (await pool.query(`select status, reason from newsletter_studio_recipients where email = 'robin@example.test'`)).rows[0];
   assert.equal(held.status, 'held');
   assert.equal((await stored(id)).status, 'sent');
-  // The owner sees it in the studio history.
+  // It is on record who approved it, once, and which ask and which newsletter it was.
+  const yesRows = (await pool.query(`select actor_email, detail from audit_log where action = 'newsletter_bot_send_approved' and entity_id = $1`, [id])).rows;
+  assert.equal(yesRows.length, 1);
+  assert.deepEqual([yesRows[0].actor_email, yesRows[0].detail.requestId, yesRows[0].detail.hash, yesRows[0].detail.bot, yesRows[0].detail.recipientCount], [OWNER, asked3.body.requestId, third.previewHash, 'Herald', 2]);
+  const sentRows = (await pool.query(`select detail from crm_bot_audit where action = 'bot_newsletter_send' and entity_id = $1`, [id])).rows;
+  assert.equal(sentRows.length, 1);
+  assert.equal(sentRows[0].detail.approvedBy, OWNER);
+  // The owner sees it in the studio history, and the bot reads that it was approved.
   assert.ok((await studio('GET', '/v1/newsletters/history')).body.sends.some((row: { draft_id: string }) => row.draft_id === id));
-  // It cannot be sent twice or changed afterwards.
-  assert.equal((await send({ confirm: true, previewHash: second.previewHash, recipientCount: 2 })).body.error.code, 'already_sent');
+  const after = await read();
+  assert.deepEqual([after.newsletter.status, after.sendRequest.state], ['sent', 'approved']);
+  assert.equal(await card(), null);
+  // It cannot be sent twice, asked for again, or changed afterwards.
+  assert.equal((await approve(yes)).body.error.code, 'already_sent');
+  assert.equal((await send({ confirm: true, previewHash: third.previewHash, recipientCount: 2 })).body.error.code, 'already_sent');
   assert.equal((await bot('Herald', 'PATCH', `/v1/bot/newsletters/${id}`, { version: 1, subject: 'Again' })).body.error.code, 'not_editable');
   assert.equal(sent.length, 2);
-  assert.ok(await audit('bot_newsletter_send') >= 1);
   await flag('newsletter_bot_send', false);
-  assert.equal((await send({ confirm: true, previewHash: second.previewHash, recipientCount: 2 })).body.error.code, 'bot_cannot_send');
+  assert.equal((await send({ confirm: true, previewHash: third.previewHash, recipientCount: 2 })).body.error.code, 'bot_cannot_send');
+});
+
+test('an owner can still send a bot\'s newsletter the usual way, and then the ask is closed', async () => {
+  await flag('newsletter_bot_send', true);
+  sent.length = 0;
+  const id = (await bot('Herald', 'POST', '/v1/bot/newsletters', { version: 1, brand: 'lvlup', subject: 'Belt test Friday', audience: VERONA, blocks: [{ type: 'text', text: 'Hi {first}' }] })).body.newsletter.id;
+  const preview = (await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/preview`)).body;
+  const asked = await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/send`, { confirm: true, previewHash: preview.previewHash, recipientCount: preview.recipientCount });
+  assert.equal(asked.status, 202);
+  assert.equal(sent.length, 0);
+  // The owner presses Send in the studio. That is a person sending, as before.
+  const went = await studio('POST', `/v1/newsletters/${id}/send`, { confirm: true });
+  assert.equal(went.body.queued, true);
+  assert.deepEqual(sent.map(row => row.to).sort(), ['pat@example.test', 'sam@example.test']);
+  assert.equal((await staffAs(owner, 'GET', `/v1/newsletters/${id}/bot-send`)).body.request, null);
+  assert.equal((await bot('Herald', 'GET', `/v1/bot/newsletters/${id}`)).body.sendRequest.state, 'closed');
+  const late = await staffAs(owner, 'POST', `/v1/newsletters/${id}/bot-send/approve`, { confirm: true, requestId: asked.body.requestId, hash: preview.previewHash, recipientCount: preview.recipientCount });
+  assert.equal(late.body.error.code, 'already_sent');
+  assert.equal(sent.length, 2, 'not a second time');
+  // The person sent it, so it does not count as one of the key's own sends.
+  assert.equal((await pool.query(`select count(*)::int as n from crm_bot_audit where action = 'bot_newsletter_send' and entity_id = $1`, [id])).rows[0].n, 0);
+  await flag('newsletter_bot_send', false);
 });
 
 async function uploadFor(name: string, width: number, height: number): Promise<string> {
@@ -554,7 +722,7 @@ async function uploadFor(name: string, width: number, height: number): Promise<s
 test('one key can only do so much in a day', async () => {
   await flag('newsletter_bot_send', true);
   const about = (await bot('Herald', 'GET', '/v1/bot/newsletters/about')).body;
-  assert.deepEqual(about.limits.in24Hours, { pictures: 40, newsletters: 30, tests: 20, sends: 2 });
+  assert.deepEqual(about.limits.in24Hours, { pictures: 40, newsletters: 30, tests: 20, sends: 2, sendRequests: 6 });
   const id = (await bot('Herald', 'POST', '/v1/bot/newsletters', { version: 1, brand: 'lvlup', subject: 'Limits', audience: VERONA, blocks: [{ type: 'text', text: 'Hi {first}' }] })).body.newsletter.id;
   const preview = (await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/preview`)).body;
   const log = (action: string, times: number) => pool.query(
@@ -562,13 +730,24 @@ test('one key can only do so much in a day', async () => {
     [keys.Herald.bot.id, action, id, times],
   );
   sent.length = 0;
-  // Sends to families: one was made in the test before, so one more today makes two.
+  // Sends to families: one was approved in a test before, so one more today makes two. A third is not even asked for.
   await log('bot_newsletter_send', 1);
-  const send = await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/send`, { confirm: true, previewHash: preview.previewHash, recipientCount: preview.recipientCount });
+  const ask = () => bot('Herald', 'POST', `/v1/bot/newsletters/${id}/send`, { confirm: true, previewHash: preview.previewHash, recipientCount: preview.recipientCount });
+  const send = await ask();
   assert.equal(send.status, 429);
   assert.equal(send.body.error.code, 'bot_day_limit');
   assert.match(send.body.error.message, /sent \d newsletters to families in the last 24 hours, and 2 is the most\. A person can send this one from the studio\./);
   assert.equal((await stored(id)).status, 'draft');
+  // Asks: a key that keeps asking is stopped, so the owner's studio does not fill with them.
+  await pool.query(`update crm_bot_audit set at = now() - interval '25 hours' where bot_id = $1 and action = 'bot_newsletter_send'`, [keys.Herald.bot.id]);
+  await pool.query(`update crm_bot_audit set at = now() - interval '25 hours' where bot_id = $1 and action = 'bot_newsletter_send_asked'`, [keys.Herald.bot.id]);
+  await log('bot_newsletter_send_asked', 6);
+  const nagging = await ask();
+  assert.equal(nagging.status, 429);
+  assert.match(nagging.body.error.message, /asked an owner to send a newsletter 6 times in the last 24 hours, and 6 is the most\. Wait for the owner's answer\./);
+  await pool.query(`delete from crm_bot_audit where bot_id = $1 and action = 'bot_newsletter_send_asked' and entity_id = $2 and detail = '{}'::jsonb`, [keys.Herald.bot.id, id]);
+  assert.equal((await ask()).status, 202, 'under the limit again, the key may ask');
+  assert.equal(sent.length, 0);
   // Tests to the owner.
   await log('bot_newsletter_test', 20);
   const tested = await bot('Herald', 'POST', `/v1/bot/newsletters/${id}/test`);
