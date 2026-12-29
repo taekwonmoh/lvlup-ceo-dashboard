@@ -413,7 +413,6 @@ test('prepaid extras are taken one by one, each on or after its day, and the pai
   // Only what is due today is on the list. Nothing is charged by itself.
   const list = ok(await w.call(manager, 'GET', '/v1/upgrades/due?locationId=waunakee'));
   assert.deepEqual(list.dues.map((due: any) => due.kind), ['fee']);
-  assert.deepEqual(list.stepDowns, []);
 });
 
 test('the rest of a prepaid year at once is one charge, and it does not pay the first bill after the prepaid time', async () => {
@@ -537,7 +536,7 @@ test('a login without payments at a school does not see its upgrade payments', a
   assert.deepEqual(ok(await w.call(elsewhere, 'GET', '/v1/upgrades/due')).dues, []);
   refused(await w.call('', 'GET', '/v1/upgrades/due'), 401, 'unauthorized');
   // Every upgrade address is a money address: a login with payments at only one of its schools sees only that school.
-  for (const path of [['v1', 'upgrades'], ['v1', 'upgrades', 'due'], ['v1', 'upgrades', fee.upgradeId, 'dues', fee.dueId, 'take'], ['v1', 'upgrades', 'step-downs', fee.dueId, 'finish'], ['v1', 'memberships', kid.membership, 'upgrade-year']]) {
+  for (const path of [['v1', 'upgrades'], ['v1', 'upgrades', 'due'], ['v1', 'upgrades', fee.upgradeId, 'dues', fee.dueId, 'take'], ['v1', 'memberships', kid.membership, 'upgrade-year']]) {
     assert.equal(isMoneyPath('POST', path), true, path.join('/'));
   }
   const partly = w.login({

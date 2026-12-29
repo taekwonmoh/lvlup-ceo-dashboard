@@ -17,13 +17,16 @@ import { loadStudents } from '../src/class-access.ts';
 import { runDailyJobs } from '../src/daily-jobs.ts';
 import { chicagoToday } from '../src/dates.ts';
 import { FEATURE_KEYS } from '../src/feature-flags.ts';
+import { FAMILY_UPGRADE_WORDS } from '../src/upgrade-family.ts';
 import { applyDueTransfers } from '../src/membership-lifecycle.ts';
 import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 
 const TODAY = chicagoToday();
 const plus = (days: number, from = TODAY) => new Date(Date.parse(from) + days * 86400000).toISOString().slice(0, 10);
 const DUE = plus(7) > '2027-01-05' ? plus(7) : '2027-01-05';
-const UPGRADE_KEYS = ['upgrade_flow', 'upgrade_paid_in_full', 'upgrade_step_down', 'upgrade_welcome_email', 'upgrade_lead_approval', 'upgrade_public_terms'];
+const UPGRADE_KEYS = ['upgrade_flow', 'upgrade_paid_in_full', 'upgrade_welcome_email', 'upgrade_lead_approval', 'upgrade_public_terms'];
+/** Migration 279 also made this one. Families cannot step down, so no code reads it. It stays off. */
+const UNUSED_KEY = 'upgrade_step_down';
 /** Everything a page of this round could send with a change. */
 const CHOICES = {
   agreed: true, accessOn: TODAY, feeDiscountCents: 5000, feeDiscountNote: 'Spring', feeWhen: 'start', keepOldBills: 2, payInFull: true, mergeAddOn: true,
@@ -65,13 +68,14 @@ const ok = (out: { status: number; body: any }) => { assert.equal(out.status, 20
 const notThere = (out: { status: number; body: any }) => { assert.equal(out.status, 404, JSON.stringify(out.body)); assert.equal(out.body.error.code, 'not_found'); };
 const count = async (table: string) => Number((await w.one(`select count(*)::int as n from ${table}`)).n);
 
-test('the six switches come off, and the list of switches has all of them', async () => {
+test('the six switches come off, and the list of switches has the five the code reads', async () => {
   const rows = await w.rows(`select key, enabled from crm_feature_flags where key like 'upgrade_%' order by key`);
-  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS].sort());
+  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS, UNUSED_KEY].sort());
   assert.ok(rows.every(row => row.enabled === false));
   for (const key of UPGRADE_KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
+  assert.equal((FEATURE_KEYS as readonly string[]).includes(UNUSED_KEY), false, 'nothing can turn it on');
   // The answer that needs no sign-in: all off.
-  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: false, leadApproval: false, stepDown: false, upgradeFlow: false });
+  assert.deepEqual(ok(await w.call('', 'GET', '/v1/public/upgrade-terms')), { publicTerms: false, leadApproval: false, upgradeFlow: false });
 });
 
 test('Change membership answers exactly as before, with or without the choices of the upgrade step', async () => {
@@ -141,15 +145,13 @@ test('the stops of the upgrade step are not there: Tiger Leaders at DeForest, Le
   assert.equal(await count('membership_transfers'), 0);
 });
 
-test('the profile has no upgradeFlow key, and every new route answers 404', async () => {
-  // An upgrade with a fee to pay and a step down, left from a time the switches were on.
+test('the profile has no upgradeFlow key, every new staff route answers 404, and the members page only reads', async () => {
+  // An upgrade with a fee to pay, left from a time the switches were on.
   await flag('upgrade_flow', true);
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   const saved = ok(await change(desk, kid, { toPlanId: adp, upgrade: { agreed: true } }));
   assert.equal('upgradeFlow' in ok(await w.call(manager, 'GET', `/v1/desk/members/${kid.member}`)), true);
   const fee = saved.upgrade.dues[0];
-  const stepDown = (await w.one(
-    `insert into membership_step_downs (membership_id, member_id, location_id, asked_by, on_date) values ($1, $2, 'waunakee', 'family: parent@example.test', $3::date) returning id::text as id`, [kid.membership, kid.member, DUE])).id;
   await flag('upgrade_flow', false);
 
   assert.equal('upgradeFlow' in ok(await w.call(manager, 'GET', `/v1/desk/members/${kid.member}`)), false);
@@ -166,19 +168,15 @@ test('the profile has no upgradeFlow key, and every new route answers 404', asyn
     notThere(await w.call(who, 'POST', `/v1/upgrades/${fee.upgradeId}/dues/${fee.dueId}/close`, { outcome: 'not_owed', note: 'x' }));
     notThere(await w.call(who, 'POST', `/v1/upgrades/${fee.upgradeId}/fee-discount`, { discountCents: 0 }));
     notThere(await w.call(who, 'POST', `/v1/memberships/${kid.membership}/upgrade-year`, { preview: true }));
-    notThere(await w.call(who, 'POST', `/v1/upgrades/step-downs/${stepDown}/finish`, { toPlanId: adp, amountCents: 19900 }));
-    notThere(await w.call(who, 'POST', `/v1/upgrades/step-downs/${stepDown}/cancel`, { note: 'x' }));
   }
-  notThere(await w.call(parent, 'GET', '/v1/me/upgrade'));
-  notThere(await w.call(parent, 'POST', '/v1/me/upgrade/step-down', { membershipId: kid.membership, expectedOn: DUE, expectedAfterCents: 19900, agree: true }));
-  notThere(await w.call(parent, 'POST', `/v1/me/upgrade/step-down/${stepDown}/withdraw`, {}));
+  // The members page: the line with the school's email, and no offer. It needs no switch and writes nothing.
+  assert.deepEqual(ok(await w.call(parent, 'GET', '/v1/me/upgrade')), { changeBack: [FAMILY_UPGRADE_WORDS.changeBack(null)], offer: null });
   // Paid in full on by itself opens nothing either: the payments need the first switch.
   await flag('upgrade_paid_in_full', true);
   notThere(await w.call(owner, 'POST', `/v1/memberships/${kid.membership}/upgrade-year`, { preview: true }));
   notThere(await w.call(owner, 'GET', '/v1/upgrades/due'));
   // Nothing moved.
   assert.deepEqual(await w.one(`select state, attempts, amount_cents from membership_upgrade_dues where id = $1`, [fee.dueId]), { state: 'due', attempts: 0, amount_cents: 34900 });
-  assert.equal((await w.one(`select state from membership_step_downs where id = $1`, [stepDown])).state, 'asked');
   assert.equal(await count('manual_payments'), 0);
   assert.equal(await count('billing_gateway_claims'), 0);
 });

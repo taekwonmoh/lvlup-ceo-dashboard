@@ -11,7 +11,7 @@
  * payment is booked as a membership fee, so none of them is ever counted for a tuition bill.
  *
  *   GET  /v1/upgrades?memberId=                          upgrades of one student
- *   GET  /v1/upgrades/due?locationId=                    payments to take today, and step downs to finish
+ *   GET  /v1/upgrades/due?locationId=                    payments to take today
  *   POST /v1/upgrades/:upgradeId/dues/:dueId/take        quote:true only prices it. Else the press.
  *   POST /v1/upgrades/:upgradeId/dues/:dueId/close       paid another way, not owed, or done. Moves no money.
  *   POST /v1/upgrades/:upgradeId/fee-discount            change the promotion on a fee that is still open
@@ -44,7 +44,6 @@ import {
   upgradeViews, WORDS, yearDates, type DueView, type FlowLine,
 } from './upgrade-flow.ts';
 import { feeDiscountAllowed, lessFifteenCents, staffMayDiscountFee, yearPayments } from './upgrade-rules.ts';
-import { openStepDownAsks } from './upgrade-step-down.ts';
 
 type Result = { status: number; body: unknown };
 
@@ -97,7 +96,7 @@ export function isUpgradeDuesPath(method: string, parts: string[]): boolean {
   const [version, head] = parts;
   if (version !== 'v1') return false;
   if (head === 'memberships') return method === 'POST' && parts.length === 4 && parts[3] === 'upgrade-year';
-  if (head !== UPGRADES_HEAD || parts[2] === 'step-downs') return false;
+  if (head !== UPGRADES_HEAD) return false;
   if (method === 'GET') return parts.length === 2 || (parts.length === 3 && parts[2] === 'due');
   if (method !== 'POST') return false;
   if (parts.length === 4) return parts[3] === 'fee-discount';
@@ -262,7 +261,6 @@ export async function handleUpgradeDues(input: {
           ...dueView(row, { actor, today, paidInFullOn, nextBillOn: dayOf(row.next_bill_on) }),
           memberId: String(row.member_id), memberName: String(row.member_name || ''), locationId: String(row.location_id), programName: PROGRAM_NAMES[String(row.upgrade_kind)] || '',
         })),
-        stepDowns: (await featureOn(pool, 'upgrade_step_down')) ? await openStepDownAsks(pool, actor, schools, today) : [],
       },
     };
   }

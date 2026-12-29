@@ -1773,35 +1773,6 @@ function waitingAnswer(waiting: WaitingChange[], replaceId: string): DispatchRes
 
 
 /**
- * A step down a family saved in the members app (upgrade-step-down.ts, switch upgrade_step_down).
- * It waits like any change, and the morning job makes it on its day. The rhythm of the bill is
- * kept. Nothing is charged. The caller holds the membership row and has checked everything.
- */
-export async function saveFamilyStepDown(client: Sql, input: {
-  membershipId: string; toPlanId: string; effectiveOn: string; amountCents: number; by: string; reason: string;
-}): Promise<string> {
-  const row = (await client.query(
-    `insert into membership_transfers
-       (membership_id, from_program, to_program, from_location_id, to_location_id, from_plan_id, to_plan_id, effective_on, reason, created_by, applied_at, amount_cents, keep_rhythm)
-     select ms.id, old.program, p.program, ms.location_id, ms.location_id, ms.plan_id, p.id, $3::date, $4, $5, null, $6, true
-       from memberships ms left join plans old on old.id = ms.plan_id join plans p on p.id = $2 and p.location_id = ms.location_id where ms.id = $1
-     returning id::text as id, from_plan_id::text as from_plan_id, to_location_id`,
-    [input.membershipId, input.toPlanId, input.effectiveOn, input.reason, input.by, input.amountCents],
-  )).rows[0];
-  if (!row) throw new CrmError(409, 'bad_plan', 'That plan is not available.');
-  await client.query(
-    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
-     values ($1, 'membership_changed', 'membership', $2, $3, $4::jsonb)`,
-    [input.by, input.membershipId, String(row.to_location_id), JSON.stringify({
-      fromPlanId: row.from_plan_id, toPlanId: input.toPlanId, effectiveOn: input.effectiveOn, amountCents: input.amountCents, charged: false,
-      transferId: String(row.id), stepDown: true, by: input.by,
-    })],
-  );
-  await recordBefore(client, String(row.id));
-  return String(row.id);
-}
-
-/**
  * POST /v1/memberships/:id/transfer — move the student to a new program / location
  * / plan. Moves the membership, the student's school, and the daily billing schedule
  * together, so the next bill is the new price at the new school. A later effective

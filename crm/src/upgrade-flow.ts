@@ -660,7 +660,6 @@ export const UNPAID_FEE_WORDS = {
     ? `A payment of the ${dollars(fee.cents)} upgrade fee for ${fee.programName} is still being checked.`
     : `The ${dollars(fee.cents)} upgrade fee for ${fee.programName} is not paid.`),
   askOwner: 'An owner decides what happens to the fee before this student leaves the program. Nothing was changed.',
-  askOwnerFinish: 'An owner decides what happens to the fee, and then sets the plan and the price.',
   ownerPicks: 'Take it or close it under Upgrade payments first. Or tick the box to leave it open.',
   tick: 'Leave the fee open. It stays on the list of upgrade payments, and this change does not charge it.',
   nothing: 'Nothing was changed.',
@@ -861,22 +860,14 @@ export async function cancelUpgradeOf(client: Sql, input: { upgradeId: string | 
 
 /**
  * A waiting change is about to be deleted, by a cancel or by a save that takes its place. Its
- * upgrade is cancelled with it (or it is a stop, see above), and a step down a family asked for
- * with it is closed, so the family sees it is not going to happen.
+ * upgrade is cancelled with it (or it is a stop, see above).
  */
 export async function dropWaitingExtras(client: Sql, input: { transferId: string; actor: Actor; by: string | null }): Promise<Result | null> {
   const row = (await client.query(
-    `/* change-upgrade */ select to_jsonb(t)->>'upgrade_id' as upgrade_id, to_regclass('public.membership_step_downs') is not null as step_downs
+    `/* change-upgrade */ select to_jsonb(t)->>'upgrade_id' as upgrade_id
        from membership_transfers t where t.id = $1 and t.applied_at is null`, [input.transferId])).rows[0];
   if (!row) return null;
-  const kept = await cancelUpgradeOf(client, { upgradeId: row.upgrade_id, actor: input.actor, by: input.by });
-  if (kept) return kept;
-  if (row.step_downs) {
-    await client.query(
-      `/* change-upgrade */ update membership_step_downs set state = 'cancelled', finished_by = $2, finished_at = now() where transfer_id = $1 and state = 'saved'`,
-      [input.transferId, input.by]);
-  }
-  return null;
+  return cancelUpgradeOf(client, { upgradeId: row.upgrade_id, actor: input.actor, by: input.by });
 }
 
 // ---------------------------------------------------------------------------
@@ -979,10 +970,6 @@ export async function afterUpgradeChange(client: Sql, saved: Record<string, any>
   }
   if (saved.upgrade_id) {
     await client.query(`/* upgrade-apply */ update membership_upgrades set state = 'active', activated_at = now() where id = $1 and state = 'waiting'`, [saved.upgrade_id]);
-  }
-  // A step down a family asked for is done the day its change is made.
-  if (saved.keep_rhythm === true && !saved.upgrade_id) {
-    await client.query(`/* upgrade-apply */ update membership_step_downs set state = 'done', finished_at = now() where transfer_id = $1 and state = 'saved'`, [saved.id]);
   }
 }
 

@@ -94,7 +94,7 @@ import { handleTransactions, isTransactionsPath } from '../../src/transactions.t
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handleUpgradeDues, isUpgradeDuesPath } from '../../src/upgrade-dues.ts';
 import { handleUpgradePublic, isUpgradePublicPath } from '../../src/upgrade-public.ts';
-import { handleFamilyUpgrade, handleStaffStepDown, isFamilyUpgradePath, isStaffStepDownPath } from '../../src/upgrade-step-down.ts';
+import { handleFamilyUpgrade, isFamilyUpgradePath } from '../../src/upgrade-family.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
 import { sqlClaimStore } from '../../src/gateway-claim.ts';
@@ -2380,10 +2380,6 @@ export async function dispatchCrm(input: {
         store: sqlClaimStore(pool as unknown as Queryable), followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
-    // A step down a family asked for: a manager sets the plan and the price, or closes it. 404 while upgrade_step_down is off.
-    if (isStaffStepDownPath(method, parts)) {
-      return await handleStaffStepDown({ parts, actor, body: await readJson(), pool: pool as unknown as SqlPool, env });
-    }
     if (isPlanPaymentPath(method, parts)) {
       return await handlePlanPayments({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, db: pool as unknown as Queryable,
@@ -2957,9 +2953,9 @@ export async function dispatchCrm(input: {
     if (isMemberSplitPath(method, parts)) {
       return await handleMemberSplit({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });
     }
-    // A family steps a student down to the standard membership. 404 while its switches are off. Never charges.
+    // The members app's Membership upgrade page. Read only: a family cannot move a membership down here.
     if (isFamilyUpgradePath(method, parts)) {
-      return await handleFamilyUpgrade({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+      return await handleFamilyUpgrade({ actor, pool: pool as unknown as SqlPool, env });
     }
     if (isFamilyHoldPath(method, parts)) {
       return await handleFamilyHolds({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool, env });

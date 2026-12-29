@@ -32,7 +32,8 @@ const tables = async () => (await w.rows(
 const allowed = async () => String((await w.one(`select pg_get_constraintdef(oid) as def from pg_constraint where conname = 'crm_feature_flags_key_check'`)).def);
 
 test('279 adds six switches that are off, four columns and three tables, and runs twice', async () => {
-  for (const key of KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
+  // Families cannot step down, so the code lists every switch of 279 but that one. Its row and table stay unused.
+  for (const key of KEYS) assert.equal((FEATURE_KEYS as readonly string[]).includes(key), key !== 'upgrade_step_down', key);
   const before = await allowed();
   await w.pool.query(up);
   await w.pool.query(up);

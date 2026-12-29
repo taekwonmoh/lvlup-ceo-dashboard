@@ -373,7 +373,7 @@ state._proofNow = null;
   sandbox.clearTimeout = (t) => { if (t) t.cleared = true; };
   const answer = (reply) => { sandbox.fetch = (url, opts) => { asked.push({ url, opts }); return typeof reply === 'function' ? reply() : Promise.resolve(reply); }; };
   const json = (body, ok = true) => ({ ok, json: () => Promise.resolve(body) });
-  answer(json({ publicTerms: false, leadApproval: true, stepDown: false }));
+  answer(json({ publicTerms: false, leadApproval: true }));
   check(await appApprovalRead() === true, 'leadApproval true turns it on');
   check(asked.length === 1 && asked[0].url === 'https://lvlup-crm-api-prod.mike-moh.workers.dev/v1/public/upgrade-terms' && asked[0].opts.method === 'GET' && asked[0].opts.credentials === 'omit', 'it asks the public switch answer of the CRM, with no sign-in sent');
   check(new RegExp("window\\.CRM_API_BASE = '" + asked[0].url.replace('/v1/public/upgrade-terms', '').replace(/\./g, '\\.') + "'").test(fs.readFileSync(path.join(root, 'crm', 'index.html'), 'utf8')), 'the base is the one crm/index.html uses');
@@ -558,7 +558,7 @@ state._proofNow = null;
     sandbox.setTimeout = () => ({}); sandbox.clearTimeout = () => {};
     const reply = (body, ok = true) => { sandbox.fetch = () => Promise.resolve({ ok, json: () => Promise.resolve(body) }); };
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    reply({ publicTerms: false, leadApproval: false, stepDown: false, upgradeFlow: true });
+    reply({ publicTerms: false, leadApproval: false, upgradeFlow: true });
     check(same(await appSwitchesRead(), { leadApproval: false, upgradeFlow: true }), 'upgradeFlow true is read, and it does not turn approval on');
     check(await appApprovalRead() === false, 'the approval answer is still its own switch');
     for (const [body, why] of [[{ upgradeFlow: 'true' }, 'the word true'], [{ upgradeFlow: 1 }, 'a number'], [{}, 'no key'], [null, 'no body'], [{ leadApproval: true }, 'approval on alone']]) {
