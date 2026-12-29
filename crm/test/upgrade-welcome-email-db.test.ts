@@ -221,7 +221,7 @@ test('on: only a student new to ADP or Tiger Leaders, and never a cancelled upgr
   assert.deepEqual(await run(), { welcomeEmails: 2 });
   assert.deepEqual(sent.map(m => /glad (\w+) is/.exec(m.text)![1]).sort(), ['Ada', 'Tig']);
   // The same words for both, and each signed by its own school.
-  assert.deepEqual(sent.map(m => m.subject), ['Welcome to the Athlete Development Program', 'Welcome to the Athlete Development Program']);
+  assert.deepEqual(sent.map(m => m.subject), ['Welcome to the Athlete Development Program', 'Welcome to Tiger Leaders']);
   assert.match(sent.find(m => /Tig/.test(m.text))!.text, /LVLUP Martial Arts Verona$/);
   assert.deepEqual([await marked(adp), await marked(tiger)], [true, true]);
   for (const id of never) assert.equal(await marked(id), false);
@@ -438,4 +438,15 @@ test('on: no welcome when the membership ended, the waiting change was taken bac
   assert.deepEqual(await run(), { welcomeEmails: 1 });
   assert.deepEqual(sent.map(msg => msg.to), [await parentEmail(stays)]);
   assert.deepEqual([await marked(goneId), await marked(backId), await marked(movedId), await marked(staysId)], [false, false, false, true]);
+});
+
+test('a Tiger Leaders upgrade is welcomed to Tiger Leaders, not the Athlete Development Program', () => {
+  const words = { firstName: 'Pat', studentName: 'Sam', schoolName: 'Waunakee' };
+  const tl = upgradeWelcomeEmail({ ...words, kind: 'tiger_leaders' });
+  assert.equal(tl.subject, 'Welcome to Tiger Leaders');
+  assert.match(tl.text, /Welcome to Tiger Leaders\. We are glad Sam is part of it\./);
+  assert.doesNotMatch(tl.text, /Athlete Development/);
+  const adp = upgradeWelcomeEmail({ ...words, kind: 'adp' });
+  assert.equal(adp.subject, 'Welcome to the Athlete Development Program');
+  assert.match(adp.text, /Welcome to the Athlete Development Program\./);
 });

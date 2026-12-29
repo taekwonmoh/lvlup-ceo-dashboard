@@ -241,7 +241,7 @@ test('the list says what is still missing, and nothing on file is never "none"',
   await putKid(id, { no_allergies_on: TODAY, no_allergies_by: 'front@example.test', waiver_on: TODAY });
   await putKid(id, { allergies: 'Milk', pickup: JSON.stringify([{ name: 'Casey Sample', phone: '', relation: 'Aunt' }]) });
   const list = (await ask(front, 'GET', 'sessions?side=goninja&kind=no_school_day&kind=summer_week')).body;
-  assert.deepEqual([list.today, list.may, list.sessions.length], [TODAY, { addDate: false, addKid: true, spots: true, booking: true }, 1]);
+  assert.deepEqual([list.today, list.may, list.sessions.length], [TODAY, { addDate: false, addKid: true, spots: true, booking: true, price: [] }, 1]);
   assert.deepEqual([list.sessions[0].missing, list.sessions[0].here, list.sessions[0].words], [{ allergies: 1, pickup: 2, waiver: 2 }, { in: 0, pickedUp: 0 }, '37 spots left.']);
   const kids = (await ask(front, 'GET', `sessions/${id}`)).body.kids.map((row: any) => [row.kid.allergies.length, row.kid.noAllergiesOn]);
   assert.deepEqual(kids.sort(), [[0, null], [0, TODAY], [1, null]].sort());

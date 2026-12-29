@@ -25,15 +25,16 @@ import { SCHOOL_SENDERS, schoolSender } from './school-senders.ts';
 import { sendUpgradeWelcome } from './transactional.ts';
 import { IN_FORCE_SQL } from './upgrade-rules.ts';
 
-export type WelcomeWords = { firstName: string; studentName: string; schoolName: string };
+export type WelcomeWords = { firstName: string; studentName: string; schoolName: string; kind?: string };
 
 export function upgradeWelcomeEmail(words: WelcomeWords): { subject: string; text: string } {
   const student = words.studentName.trim() || 'Your student';
+  const program = words.kind === 'tiger_leaders' ? 'Tiger Leaders' : 'the Athlete Development Program';
   return {
-    subject: 'Welcome to the Athlete Development Program',
+    subject: `Welcome to ${program}`,
     text: [
       words.firstName.trim() ? `Hi ${words.firstName.trim()},` : 'Hi,', '',
-      `Welcome to the Athlete Development Program. We are glad ${student} is part of it.`, '',
+      `Welcome to ${program}. We are glad ${student} is part of it.`, '',
       `${student} gets two free items with this upgrade.`, '',
       'A free embroidered uniform. It usually takes 2 to 4 weeks to arrive.', '',
       'A free Dragon combat weapon. Ask at the front desk if it is in stock. If it is, you can take it home right away.', '',
@@ -131,7 +132,7 @@ export async function sendUpgradeWelcomes(pool: SqlPool, followUp: FollowUpDeps 
                          and x.location_id = any($3::text[]) and not (x.id::text = any($4::text[]))
                        order by x.access_on, x.created_at, x.id limit 1 for update skip locked)
           and u.welcome_sent_at is null
-        returning u.id::text as id, u.member_id::text as member_id, u.location_id`,
+        returning u.id::text as id, u.member_id::text as member_id, u.location_id, u.kind`,
       [today, from, LVLUP_SCHOOLS, tried],
     )).rows[0];
     if (!row) break;
@@ -142,7 +143,7 @@ export async function sendUpgradeWelcomes(pool: SqlPool, followUp: FollowUpDeps 
       for (const parent of parents) {
         const out = await sendUpgradeWelcome(accountEmailDeps(followUp, db), {
           emails: parent.emails, locationId: String(row.location_id), idempotencyKey: `upgrade-welcome:${row.id}:${parent.key}`,
-          ...upgradeWelcomeEmail({ firstName: parent.firstName, studentName: student, schoolName: welcomeSchoolName(String(row.location_id)) }),
+          ...upgradeWelcomeEmail({ firstName: parent.firstName, studentName: student, schoolName: welcomeSchoolName(String(row.location_id)), kind: String(row.kind) }),
         });
         if (out.status === 'sent') welcomeEmails += 1;
         // The mail service did not take it. Nothing went out for this parent, so tomorrow tries again.

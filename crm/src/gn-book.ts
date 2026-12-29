@@ -29,11 +29,11 @@ import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
-  bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
+  agesOf, agesWords, bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
-import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, whenWords, type GnLocation, type Kind } from './gn-words.ts';
+import { ageOn, GN_LOCATIONS, isDay, isGnLocation, isKind, isWeekly, KIND_NAMES, KINDS, nameWords, placeWords, sameName, signUpWords, tidy, weekdayWords, whenWords, type GnLocation, type Kind } from './gn-words.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { withTags } from './order-source.ts';
@@ -118,13 +118,18 @@ export function readChildren(value: unknown, today: string, options: { complete:
   return children;
 }
 
-/** Ages on the first day of each date, for the website. The desk may book a younger child: its page only says so. */
+/**
+ * Ages on the first day of each date, for the website. The desk may book a younger child: its page only says so.
+ * A class has its own ages, a youngest and an oldest, and they count on the day of the first class.
+ */
 export function checkAges(children: OrderChild[], sessions: Iterable<Session>): void {
   const all = [...sessions];
   for (const child of children.filter(one => one.birthDate)) {
     for (const session of all.filter(one => child.sessionIds.includes(one.id))) {
-      const age = ageOn(child.birthDate, session.from)!, least = MIN_AGE[session.kind];
-      if (age < least) throw bad('bad_age', `${KIND_NAMES[session.kind]} is for ages ${least} and up. ${child.first} is ${age} on ${session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
+      const age = ageOn(child.birthDate, session.from)!, ages = agesOf(session);
+      if (age >= ages.min && (ages.max == null || age <= ages.max)) continue;
+      const what = isWeekly(session.kind) ? `${session.name} is for ${agesWords(ages)}` : `${KIND_NAMES[session.kind]} is for ${agesWords(ages)}`;
+      throw bad('bad_age', `${what}. ${child.first} is ${age} on ${isWeekly(session.kind) ? 'the day of the first class' : session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
     }
   }
 }
@@ -147,18 +152,19 @@ export async function campAnswers(run: () => Promise<Answer>): Promise<Answer> {
 type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; clientIp?: string; deps?: PartyDeps };
 type Ctx = Input & { today: string; now: Date; deps: PartyDeps; ip: string };
 
-async function switches({ pool, env, today }: Ctx): Promise<Answer> {
+async function switches({ pool, env, today, now }: Ctx): Promise<Answer> {
   const programs: Record<string, Record<Kind, boolean>> = {};
-  for (const id of GN_LOCATIONS) programs[id] = await programsOn(pool, env, await bookSettings(pool, id), today);
+  for (const id of GN_LOCATIONS) programs[id] = await programsOn(pool, env, await bookSettings(pool, id), today, now);
   return { status: 200, body: { programs } };
 }
 
-async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
+async function open({ pool, env, today, now, search }: Ctx): Promise<Answer> {
   const locationId = readLocation(search.get('locationId')), kind = search.get('kind');
-  if (kind !== null && !isKind(kind)) throw bad('bad_kind', 'Choose Summer Camp, a no-school day, or Parent Night Out.');
-  const settings = await bookSettings(pool, locationId), on = await programsOn(pool, env, settings, today), book = await loadPrices(pool);
+  if (kind !== null && !isKind(kind)) throw bad('bad_kind', 'Choose Summer Camp, a no-school day, Parent Night Out, or Movement Academy.');
+  const settings = await bookSettings(pool, locationId), on = await programsOn(pool, env, settings, today, now), book = await loadPrices(pool);
   const kinds = KINDS.filter(one => on[one] && (!kind || one === kind));
-  const sessions = kinds.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and s.book_open and d.first_day::date > $3::date`, [locationId, kinds, today])) : [];
+  // A class that starts today is still there until its first class starts. Every other date ends the day before.
+  const sessions = kinds.length ? (await findSessions(pool, `s.location_id = $1 and s.kind = any($2::text[]) and s.status = 'on' and s.book_open and d.first_day::date >= $3::date`, [locationId, kinds, today])).filter(session => onWebsite(session, today, now)) : [];
   return {
     status: 200,
     body: {
@@ -175,6 +181,9 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
           sessionId: session.id, kind: session.kind, name: session.name, when: whenWords(session), from: session.from, to: session.to, days: session.days, start: session.days[0].start, end: session.days[0].end,
           left: Math.max(0, session.spots - session.taken), full: signUp !== 'open', words: signUp === 'open' ? words : 'Full.',
           listCents: price.listCents, priceCents: price.cents, offWords: price.words, afterSchoolCents: student.kind === 'after_school' ? student.cents : null,
+          // The ages of this date itself. A weekly class also says its weekday and every day it meets.
+          minAge: agesOf(session).min, maxAge: agesOf(session).max,
+          ...(isWeekly(session.kind) ? { weekly: true, weekday: weekdayWords(session.days)?.replace(/s$/, '') ?? null, classCount: session.days.length, classDates: session.days.map(day => day.on) } : {}),
         }];
       }),
       refund: { days: settings.refundDays, words: refundText(kinds.length ? kinds : [...KINDS], settings.refundDays), rules: refundRules(kinds.length ? kinds : [...KINDS], settings.refundDays) }, waiver: settings.waiver, ...contacts,
@@ -183,10 +192,10 @@ async function open({ pool, env, today, search }: Ctx): Promise<Answer> {
 }
 
 /** What the website may book: the program is on, the date is open, and it has not begun. */
-async function websiteRule({ pool, env, today }: Ctx, settings: BookSettings) {
-  const on = await programsOn(pool, env, settings, today);
+async function websiteRule({ pool, env, today, now }: Ctx, settings: BookSettings) {
+  const on = await programsOn(pool, env, settings, today, now);
   if (!KINDS.some(kind => on[kind])) throw bookingOff();
-  return (session: Session) => on[session.kind] && onWebsite(session, today);
+  return (session: Session) => on[session.kind] && onWebsite(session, today, now);
 }
 
 const QUOTES = 200;
@@ -338,9 +347,9 @@ async function usedWith(pool: SqlPool, credits: Credit[]): Promise<Map<string, S
 }
 const creditWords = (credit: Credit, on: Session | undefined): string => (credit.state === 'used' ? `The free credit for this date is used${on ? `: ${placeWords(on)}` : ''}.` : `${credit.child.split(' ')[0]} has one free ${credit.program} date. It has no end date.`);
 /** What the website books: the program is on at that location, the date is open, and it has not begun. A credit needs no card, so nothing about cards is asked. */
-async function creditRule({ pool, today }: Pick<Ctx, 'pool' | 'today'>): Promise<(session: Session) => boolean> {
+async function creditRule({ pool, today, now }: Pick<Ctx, 'pool' | 'today' | 'now'>): Promise<(session: Session) => boolean> {
   const all = new Map(await Promise.all(GN_LOCATIONS.map(async id => [id, await bookSettings(pool, id)] as const)));
-  return session => { const settings = all.get(session.locationId)!; return settings.campsOn && settings.on[session.kind] && onWebsite(session, today); };
+  return session => { const settings = all.get(session.locationId)!; return settings.campsOn && settings.on[session.kind] && onWebsite(session, today, now); };
 }
 /** Dates at both locations for the credits nobody used yet. */
 async function creditDates(ctx: Ctx, credits: Credit[]): Promise<Session[]> {
@@ -495,7 +504,7 @@ export async function handleCampBook(input: Input, now = new Date()): Promise<An
     if (route === 'POST pay') return withTags(pool, 'gn_orders', ctx.body, body => campAnswers(() => pay({ ...ctx, body })));
     if (route === 'GET pay-config') {
       return plainly(async () => {
-        const locationId = readLocation(ctx.search.get('locationId')), on = await programsOn(pool, env, await bookSettings(pool, locationId), ctx.today);
+        const locationId = readLocation(ctx.search.get('locationId')), on = await programsOn(pool, env, await bookSettings(pool, locationId), ctx.today, ctx.now);
         if (!KINDS.some(kind => on[kind])) return { status: 200, body: { ready: false, message: 'Booking on the website is closed right now.' } };
         return { status: 200, body: { ...await partyCardForm(pool, env, locationId, ctx.deps.fetch) } };
       });

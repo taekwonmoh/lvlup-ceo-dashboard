@@ -36,12 +36,12 @@ import {
 import { assertNothingWaiting, assertStillPaid, mayRefund, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
 import { PAID_ITEM } from './gn-paid.ts';
 import {
-  ANY_DAY, bookSettings, type BookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, switchColumn, whyClosed, type Special,
+  ANY_DAY, bookSettings, type BookSettings, CampRefusal, fullPrice, HIGHEST_CENTS, loadPrices, LOWEST_CENTS, openDates, owedBack, MIN_AGE, priceVersion, refundRules, refundText, refundWords, stillBooks, switchColumn, whyClosed, type Special,
 } from './gn-prices.ts';
 import { assertLive, findSessions, LEFT_WITH_NOTHING, lockSessions, mySession, sessionView, withSession, type Session } from './gn-sessions.ts';
 import { lockSpot, whereIsSpot } from './gn-spots.ts';
 import { toldRows } from './gn-told.ts';
-import { isDay, isKind, KIND_NAMES, KINDS, placeWords, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
+import { isDay, isKind, isWeekly, KIND_NAMES, KINDS, placeWords, signUpWords, tidy, type GnLocation, type Kind } from './gn-words.ts';
 import { loadMoneyTaken, waitingText } from './money-back.ts';
 import { closePaymentTask } from './payment-tasks.ts';
 import { merchantAccountFor } from './billing.ts';
@@ -74,7 +74,7 @@ export async function booking(ctx: Ctx): Promise<Answer> {
 
 async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> {
   const { pool, actor, env, today } = ctx, money = seesPaid(actor, locationId);
-  const settings = await bookSettings(pool, locationId), book = await loadPrices(pool), closed = await whyClosed(pool, env, settings), dates = await openDates(pool, locationId, today);
+  const settings = await bookSettings(pool, locationId), book = await loadPrices(pool), closed = await whyClosed(pool, env, settings), dates = await openDates(pool, locationId, today, ctx.now);
   const fee = await loadMerchantFee(pool, merchantAccountFor(locationId).merchantLocationId);
   return {
     status: 200,
@@ -84,7 +84,7 @@ async function bookingAnswer(ctx: Ctx, locationId: GnLocation): Promise<Answer> 
         const why = closed?.message ?? (dates[kind] ? null : NO_DATES);
         return {
           kind, name: KIND_NAMES[kind], on: settings.on[kind], live: settings.on[kind] && !why, canTurnOn: !why, whyNot: why, openDates: dates[kind],
-          ...(money ? { version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind) } : { version: null, prices: [], early: [] }), minAge: MIN_AGE[kind], refundWords: refundWords(kind, settings.refundDays),
+          ...(money ? { version: priceVersion(book, locationId, kind), prices: book.usual(locationId, kind), early: book.steps(locationId, kind) } : { version: null, prices: [], early: [] }), minAge: MIN_AGE[kind], ownPrices: isWeekly(kind), refundWords: refundWords(kind, settings.refundDays),
         };
       }),
       refundDays: settings.refundDays, refundWords: refundText([...KINDS], settings.refundDays), refundRules: refundRules([...KINDS], settings.refundDays), waiverVersion: settings.waiver?.version ?? null, waiverText: settings.waiver?.text ?? null,
@@ -289,7 +289,7 @@ export async function saveBooking(ctx: Ctx): Promise<Answer> {
     const now = await bookSettings(client, locationId);
     const turnOn = kinds.filter(kind => on[kind] === true && !now.on[kind as Kind]) as Kind[];
     if (turnOn.length) {
-      const closed = await whyClosed(client, env, now), dates = await openDates(client, locationId, today);
+      const closed = await whyClosed(client, env, now), dates = await openDates(client, locationId, today, ctx.now);
       if (closed) throw refuse(409, closed.code, `${closed.message} Nothing was saved.`);
       const none = turnOn.find(kind => !dates[kind]);
       if (none) throw refuse(409, 'no_dates', `No ${KIND_NAMES[none]} date is open. Open one first. Nothing was saved.`);
@@ -339,6 +339,7 @@ export async function savePrices(ctx: Ctx): Promise<Answer> {
   refuseCards({ ...body, was: null });
   if (!isKind(body.kind)) throw refuse(400, 'bad_kind', 'Choose a program. Nothing was saved.');
   const kind = body.kind;
+  if (isWeekly(kind)) throw refuse(400, 'bad_kind', `Each ${KIND_NAMES[kind]} class has its own price, and there is no early price. Change the price on the class. Nothing was saved.`);
   const prices = rows(body.prices, 12).map(row => {
     const from = row.from == null || row.from === '' ? ANY_DAY : row.from;
     if (from !== ANY_DAY && !isDay(from)) throw refuse(400, 'bad_date', 'Choose the first day a price is for. Nothing was saved.');
@@ -379,7 +380,7 @@ export async function openSession(ctx: Ctx, id: string): Promise<Answer> {
     if (session.bookOpen === body.open) return;
     if (body.open) {
       assertLive(session, today);
-      if (session.from <= today) throw refuse(409, 'over', 'This date has begun, so families cannot book it on the website. Nothing was saved.');
+      if (!stillBooks(session, today, ctx.now)) throw refuse(409, 'over', 'This date has begun, so families cannot book it on the website. Nothing was saved.');
       if (!fullPrice(await loadPrices(client), session)) throw refuse(409, 'no_price', 'This date has no price. Set one first. Nothing was saved.');
     }
     await client.query(`update gn_sessions set book_open = $2, updated_by = $3, updated_at = clock_timestamp() where id = $1`, [id, body.open, actor.email]);
@@ -399,6 +400,7 @@ export async function priceSession(ctx: Ctx, id: string): Promise<Answer> {
   await withTx(pool, async client => {
     const session = (await lockSessions(client, [id])).get(id)!;
     assertLive(session, today);
+    if (isWeekly(session.kind) && student != null) throw refuse(400, 'bad_price', 'A class has one price for everybody. Nothing was saved.');
     if (session.ownPriceCents === cents && session.ownAfterSchoolCents === student) return;
     if ((was.cents ?? null) !== session.ownPriceCents || (was.afterSchoolCents ?? null) !== session.ownAfterSchoolCents) throw new GnRefusal(409, 'changed', 'Somebody else changed this price just now. Nothing was saved. Look again.', withSession(actor, id, today));
     const next = fullPrice(await loadPrices(client), { ...session, ownPriceCents: cents, ownAfterSchoolCents: student });

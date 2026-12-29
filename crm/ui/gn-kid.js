@@ -173,12 +173,27 @@
     var words = long && !allOf[id] ? lines.slice(0, 2).join('\n').slice(0, SHORT).replace(/\s+\S*$/, '') + ' …' : kid.note;
     return '<span class="gn-note"><strong>Note:</strong> ' + ctx.esc(words).replace(/\n+/g, '<br>') + '</span>' + (long ? button(ctx, 'gk-note', (allOf[id] ? 'Show less' : 'Show all') + '<span class="gn-sr"> of the note about ' + ctx.esc(fullName(kid)) + '</span>', { 'data-id': id, 'aria-expanded': allOf[id] ? 'true' : 'false' }, 'textbtn gn-note-all') : '');
   }
-  /** Online the youngest age is 7. Anybody on staff may add a younger child, so this is only said, and stops nothing. */
-  function youngWords(first, birthDate, age, onDay) {
+  /**
+   * Online the youngest age is 7. Anybody on staff may add a younger child, so this is only said, and stops nothing.
+   * `ages` is for a Movement Academy class, which has its own youngest and oldest age: { min, max }.
+   */
+  function youngWords(first, birthDate, age, onDay, ages) {
     var years = null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(birthDate || '')) && birthDate > '1990') years = Number(onDay.slice(0, 4)) - Number(birthDate.slice(0, 4)) - (onDay.slice(5) < birthDate.slice(5) ? 1 : 0);
     else if (age != null && /^\d{1,2}$/.test(String(age).trim())) years = Number(age);
-    return years == null || years < 0 || years >= 7 ? '' : (first || 'This child') + ' is under 7. The website books from age 7. You can add ' + (first || 'the child') + ' here.';
+    if (years == null || years < 0) return '';
+    if (ages) {
+      var inside = (ages.min == null || years >= ages.min) && (ages.max == null || years <= ages.max);
+      return inside ? '' : (first || 'This child') + ' is ' + years + '. The website books ' + agesWords(ages) + ' for this class. You can add ' + (first || 'the child') + ' here.';
+    }
+    return years >= 7 ? '' : (first || 'This child') + ' is under 7. The website books from age 7. You can add ' + (first || 'the child') + ' here.';
+  }
+  /** "ages 5 to 6", "ages 7 and up", or nothing when a class has no ages yet. */
+  function agesWords(ages) {
+    if (!ages || (ages.min == null && ages.max == null)) return '';
+    if (ages.max == null) return 'ages ' + ages.min + ' and up';
+    if (ages.min == null) return 'ages up to ' + ages.max;
+    return ages.min === ages.max ? 'age ' + ages.min : 'ages ' + ages.min + ' to ' + ages.max;
   }
   /** What other entries with this child's name say, and this one does not. Each thing once. */
   function alsoSaid(kid) {
@@ -805,6 +820,6 @@
     // shared by the other Go Ninja pages
     notNames: notNames,
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    youngWords: youngWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
+    youngWords: youngWords, agesWords: agesWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

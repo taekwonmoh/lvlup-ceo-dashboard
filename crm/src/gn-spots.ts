@@ -26,7 +26,7 @@ import { closeCredit, findCredits, freeCredit, makeCredit } from './gn-credits.t
 import { assertNothingWaiting, assertStillPaid, lockItem, moveDifference, refundAnswer, spotPayments, withGiveBack } from './gn-places.ts';
 import { bookSettings, daysUntil, hasCredits, inTime, owedBack, type OwedBack, type PaidFor } from './gn-prices.ts';
 import { stillHereSql } from './gn-visits.ts';
-import { KIND_NAMES, maybeOneName, placeWords, plusDays, signUpWords, tidy, whenWords } from './gn-words.ts';
+import { isWeekly, KIND_NAMES, maybeOneName, placeWords, plusDays, signUpWords, tidy, whenWords } from './gn-words.ts';
 import { dollars } from './party-words.ts';
 import { isUuid, withTx, type Sql } from './query.ts';
 
@@ -255,7 +255,7 @@ export async function removeSpot(ctx: Ctx, spotId: string): Promise<Answer> {
     const { session, spot, kid, first } = await lockSpot(ctx, client, sessionId, spotId);
     await assertNotHere(client, spot, sessionId, today, now, first);
     if (spot.order_item_id) await lockItem(client, String(spot.order_item_id));
-    if (giveBack === 'credit' && !hasCredits(session.kind)) throw refuse(400, 'bad_refund', 'Summer Camp has no credits. The family can move to another week. Nothing was saved.');
+    if (giveBack === 'credit' && !hasCredits(session.kind)) throw refuse(400, 'bad_refund', isWeekly(session.kind) ? `${KIND_NAMES[session.kind]} has no credits. Nothing was saved.` : 'Summer Camp has no credits. The family can move to another week. Nothing was saved.');
     const paid = spot.order_item_id ? (await spotPayments(client, [spotId], now)).get(spotId)! : null;
     const { refundDays } = await bookSettings(client, session.locationId), terms = paidFor(spot, paid);
     const due = terms ? owedBack(session, now, refundDays, terms, giveBack) : null;
@@ -388,7 +388,8 @@ export async function putBack(ctx: Ctx, spotId: string): Promise<Answer> {
     const difference = moving ? await moveDifference(client, item, to, spot) : null, differenceCents = difference?.cents ?? (was ? (was.cents < 0 ? -was.openCents : was.cents) : 0);
     const { refundDays } = await bookSettings(client, from.locationId);
     // Taken off in time and moved instead of refunded, or we canceled: then the new date has its own refund rule.
-    const usedMove = !hasCredits(from.kind) && from.status !== 'canceled' && (spot.used_move === true || moving && !Number(spot.refund_due_cents ?? 0) && daysUntil(from, today) < refundDays);
+    const tooLate = isWeekly(from.kind) ? !inTime({ ...from, status: 'on' }, ctx.now, refundDays) : daysUntil(from, today) < refundDays;
+    const usedMove = !hasCredits(from.kind) && from.status !== 'canceled' && (spot.used_move === true || moving && !Number(spot.refund_due_cents ?? 0) && tooLate);
     await client.query(
       `update gn_spots set refund_due_cents = null, off_reason = off_reason || $3, staff_changed_at = clock_timestamp(), updated_by = $2, updated_at = clock_timestamp() where id = $1`,
       [spotId, actor.email, moving ? `. Later put on ${placeWords(to)}` : '. Put back later']);
