@@ -18,6 +18,7 @@
     { id: 'afterschool', group: 'Programs', title: 'After School', icon: 'kids', tab: 'afterschool', hash: '#afterschool', where: 'rbf', need: 'afterSchool', hint: 'Check in, and picked up by whom' },
     { id: 'camps', group: 'Programs', title: 'Camps', icon: 'tent', tab: 'camps', hash: '#camps', where: 'rmf', need: 'camps', hint: 'Camp weeks and no-school days, with the number of spots' },
     { id: 'nights', group: 'Programs', title: 'Parent Night Out', short: 'Night Out', icon: 'moon', tab: 'nights', hash: '#nights', where: 'rmf', need: 'camps', hint: 'The next nights, with the number of spots' },
+    { id: 'academy', group: 'Programs', title: 'Movement Academy', short: 'Academy', icon: 'star', tab: 'academy', hash: '#academy', where: 'rmf', need: 'camps', hint: 'The weekly classes, with the number of spots' },
     { id: 'inbox', group: 'Families and money', title: 'Messages', icon: 'message', tab: 'inbox', hash: '#messages', where: 'rbf', hint: 'Every text and email, in and out' },
     { id: 'pos', group: 'Families and money', title: 'Shop', icon: 'bag', tab: 'pos', hash: '#pos', where: 'rmf', hint: 'Sell an item or another charge' },
     { id: 'money', group: 'Families and money', title: 'Billing', icon: 'chart', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
@@ -32,9 +33,9 @@
   /** Pages with one bank account, one list, or one price. They need one location first. */
   var ONE_PLACE = { pos: 'The shop', money: 'Billing', floor: 'Failed payments', waivers: 'Waivers', leads: 'Leads' };
   /** Pages of one side only. Any page not named here opens on both sides. */
-  var ONLY = { radar: 'lvlup', referrals: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja' };
+  var ONLY = { radar: 'lvlup', referrals: 'lvlup', memberships: 'lvlup', 'private-lessons': 'lvlup', schedule: 'lvlup', studio: 'lvlup', parties: 'goninja', afterschool: 'goninja', camps: 'goninja', nights: 'goninja', academy: 'goninja' };
 
-  var NEW_TABS = ['afterschool', 'camps', 'nights'];
+  var NEW_TABS = ['afterschool', 'camps', 'nights', 'academy'];
 
   var host = null;
   var known = null;     // `sides` from the server
@@ -222,7 +223,7 @@
     if (!host.signedIn()) { known = null; answered = failed = false; openAt = ''; paint(); return; }
     var page = pageOf(ui);
     if (side === 'both' || !known) {
-      // After School, camps and nights are only on the Go Ninja side.
+      // After School, camps, nights and classes are only on the Go Ninja side.
       if (NEW_TABS.indexOf(page) >= 0 && answered) { if (has('goninja') && move('goninja')) host.moved(true); else if (!known || !has('goninja')) toToday(ui); }
       if (side === 'both' || !known) { paint(); hold(); return; }
     }
@@ -539,7 +540,7 @@
     if (had && !forward && root.location.hash === was) { root.history.back(); return; }
     going = true;
     root.setTimeout(function () { going = false; }, 1000);
-    var list = /^(#(?:camps|nights))\/([\w-]+)$/.exec(was);
+    var list = /^(#(?:camps|nights|academy))\/([\w-]+)$/.exec(was);
     if (list && root.location.hash === list[1]) focusOn('cd-open-' + list[2], 'show');
   }
   /** Back closed something, so the page under it stays: the other parts of the CRM do not hear of it. */

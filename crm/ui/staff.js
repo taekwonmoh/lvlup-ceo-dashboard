@@ -1558,7 +1558,7 @@
     if (!quiet) render();
   }
   function openNinjaHash(hash) {
-    var said = /^#(afterschool|camps|nights)(?:\/([\w-]+))?$/.exec(hash || '');
+    var said = /^#(afterschool|camps|nights|academy)(?:\/([\w-]+))?$/.exec(hash || '');
     if (!said || !liveDesk() || !window.CrmSide) return false;
     ui.tab = said[1]; ui.gnOpen = said[2] || '';
     ui.partyScreen = ''; ui.drawer = ''; ui.waiverScreen = ''; ui.classOpen = ''; ui.moreOpen = false; ui.cmdOpen = false;
@@ -1569,7 +1569,7 @@
     var side = window.CrmSide;
     return Object.assign(moneyCtx(), {
       ui: ui, side: side, scope: side.scope(), locations: side.here(), today: store.today, openMember: openMember, parties: partyCtx(), web: webCtx(), unread: center() ? center().badge(ui) : 0,
-      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ['summer_week', 'no_school_day'],
+      mayEnroll: ui.mayEnroll !== false, moved: sideMoved, nameOf: function (id) { var who = findPerson(id); return who ? memberNameParts(who).name : ''; }, kinds: ui.tab === 'nights' ? ['parent_night_out'] : ui.tab === 'academy' ? ['movement_academy'] : ['summer_week', 'no_school_day'],
       go: function (hash) {
         if (hash === '#parties' && partyDesk()) { ui.tab = 'today'; ui.partyScreen = 'list'; openPartyBoard(); render(); return; }
         if (hash === '#billing') { goPage({ tab: 'money', hash: hash }); return; }
@@ -1594,7 +1594,7 @@
     gnAt = at;
     var ask = window.CrmSide.askHtml(sideCtx());
     if (ask || sideNow() !== 'goninja') return ask;
-    var page = { today: ui.partyScreen ? null : window.CrmGoNinjaHome, afterschool: window.CrmAfterSchool, camps: window.CrmCampsDesk, nights: window.CrmCampsDesk }[ui.tab];
+    var page = { today: ui.partyScreen ? null : window.CrmGoNinjaHome, afterschool: window.CrmAfterSchool, camps: window.CrmCampsDesk, nights: window.CrmCampsDesk, academy: window.CrmCampsDesk }[ui.tab];
     return page ? page.page(gnCtx()) : '';
   }
   var gnAt = '';
@@ -1615,7 +1615,7 @@
     if (document.hidden) return;
     if (liveDesk()) newDay();
     if (!gnFiles().length || !window.CrmGnKid) return;
-    if (['afterschool', 'camps', 'nights'].indexOf(ui.tab) >= 0 || (ui.tab === 'today' && !ui.partyScreen)) window.CrmGnKid.refresh(gnCtx(), soon);
+    if (['afterschool', 'camps', 'nights', 'academy'].indexOf(ui.tab) >= 0 || (ui.tab === 'today' && !ui.partyScreen)) window.CrmGnKid.refresh(gnCtx(), soon);
   }
   /** What an answer that is on its way was asked for. The side, or the school, may change meanwhile, and
    *  then a slow answer must not replace the newer one. */
@@ -12252,7 +12252,7 @@
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships',
-        afterschool: '#afterschool', camps: '#camps', nights: '#nights',
+        afterschool: '#afterschool', camps: '#camps', nights: '#nights', academy: '#academy',
         'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours',
       };
       if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);

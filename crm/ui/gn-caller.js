@@ -8,7 +8,10 @@
   var SAVED = 'campPay';
   var CHECKING = 'This payment is being checked. Do not charge again.';
   var UNREACHED = 'We could not reach the CRM to see if this payment went through. Do not charge again yet.';
-  var KINDS = [['summer_week', 'Camp weeks'], ['no_school_day', 'No-school days'], ['parent_night_out', 'Night Out']];
+  var KINDS = [['summer_week', 'Camp weeks'], ['no_school_day', 'No-school days'], ['parent_night_out', 'Night Out'], ['movement_academy', 'Movement Academy']];
+  /** The page this one was opened from, and goes back to. */
+  function tabName(ctx) { return ctx.ui.tab === 'nights' || ctx.ui.tab === 'academy' ? ctx.ui.tab : 'camps'; }
+  function tabOf(kind) { return kind === 'parent_night_out' ? 'nights' : kind === 'movement_academy' ? 'academy' : 'camps'; }
   var B = null;    // the booking on this page. It stays while somebody looks at another page
   var timer = 0;
 
@@ -36,7 +39,7 @@
       if (first.memberId) useStudent(ctx, first.memberId);
       price(ctx);
     }
-    ctx.go(ctx.kinds[0] === 'parent_night_out' && ctx.ui.tab === 'nights' ? '#nights/book' : '#camps/book');
+    ctx.go('#' + tabName(ctx) + '/book');
   }
   /** From a student's page: the name comes from Find, like everywhere. */
   function useStudent(ctx, memberId) {
@@ -150,8 +153,12 @@
   }
   /** The first day this child is booked for, and how old the child is then. The desk may book a younger child: this only says so. */
   function youngWords(ctx, kid) {
-    var from = kid.dates.map(function (id) { var s = camps().find(ctx, id); return s ? s.from : ''; }).filter(Boolean).sort()[0] || ctx.today;
-    return kit().youngWords(text(kid.found ? kid.found.first : kid.v.first), kid.found ? kid.found.birthDate : kid.v.birthDate, kid.found ? kid.found.age : kid.v.age, from);
+    var chosen = kid.dates.map(function (id) { return camps().find(ctx, id); }).filter(Boolean).sort(function (a, b) { return a.from.localeCompare(b.from); });
+    var say = function (from, ages) { return kit().youngWords(text(kid.found ? kid.found.first : kid.v.first), kid.found ? kid.found.birthDate : kid.v.birthDate, kid.found ? kid.found.age : kid.v.age, from, ages); };
+    // A class has its own ages. Each one the child is outside of is said.
+    var classes = chosen.filter(function (s) { return s.kind === 'movement_academy'; }).map(function (s) { return say(s.from, camps().agesOf(s)); }).filter(Boolean);
+    var other = chosen.filter(function (s) { return s.kind !== 'movement_academy'; })[0];
+    return [other || !chosen.length ? say(other ? other.from : ctx.today) : ''].concat(classes).filter(function (words, i, all) { return words && all.indexOf(words) === i; }).join(' ');
   }
   function youngHtml(ctx, kid) { return '<p class="gn-quiet" id="gc-' + kid.ref + '-young" aria-live="polite">' + ctx.esc(youngWords(ctx, kid)) + '</p>'; }
   /** A child with a free credit needs no card for that date. */
@@ -173,7 +180,7 @@
     }).join('') + '</div>' : '') + '<div class="gn-ticks">' + list.map(function (s) {
       var on = kid.dates.indexOf(s.id) >= 0;
       var full = s.signUp !== 'open' && !on;
-      return '<label class="gn-tick gn-date-tick' + (on ? ' on' : '') + (full ? ' full' : '') + '"><input type="checkbox" id="gc-' + kid.ref + '-date-' + s.id + '" data-fresh' + (on ? ' checked' : '') + (full || B.busy ? ' disabled' : '') + '><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + ' · ' + (s.signUp === 'open' ? kit().plural(s.left, 'spot') + ' left' : 'Full') + (s.priceCents != null ? ' · ' + ctx.money(s.priceCents) : ' · No price yet') + '</span></span></label>';
+      return '<label class="gn-tick gn-date-tick' + (on ? ' on' : '') + (full ? ' full' : '') + '"><input type="checkbox" id="gc-' + kid.ref + '-date-' + s.id + '" data-fresh' + (on ? ' checked' : '') + (full || B.busy ? ' disabled' : '') + '><span class="gn-row-words"><strong>' + ctx.esc(s.name) + '</strong><span class="gn-quiet">' + camps().dates(s) + (s.kind === 'movement_academy' ? ' · ' + ctx.esc(camps().times(s) + ' · ' + camps().agesText(s)) : '') + ' · ' + (s.signUp === 'open' ? kit().plural(s.left, 'spot') + ' left' : 'Full') + (s.priceCents != null ? ' · ' + ctx.money(s.priceCents) : ' · No price yet') + '</span></span></label>';
     }).join('') + '</div>' + (others ? '<p class="gn-quiet">And ' + kit().plural(others, 'other date') + ' under another program. All of them are in the total.</p>' : '');
   }
 
@@ -219,8 +226,8 @@
 
   function page(ctx) {
     var k = kit();
-    var name = ctx.ui.tab === 'nights' ? 'nights' : 'camps';
-    var back = '<button type="button" class="textbtn gn-leave" data-act="gc-back" data-hash="#' + name + '"' + (B && B.busy ? ' disabled' : '') + '>' + (name === 'nights' ? 'Back to Parent Night Out' : 'Back to Camps') + '</button>';
+    var name = tabName(ctx);
+    var back = '<button type="button" class="textbtn gn-leave" data-act="gc-back" data-hash="#' + name + '"' + (B && B.busy ? ' disabled' : '') + '>' + (name === 'nights' ? 'Back to Parent Night Out' : name === 'academy' ? 'Back to Movement Academy' : 'Back to Camps') + '</button>';
     if (camps().data(ctx).state === 'error' && !B) return back + k.errorHtml(ctx, camps().data(ctx).message, 'cd-retry');
     if (!camps().data(ctx).body && !B) return back + '<p class="quiet" role="status">Loading.</p>';
     if (!B && !pending() && !desk().ready(ctx)) return back + '<div class="gn-empty"><p>Your login cannot book for a family.</p></div>';
@@ -258,7 +265,7 @@
       (c.needsCall ? '<p class="gn-wrong box" role="alert">' + ctx.icon('alert') + '<span>' + esc(c.message || 'One date had no spot left. It is under Needs a look. Give it another date.') + '</span></p>' : '') +
       '<dl class="gn-bill">' + (c.lines || []).map(function (line) { return '<dt>' + esc(line.label) + '</dt><dd>' + ctx.money(line.amountCents) + '</dd>'; }).join('') + '<dt class="sum">Paid by ' + esc(c.methodLabel || 'card') + '</dt><dd class="sum">' + ctx.money(c.totalCents) + '</dd></dl><p class="gn-quiet">Payment number ' + esc(c.invoiceNumber || '') + (c.receiptEmail ? '. The receipt goes to ' + esc(c.receiptEmail) : '') + '.</p>' +
       (c.familyLink ? '<div class="gn-form"><h2>Give the family their private page</h2>' + desk().linkHtml(ctx, c.familyLink) + '</div>' : '') +
-      '<div class="gn-row-acts">' + kit().button(ctx, 'gc-another', 'Book another', {}, 'big primary') + (first[0] ? kit().button(ctx, 'gc-list', 'Open the list', { 'data-hash': '#' + (first[0].kind === 'parent_night_out' ? 'nights/' : 'camps/') + first[0].sessionId }, 'big') : '') + '</div></section>';
+      '<div class="gn-row-acts">' + kit().button(ctx, 'gc-another', 'Book another', {}, 'big primary') + (first[0] ? kit().button(ctx, 'gc-list', 'Open the list', { 'data-hash': '#' + tabOf(first[0].kind) + '/' + first[0].sessionId }, 'big') : '') + '</div></section>';
   }
 
   /* ---- paying ---- */
