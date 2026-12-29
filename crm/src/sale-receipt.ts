@@ -19,6 +19,7 @@
  * receipt button send the same thing. The answer says what really happened, so a screen
  * only says a receipt was emailed when it was. Never throws: the payment is already done.
  */
+import { isAppSale } from './app-sale.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { recurringInvoiceNumber } from './billing-plan.ts';
 import { asDay } from './dates.ts';
@@ -33,6 +34,7 @@ import type { Queryable } from './payment-link.ts';
 import { addPaymentTask, closePaymentTasks, type PaymentTask } from './payment-tasks.ts';
 import { PART_COUNTED, TUITION_KINDS } from './payments-ledger.ts';
 import { assertUuid } from './query.ts';
+import { schoolSender } from './school-senders.ts';
 import { platformRoleOf } from './scope.ts';
 import { detailText, loadCustoms, NO_RETURNS, WAIT, type CustomOrder } from './shop-custom.ts';
 import type { DiscountLine } from './shop-discount-store.ts';
@@ -77,6 +79,8 @@ async function saleFacts(db: Queryable, paid: PaidPayment) {
     saleKey: paid.source === 'pos' && row.claim_key ? String(row.claim_key).replace(/^cash:/, '') : null,
     /** The daily run's own bill, whose automatic receipts are sendLateReceipts' work. */
     billNumber: bill ? recurringInvoiceNumber(bill[1], bill[2]) : null,
+    /** A family ordered this in the members app, to pick up at the school. */
+    fromApp: isAppSale(row.claim_key),
     tuition: paid.source === 'recurring' || (allTuition && ((!!paid.periodOn && row.counted !== true) || (row.claim_key == null && paid.source === 'pos' && row.tuition_paid_once !== true))),
   };
 }
@@ -92,6 +96,12 @@ async function send(db: Queryable, followUp: FollowUpDeps, event: Partial<Paymen
   });
   return emailAnswer(receipt);
 }
+
+/**
+ * The one line more on the receipt of an order from the members app: where to pick it up. It is read
+ * under the last item, so it is never taken for a price. No other receipt has it.
+ */
+export const pickupLine = (locationId: string) => `Pick up at ${schoolSender(locationId)?.name || 'your school'}. The Shop page in your app says when it is ready.`;
 
 /** Every choice of a custom uniform or belt, so the family can check it. Nothing for any other item. */
 const choicesOf = (order: CustomOrder | undefined) => (order
@@ -221,7 +231,7 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
     if (receiptEmailsSending(followUp)) {
       const paid = await loadPaidPayment(db, { paymentRef });
       if (!paid) return only('not_sent');
-      const { on, note, tuition, billNumber, saleKey, status: before } = await saleFacts(db, paid);
+      const { on, note, tuition, billNumber, saleKey, fromApp, status: before } = await saleFacts(db, paid);
       // Money received earlier and written down today. The family got nothing new.
       if (!asked && paid.source === 'backfill') return only('not_asked');
       if (!asked && before === 'sent') return only('sent');
@@ -234,11 +244,13 @@ async function sendReceiptOf(db: Queryable, followUp: FollowUpDeps | undefined, 
       const uses = bare || !saleKey ? [] : await discountLinesOf(db, saleKey);
       const customs = bare ? new Map() : await loadCustoms(db, [...paid.lines.map(line => line.refId), ...uses.map(use => use.refId)]);
       const listed = paid.lines.map(line => ({ description: line.description || 'Item', qty: line.qty, amountCents: line.amountCents, details: choicesOf(customs.get(String(line.refId))) }));
+      const items: ListedItem[] = bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
+        : withDiscounts(listed, paid.lines, uses, refId => choicesOf(customs.get(refId)));
+      const last = fromApp ? items[items.length - 1] : undefined;
+      if (last) last.details = [...(last.details || []), pickupLine(paid.locationId)];
       const receipt = {
         outcome: 'charged' as const, source: 'pos' as const, amountCents: paid.totalCents, on, invoiceNumber: receiptNumber(paid),
-        items: bare ? [{ description: note || 'Payment', qty: 1, amountCents: paid.totalCents }]
-          : withDiscounts(listed, paid.lines, uses, refId => choicesOf(customs.get(refId))),
-        taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents,
+        items, taxCents: sum('taxCents'), feeCents: sum('feeCents'), givenBackCents,
       };
       const key = saleReceiptKey(paid);
       const allBack = givenBackCents > 0 && givenBackCents >= paid.totalCents;

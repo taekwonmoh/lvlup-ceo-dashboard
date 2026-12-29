@@ -40,6 +40,8 @@ export type Reader = {
   prices?: Prices;
   /** The sparring gear item in the Pro Shop, when one is for sale. */
   gear?: string;
+  /** On the Tiger Leaders team. Tigers do not spar. Tiger Leaders do, so only they read about sparring gear. */
+  leaders?: boolean;
   answer?: (value: Answer) => string;
 };
 export const ANSWERS = ['great', 'okay', 'not_great'] as const;
@@ -63,6 +65,8 @@ const book = (p: Reader) => p.week === 1 ? 'one class for this week' : p.week ==
 /** Fitboxing has no belts, no bow, and no mat talk, also when somebody else pays and reads it. */
 const boxing = (p: Reader) => p.track === 'fitboxing';
 const taekwondo = (p: Reader) => p.track !== 'fitboxing' && p.track !== 'mini_tigers';
+/** The tracks on the Taekwondo belt ladder (White, Orange, Yellow, Camo ...). Tigers have their own ladder, so no belt is named to them. */
+const mainLadder = (p: Reader) => p.track === 'beginners' || p.track === 'adult';
 
 // --- the new member path ------------------------------------------------------------------
 
@@ -190,7 +194,8 @@ function month1(p: Reader): Mail {
     p.classes < goodStart(p.week, 4) ? `One month of LVLUP! Life gets busy. ${pace} ${who} right on track.`
       : p.many ? `One month of LVLUP, and ${who} keep coming to class. That's real work.` : `One month of LVLUP, and ${p.classes} classes for ${who}. That's real work.`,
     { button: ['See classes and progress', MEMBER_PAGE] },
-    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop. When sparring starts, at Yellow Belt, ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear. The front desk helps with sizes.`] : []),
+    // Tigers do not spar, so nothing about sparring gear is said to them. Tiger Leaders do, and keep their sentence.
+    ...(taekwondo(p) ? [`Coming up, so nothing surprises you: each cycle has weapons work, and the weapons come from our Pro Shop.${mainLadder(p) ? ` Sparring starts at Camo Belt, and ${p.adult ? 'you need' : 'students need'} ATA-approved safety gear for it. Yellow Belt is the time to get sized and order. The front desk helps with sizes.` : p.leaders ? ' When sparring starts, students need ATA-approved safety gear. The front desk helps with sizes.' : ''}`] : []),
     p.adult ? 'How do you feel compared with day one? Reply and tell us.' : `How ${verb(p, 'is', 'are')} ${p.name} doing? What do they talk about after class? Reply and tell us.`] };
 }
 
@@ -242,19 +247,21 @@ function milestone(p: Reader, n: number): Mail {
 }
 
 // --- sparring gear ------------------------------------------------------------------------
+// Sparring starts at Camo Belt. These go out at Yellow Belt, the belt before, so the gear is sized
+// and ordered in time. No line here may say that sparring starts at Yellow Belt.
 
 const gearLink = (p: Reader): Block[] => [{ button: ['Open the Pro Shop', SHOP] }, p.gear ? `Look for: ${p.gear}.` : 'Look under Training & Sparring.'];
 const HAVE_GEAR = 'Already have gear? Reply, and we stop these reminders.';
 
 function gear1(p: Reader): Mail {
-  return { subject: 'Yellow Belt! Next up: sparring', blocks: [hey(p), `Congratulations ${p.adult ? 'on your' : `to ${p.name} on the`} Yellow ${verb(p, 'Belt', 'Belts')}! This is where sparring begins.`, `Sparring needs a full set of ATA-approved safety gear. It comes to every class, because we use it for drills and board breaking too.`,
+  return { subject: 'Yellow Belt! Time to order sparring gear', blocks: [hey(p), `Congratulations ${p.adult ? 'on your' : `to ${p.name} on the`} Yellow ${verb(p, 'Belt', 'Belts')}! Sparring starts at the next belt, Camo Belt. Now is the time to get the gear, so it is ready.`, `Sparring needs a full set of ATA-approved safety gear. Once sparring starts, it comes to every class, because we use it for drills and board breaking too.`,
     'Next step: get sized. Ask at the front desk before or after class. Then order in the Pro Shop.', ...gearLink(p), HAVE_GEAR] };
 }
 function gear2(p: Reader): Mail {
-  return { subject: p.adult ? 'Have you been sized for sparring gear?' : `${verb(p, 'Has', 'Have')} ${p.name} been sized for sparring gear?`, blocks: [hey(p), 'A quick reminder: stop by the front desk at the next class to get sized. It takes a few minutes.', `If classes start before the gear is here, that's fine. Instructors change the drills until ${p.adult ? 'you have' : `${p.name} ${verb(p, 'has', 'have')}`} it.`, ...gearLink(p), HAVE_GEAR] };
+  return { subject: p.adult ? 'Have you been sized for sparring gear?' : `${verb(p, 'Has', 'Have')} ${p.name} been sized for sparring gear?`, blocks: [hey(p), 'A quick reminder: stop by the front desk at the next class to get sized. It takes a few minutes.', `If sparring starts before the gear is here, that's fine. Instructors change the drills until ${p.adult ? 'you have' : `${p.name} ${verb(p, 'has', 'have')}`} it.`, ...gearLink(p), HAVE_GEAR] };
 }
 function gear3(p: Reader): Mail {
-  return { subject: 'Last reminder: sparring gear', blocks: [hey(p), `This is our last note about gear. With it, ${p.adult ? 'you' : p.name} can join every drill.`, ...gearLink(p), 'Not sure about the size, or the timing? Reply, and we help.'] };
+  return { subject: 'Last reminder: sparring gear', blocks: [hey(p), `This is our last note about gear. Sparring starts at Camo Belt. With the gear ready, ${p.adult ? 'you' : p.name} can join every drill.`, ...gearLink(p), 'Not sure about the size, or the timing? Reply, and we help.'] };
 }
 
 // --- upgrades -----------------------------------------------------------------------------
@@ -312,7 +319,7 @@ export const MESSAGES: MessageDef[] = [
   { key: 'ask2', group: 'question', name: 'How is it going? Second time', when: 'Day 75', day: 75, late: 6, counts: 'join', checkin: true, mail: ask },
   { key: 'month3', group: 'checkins', name: 'Three months', when: 'Day 84. Other words when they came fewer than 4 times in the last 30 days (3 on one class a week)', day: 84, late: 7, counts: 'join', checkin: true, mail: month3 },
   ...[10, 25, 50].map((n): MessageDef => ({ key: `classes${n}`, group: 'milestones', name: `${n} classes`, when: `The day after class ${n}`, day: 1, late: 7, counts: 'classes', classes: n, mail: p => milestone(p, n) })),
-  { key: 'gear1', group: 'gear', name: 'Sparring starts', when: 'The day after Yellow Belt', day: 1, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear1 },
+  { key: 'gear1', group: 'gear', name: 'Order sparring gear', when: 'The day after Yellow Belt', day: 1, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear1 },
   { key: 'adp', group: 'upgrades', name: 'Athlete Development invitation', when: '4 days after Yellow Belt, from age 8, where the school offers it. Staff can say "not yet" before', day: 4, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: adp },
   { key: 'gear2', group: 'gear', name: 'Get sized', when: '11 days after Yellow Belt', day: 11, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear2 },
   { key: 'gear3', group: 'gear', name: 'Last gear reminder', when: '21 days after Yellow Belt', day: 21, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear3 },
@@ -388,6 +395,7 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
     if (def.key === 'month1' && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came less than planned`, { ...reader, classes: 1 });
     if ((def.key === 'month2' || def.key === 'month3') && (track === 'tigers' || track === 'adult')) add(`${TRACK_NAMES[track]}, came only a few times lately`, { ...reader, classes: 1 });
     if (def.key === 'month1' && track === 'tigers') add('Tigers, came less than planned, classes a week not known', { ...reader, classes: 1, week: undefined });
+    if (def.key === 'month1' && track === 'tigers') add('Tiger Leaders', { ...reader, leaders: true });
     if (track === 'fitboxing') add('Fitboxing, when a parent or a partner pays', { ...reader, parent: 'Dana', name: 'Kim', adult: false });
     if (def.key === 'book' && (track === 'tigers' || track === 'adult')) out.push({ about: `${TRACK_NAMES[track]}, by text`, channel: 'sms', text: def.text!(reader) });
     if (track === (def.tracks?.[0] || 'tigers') && canShare(def)) {

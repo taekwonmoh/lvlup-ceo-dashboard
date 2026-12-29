@@ -316,6 +316,8 @@ async function readSale(pool: SqlPool, actor: Actor, paymentRef: string, env: Re
     newItem: row.new_item ? row.new_item.name + (row.new_item.variant ? ' · ' + row.new_item.variant : '') : null, restock: row.restock,
     // The family never had these, so they came off Orders and nothing went on the shelf.
     offOrders: row.status === 'done' && row.lines.every(line => (line.notGiven || 0) >= line.qty),
+    // An order from the members app whose money went back while the family still picks it up. Only set when true.
+    ...(row.lines.length && row.lines.every(line => line.order === 'keep') ? { keptPickup: true } : {}),
   }));
   const known = new Set(state.returns.map(row => 'refund:' + row.return_key));
   const otherReturns = moneyBack.filter(row => !known.has(String(row.claim_key))).map(row => ({

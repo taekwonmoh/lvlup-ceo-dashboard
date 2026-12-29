@@ -186,6 +186,10 @@
   var deskSelected = {};
   /** The school the ticks were made at. */
   var deskShown = '';
+  /** A cancel of an order paid in the app has to say what happens to the money: { id, why, note }. Null when nobody is asked. */
+  var deskAsk = null;
+  /** What the student at the register still has to pick up from an app order, by member id: { state, lines }. */
+  var appOwed = {};
   /** The context of the last draw. Select changes arrive without one. */
   var lastCtx = null;
   var miscOpen = false;
@@ -385,6 +389,8 @@
     deskFilter = 'open';
     deskSchool = '';
     deskSelected = {};
+    deskAsk = null;
+    appOwed = {};
     promosFailed = false;
     mySchools = null;
     shown = PAGE_SIZE;
@@ -651,12 +657,40 @@
     return status !== 'picked_up' && status !== 'canceled';
   }
 
+  /** Nobody knows yet if the card of this app order was charged. It is not paid until somebody does. */
+  function notPaidYet(line) {
+    return line.fromApp === true && !!line.appOrder && line.appOrder.unpaid === true;
+  }
+
+  /** Paid in the members app and on the shelf: staff still have to set it aside for the family. */
+  function needsFulfilling(line) {
+    return line.fromApp === true && line.status === 'received' && !notPaidYet(line);
+  }
+
+  /** What the school still has for this one piece. The server sends it once money went back on the payment. */
+  function pieceLeft(line) {
+    var paid = line.appOrder || {};
+    return typeof paid.lineLeftCents === 'number' ? paid.lineLeftCents : paid.leftCents || 0;
+  }
+
+  /** Money that went back by amount on the payment covers this piece, so a cancel can name it. */
+  function moneyIsBack(line) {
+    var paid = line.appOrder || {};
+    return !!paid.paymentRef && pieceLeft(line) > 0 && (paid.backCents || 0) >= pieceLeft(line);
+  }
+
+  /** An open order paid in the app with this piece's money still at the school. A cancel has to say what happens to it. */
+  function owesAnswer(line) {
+    return line.fromApp === true && deskOpen(line.status) && !!line.appOrder && line.appOrder.leftCents > 0 && pieceLeft(line) > 0;
+  }
+
   function deskCounts(lines) {
     var counts = { open: 0 };
     DESK_STATUSES.forEach(function (pair) { counts[pair[0]] = 0; });
     (lines || []).forEach(function (line) {
       counts[line.status] = (counts[line.status] || 0) + 1;
       if (deskOpen(line.status)) counts.open += 1;
+      if (needsFulfilling(line)) counts.needs_fulfilling = (counts.needs_fulfilling || 0) + 1;
     });
     return counts;
   }
@@ -1522,6 +1556,7 @@
     loadTax(ctx, schoolId);
     settlePay(ctx);
     loadSaved(ctx, schoolId);
+    loadAppOwed(ctx);
     if (askOpen) { askOpen = false; loadOpenSales(ctx); askSoon(ctx); }
     readEarlier(ctx);
     if (receipt || saleNote) answerSeen = true;
@@ -1554,7 +1589,7 @@
     var bar = making ? '' : cartBar(ctx, sale); // The form has its own button at the bottom of a phone.
     keepSheetPlace();
     return '<section class="pos-register' + (bar ? ' has-bar' : '') + '" aria-label="Register">' +
-      '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) + (hook && !miscOpen ? hook.owedHtml(ctx, sale.shop) : '') +
+      '<div class="pos-floor"><div class="pos-shelf">' + whoBar(ctx) + appOwedHtml(ctx) + (hook && !miscOpen ? hook.owedHtml(ctx, sale.shop) : '') +
       (locked() ? '<p class="note" role="status">' + (saleUnsure === 'free' ? 'The free sale has no answer yet, so nothing can be added or changed. Tap Finish again, or start a new sale.'
         : 'The last payment has no answer yet, so nothing can be added or changed. Check it, or start a new sale.') + '</p>' : earlierHtml(ctx) + openHereHtml(ctx, schoolId)) +
       '<div class="pos-wares"' + (locked() ? ' inert' : '') + '><div class="pos-tools"' + (making ? ' hidden' : '') + '><label>Search items<input id="pos-q" value="' + esc(productQuery) + '" placeholder="' + (root.CrmSide && root.CrmSide.now() === 'goninja' ? 'Shirt or size' : 'Shirt, belt, or size') + '" autocomplete="off"></label>' +
@@ -1766,8 +1801,21 @@
     });
   }
 
-  /** Move the chosen lines to a status, or back one step. Says it is saved only after the server does. */
-  function setDeskStatus(ctx, ids, status) {
+  /**
+   * Move the chosen lines to a status, or back one step. Says it is saved only after the server does.
+   * `money` is the answer to "what about the money" for an order paid in the app: { note } for no
+   * refund, or { afterRefund } with the payment whose money already went back.
+   */
+  function setDeskStatus(ctx, ids, status, money) {
+    var paid = status === 'canceled' && !money ? ids.map(known).filter(owesAnswer) : [];
+    if (paid.length) {
+      // One line: ask. Several: nothing moves until each paid one has its own answer.
+      if (ids.length === 1) deskAsk = { id: ids[0], why: false, note: '' };
+      else toast(ctx, 'bad', 'Choose what happens to the money first. Nothing was changed.');
+      if (ctx && ctx.render) ctx.render();
+      return;
+    }
+    var before = ids.map(known);
     deskSelected = {};
     if (!(ctx && ctx.live && ctx.api)) {
       var updated = applyDeskStatuses(deskLines, ids, status, 'Front desk', today());
@@ -1778,7 +1826,10 @@
     }
     if (deskBusy) return;
     deskBusy = true;
-    ctx.api('/v1/pro-shop/desk/status', { method: 'POST', body: status === 'undo' ? { ids: ids, undo: true } : { ids: ids, status: status } }).then(function (res) {
+    var sent = status === 'undo' ? { ids: ids, undo: true } : { ids: ids, status: status };
+    if (money && money.afterRefund) sent.afterRefund = money.afterRefund;
+    else if (money) { sent.noRefund = true; sent.note = money.note; }
+    ctx.api('/v1/pro-shop/desk/status', { method: 'POST', body: sent }).then(function (res) {
       deskBusy = false;
       var body = (res && res.ok && res.body) || {};
       if (!Array.isArray(body.lines)) {
@@ -1786,12 +1837,19 @@
         toast(ctx, 'bad', errorText(res, 'Not saved. Check the connection and try again.'));
         return;
       }
+      deskAsk = null;
       body.lines.forEach(putDeskLine);
       if (body.moved) liveKey = '';
-      var notes = [status === 'undo' ? 'Undone.' : 'Saved.'];
-      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale && !(known(line.id).moneyBack || {}).all; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
+      // The server only counts emails when an order from the app just became ready.
+      var first = status === 'undo' ? 'Undone.'
+        : status === 'ready_for_pickup' && body.readyNotSent > 0 ? 'Marked ready. The email did not go out. Tell the family.'
+        : status === 'ready_for_pickup' && typeof body.readyEmailed === 'number' ? (body.readyEmailed > 0 ? 'Marked ready. We emailed the family.' : 'Marked ready.')
+        : status === 'needs_ordering' && body.moved && before.some(function (line) { return line.fromApp && line.stockAddedQty > 0; }) ? 'Moved to Needs ordering. Count the shelf for this item.'
+        : 'Saved.';
+      var notes = [first];
+      if (status === 'canceled' && body.lines.some(function (line) { return line.fromSale && !line.fromApp && !known(line.id).fromApp && !(known(line.id).moneyBack || {}).all; })) notes.push('This was sold at the register. Refund the family separately if they paid.');
       (body.short || []).forEach(function (row) { notes.push('The count for ' + row.itemName + ' was ' + row.qty + ' short. Count the shelf.'); });
-      toast(ctx, notes.length > 1 ? 'bad' : 'ok', notes.join(' '));
+      toast(ctx, notes.length > 1 || body.readyNotSent > 0 ? 'bad' : 'ok', notes.join(' '));
     });
   }
 
@@ -1971,11 +2029,20 @@
           : sale.method === 'card' && sale.totalCents ? 'The card was charged ' + ctx.money(sale.totalCents) + '.' : how[sale.method] || '';
         // Taking it off the list does not give the money back.
         var charged = sale.method === 'card' && sale.totalCents && !gone && !sale.checkInvoice;
+        // The family paid in the app and the money is still there: it is handed over or refunded, never just removed.
+        var keep = sale.fromApp === true && sale.paid === true && !sale.moneyBack;
+        // An app order nobody has an answer for. It goes on Orders only once somebody knows it was charged, and
+        // taking it off the list tells the family "not charged", so only an owner or a manager is offered that.
+        var unsure = sale.fromApp === true && sale.paid !== true;
         return '<div class="pos-open-sale"><div><strong>' + esc(sale.buyerName) + '</strong> · ' + esc(schoolName(sale.locationId)) + ' · ' + esc(showWhen(sale.startedAt)) +
+          (sale.fromApp === true ? ' <span class="badge">Ordered in the app</span>' : '') +
           '<div class="meta">' + esc(lines) + '. ' + (sale.checkInvoice ? '' : esc(said)) + '</div>' +
-          (sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
-          '<div class="event-actions">' + (unpaid ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
-          '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? (charged ? 'Remove it? The card stays charged.' : 'Remove without changing stock?') : unpaid || gone || charged ? 'Remove' : 'This sale did not happen') + '</button></div></div>';
+          (unsure ? '<p class="note">This card may or may not have been charged.' + (sale.checkInvoice ? ' Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first.' : '') + ' Then say what you found under Billing, Charges to check. Do not hand anything over yet.</p>'
+            : sale.checkInvoice ? '<p class="note">This card may or may not have been charged. Look for ' + esc(sale.checkInvoice) + ' in Authorize.net first. If it is there, press Update stock.</p>' : '') + '</div>' +
+          '<div class="event-actions">' + (unpaid || unsure ? '' : '<button type="button" class="big primary" data-act="pos-sale-finish" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>Update stock</button>') +
+          (keep ? '<p class="meta">This was paid in the app. Press Update stock, or refund it on Sales.</p>'
+            : unsure && sale.canSettle !== true ? '<p class="meta">Ask an owner or a manager to look this payment up.</p>'
+            : '<button type="button" class="big" data-act="pos-sale-drop" data-id="' + esc(sale.saleKey) + '"' + (deskBusy ? ' disabled' : '') + '>' + (dropKey === sale.saleKey ? (unsure ? 'Remove it? The family is told it was not charged.' : charged ? 'Remove it? The card stays charged.' : 'Remove without changing stock?') : unpaid || gone || charged ? 'Remove' : 'This sale did not happen') + '</button>') + '</div></div>';
       }).join('') + '</section>';
   }
 
@@ -2067,11 +2134,89 @@
 
   function visibleOrders(ctx) {
     var schoolId = deskScope(ctx);
-    return deskLines.filter(function (line) {
+    var rows = deskLines.filter(function (line) {
       if (schoolId !== 'all' && line.locationId !== schoolId) return false;
       if (deskFilter === 'open') return deskOpen(line.status);
+      if (deskFilter === 'needs_fulfilling') return needsFulfilling(line);
       return deskFilter === 'all' || line.status === deskFilter;
     });
+    if (deskFilter !== 'needs_fulfilling') return rows;
+    // Oldest order first, and the pieces of one order next to each other.
+    return rows.map(function (line, at) { return { line: line, at: at }; }).sort(function (a, b) {
+      return ((a.line.appOrder || {}).number || 0) - ((b.line.appOrder || {}).number || 0) || a.at - b.at;
+    }).map(function (row) { return row.line; });
+  }
+
+  /** The buttons staff use most on an order paid in the app, so nobody has to open the list of statuses. */
+  function appStepsHtml(ctx, line) {
+    if (!ctx.live || !line.fromApp || notPaidYet(line) || (deskAsk && deskAsk.id === line.id)) return '';
+    var steps = line.status === 'received' ? [['ready_for_pickup', 'Ready for pickup', ' primary'], ['picked_up', 'Picked up', ''], ['needs_ordering', 'Needs ordering', '']]
+      : line.status === 'ready_for_pickup' ? [['picked_up', 'Picked up', ' primary']] : [];
+    if (!steps.length) return '';
+    return '<div class="sc-choices"><div class="event-actions">' + steps.map(function (step) {
+      return '<button type="button" class="big' + step[2] + '" data-act="pos-desk-step" data-id="' + ctx.esc(line.id) + '" data-to="' + step[0] + '"' + (deskBusy ? ' disabled' : '') + '>' + step[1] + '</button>';
+    }).join('') + '</div></div>';
+  }
+
+  /** Asked before an order paid in the app is canceled. Nothing is canceled until one answer is chosen. */
+  function moneyAskHtml(ctx, line) {
+    if (!deskAsk || deskAsk.id !== line.id) return '';
+    var esc = ctx.esc;
+    var off = deskBusy ? ' disabled' : '';
+    var back = '<button type="button" class="big" data-act="pos-desk-ask-close"' + off + '>Go back</button>';
+    // Money by amount already went back and covers this piece. Any desk login may take the pickup off. Nothing is refunded twice.
+    if (moneyIsBack(line)) {
+      return '<div class="sc-choices"><div class="note" role="group" aria-label="Cancel a paid order"><p><strong>This was paid in the app. What about the money?</strong></p>' +
+        '<p>' + esc(ctx.money(pieceLeft(line))) + ' for this already went back to the family.</p><div class="event-actions">' +
+        '<button type="button" class="big primary" data-act="pos-desk-moneyback" data-id="' + esc(line.id) + '"' + off + '>Cancel the pickup</button>' + back + '</div></div></div>';
+    }
+    if (!(line.appOrder && line.appOrder.canRefund)) {
+      return '<div class="sc-choices"><div class="note" role="group" aria-label="Cancel a paid order"><p><strong>This was paid in the app. What about the money?</strong></p>' +
+        '<p>Only an owner or a manager can cancel a paid order. Ask one of them.</p><div class="event-actions">' + back + '</div></div></div>';
+    }
+    return '<div class="sc-choices"><div class="note" role="group" aria-label="Cancel a paid order"><p><strong>This was paid in the app. What about the money?</strong></p>' +
+      (deskAsk.why ? '<label>Say why there is no refund.<input id="pos-desk-why" maxlength="200" autocomplete="off" value="' + esc(deskAsk.note || '') + '"></label>' : '') +
+      '<div class="event-actions">' + (deskAsk.why ? '' : '<button type="button" class="big primary" data-act="pos-desk-refund" data-id="' + esc(line.id) + '"' + off + '>Refund and cancel</button>') +
+      '<button type="button" class="big" data-act="pos-desk-norefund" data-id="' + esc(line.id) + '"' + off + '>Cancel with no refund</button>' + back + '</div></div></div>';
+  }
+
+  /** Refund and cancel: the sale opens on the Sales tab, where the refund asks about the pickup. */
+  function refundAppLine(ctx, id) {
+    var line = known(id);
+    var ref = line.appOrder && line.appOrder.paymentRef;
+    deskAsk = null;
+    if (!ref || !root.CrmSalesDesk) {
+      toast(ctx, 'bad', 'This payment is not on the Sales tab yet. Look under Sales to finish, or try again in a few minutes. Nothing was changed.');
+      return;
+    }
+    view = 'sales';
+    // The Sales page opens Refund items with this piece chosen and "Cancel the pickup" set. Nothing is sent from here.
+    if (root.CrmSalesDesk.openRefund) { root.CrmSalesDesk.openRefund(ctx, ref, { lineNo: line.appOrder.lineNo, order: 'cancel' }); return; }
+    root.CrmSalesDesk.handle('pos-sales-open', { getAttribute: function (name) { return name === 'data-ref' ? ref : null; } }, ctx, salesShop(ctx));
+    toast(ctx, 'ok', 'Press Refund items, choose this item, and choose Cancel the pickup. Nothing was changed yet.');
+  }
+
+  /** What this student already paid for in the app and has not picked up. Asked once for each student picked. */
+  function loadAppOwed(ctx) {
+    var row = buyerRow(ctx);
+    if (!ctx.live || !ctx.api || buyer.kind !== 'member' || !row || !isUuid(row.id) || appOwed[row.id]) return;
+    var id = row.id;
+    var mine = appOwed[id] = { state: 'loading', lines: [] };
+    ctx.api('/v1/pro-shop/app-orders?memberId=' + encodeURIComponent(id)).then(function (res) {
+      var body = res && res.ok && res.body;
+      mine.state = 'ready';
+      // No answer, or a server without this list: the register stays as it is.
+      mine.lines = body && Array.isArray(body.lines) ? body.lines : [];
+      if (mine.lines.length && appOwed[id] === mine && ctx.render) ctx.render();
+    });
+  }
+
+  function appOwedHtml(ctx) {
+    var row = buyerRow(ctx);
+    var owed = buyer.kind === 'member' && row ? appOwed[row.id] : null;
+    if (!owed || !owed.lines.length) return '';
+    var items = owed.lines.map(function (line) { return line.name + (line.variant ? ' · ' + line.variant : '') + (line.qty > 1 ? ' × ' + line.qty : ''); }).join(', ');
+    return '<p class="note pos-app-owed" role="status">' + ctx.esc((row.first || 'This student') + ' has an order from the app that is already paid: ' + items + '. Do not ring it up again.') + '</p>';
   }
 
   /** Ticked orders that are on screen. A tick on an order staff cannot see never counts. */
@@ -2100,6 +2245,9 @@
     if (deskState === 'loading' && !deskLines.length) return '<section class="pos-fulfillment" aria-label="Orders"><p class="meta" role="status">Loading orders…</p></section>';
     var schoolLines = deskLines.filter(function (line) { return schoolId === 'all' || line.locationId === schoolId; });
     var counts = deskCounts(schoolLines);
+    // The chip is only there while an order from the app waits. When the last one is done, show the open orders again.
+    if (deskFilter === 'needs_fulfilling' && !counts.needs_fulfilling) deskFilter = 'open';
+    if (deskAsk && !owesAnswer(known(deskAsk.id))) deskAsk = null;
     var visible = visibleOrders(ctx);
     function chip(act, id, label, on) {
       return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="' + act + '" data-id="' + esc(id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
@@ -2107,7 +2255,7 @@
     var schoolChips = (mine.length > 1 ? [['all', 'All schools']] : []).concat(mine).map(function (row) {
       return chip('pos-desk-school', row[0], row[1], schoolId === row[0]);
     }).join('');
-    var statusChips = [['open', 'Open']].concat(DESK_STATUSES, [['all', 'All']]).map(function (pair) {
+    var statusChips = (counts.needs_fulfilling ? [['needs_fulfilling', 'Needs fulfilling']] : []).concat([['open', 'Open']], DESK_STATUSES, [['all', 'All']]).map(function (pair) {
       return chip('pos-desk-filter', pair[0], pair[1] + (pair[0] === 'all' ? '' : ' (' + (counts[pair[0]] || 0) + ')'), deskFilter === pair[0]);
     }).join('');
     var picked = pickedOrders(ctx).length;
@@ -2116,14 +2264,17 @@
     var rows = visible.length ? visible.map(function (line) {
       var open = deskOpen(line.status);
       return '<div class="pos-desk-row"><label>' + (open ? '<input type="checkbox" aria-label="Select ' + esc(line.buyerName) + '" data-act="pos-desk-check" data-id="' + esc(line.id) + '"' + (deskSelected[line.id] ? ' checked' : '') + '>' : '') + '</label>' +
-        '<span><strong>' + esc(line.buyerName) + '</strong><div class="meta">' + esc(line.itemName) + (line.variant ? ' · ' + esc(line.variant) : '') + ' × ' + line.qty + '</div></span>' +
+        '<span><strong>' + esc(line.buyerName) + '</strong><div class="meta">' + esc(line.itemName) + (line.variant ? ' · ' + esc(line.variant) : '') + ' × ' + line.qty + '</div>' +
+        (line.fromApp ? '<div class="meta"><span class="badge">' + (notPaidYet(line) ? 'Payment being checked' : 'Paid in the app') + '</span>' + (line.appOrder ? ' Order ' + esc(line.appOrder.number) : '') + '</div>' +
+          (notPaidYet(line) && open ? '<div class="meta">Nobody knows yet if this card was charged. Do not hand it over. Look it up under Billing, Charges to check.</div>' : '') : '') + '</span>' +
         '<span>' + esc(schoolName(line.locationId)) + '</span>' +
         '<span>' + esc(showWhen(line.soldOn)) + '</span>' +
         '<span><select aria-label="Status" data-act="pos-desk-one" data-id="' + esc(line.id) + '"' + (open && !deskBusy ? '' : ' disabled') + '>' + options(statusChoices(line), line.status, esc) + '</select>' +
         '<div class="meta">' + esc([line.actor || 'Front desk', showWhen(line.statusAt)].join(' · ')) + '</div>' +
         (ctx.live && line.status !== 'needs_ordering' ? '<button type="button" class="textbtn" data-act="pos-desk-undo" data-id="' + esc(line.id) + '"' + (deskBusy ? ' disabled' : '') + '>Undo last step</button>' : '') + '</span>' +
         '<span class="meta">' + esc(line.note || '') + '</span>' +
-        (line.details ? '<div class="sc-choices">' + moneyBackHtml(line, esc) + madeHtml(line.details, esc) + '</div>' : '') + '</div>';
+        (line.details ? '<div class="sc-choices">' + moneyBackHtml(line, esc) + madeHtml(line.details, esc) + '</div>' : '') +
+        appStepsHtml(ctx, line) + moneyAskHtml(ctx, line) + '</div>';
     }).join('') : '<p class="empty-state"><strong>Nothing to order or hand over.</strong> Try another school or status.</p>';
     return '<section class="pos-fulfillment" aria-label="Orders">' +
       '<p class="lede">Items still to order, receive, or hand to a family.</p>' + (root.CrmAdpOrders ? root.CrmAdpOrders.card(ctx) : '') + allOpenHtml(ctx) + orderFormHtml(ctx) +
@@ -3191,6 +3342,8 @@
   /** Somebody else pays, so the last person's card and way to pay are gone. */
   function payFor(who) {
     buyer = who;
+    // Asked again for each student picked, so an order handed over a minute ago is not still named.
+    appOwed = {};
     finding = false;
     memberQuery = '';
     payMethod = '';
@@ -3325,6 +3478,28 @@
       return true;
     }
     if (act === 'pos-desk-undo') { setDeskStatus(ctx, [el.getAttribute('data-id')], 'undo'); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-step') { setDeskStatus(ctx, [el.getAttribute('data-id')], el.getAttribute('data-to')); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-ask-close') { if (!deskBusy) deskAsk = null; if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-refund') { if (!deskBusy) refundAppLine(ctx, el.getAttribute('data-id')); if (ctx && ctx.render) ctx.render(); return true; }
+    if (act === 'pos-desk-moneyback') {
+      var backId = el.getAttribute('data-id');
+      var backLine = known(backId);
+      if (!deskBusy && deskAsk && deskAsk.id === backId && moneyIsBack(backLine)) setDeskStatus(ctx, [backId], 'canceled', { afterRefund: backLine.appOrder.paymentRef });
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
+    if (act === 'pos-desk-norefund') {
+      var askId = el.getAttribute('data-id');
+      if (deskBusy || !deskAsk || deskAsk.id !== askId) return true;
+      if (!deskAsk.why) { deskAsk.why = true; if (ctx && ctx.render) ctx.render(); return true; }
+      var why = readValue('pos-desk-why').trim();
+      deskAsk.note = why;
+      if (!why) toast(ctx, 'bad', 'Say why there is no refund.');
+      else if (cardForm() && cardForm().holds(why)) toast(ctx, 'bad', 'Take the card number out of the reason. Nothing was changed.');
+      else setDeskStatus(ctx, [askId], 'canceled', { note: why.slice(0, 200) });
+      if (ctx && ctx.render) ctx.render();
+      return true;
+    }
     if (act === 'pos-desk-retry') { deskState = ''; if (ctx && ctx.render) ctx.render(); return true; }
     if (act === 'pos-sale-finish') { settleSale(ctx, el.getAttribute('data-id'), 'finish'); return true; }
     if (act === 'pos-sale-drop') {

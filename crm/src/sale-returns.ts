@@ -12,10 +12,17 @@
  * between is finished later under the same number and never sent or restocked twice.
  *
  * An exchange is for an item at the same price. No money moves, so any register login may
- * do it. A different price is a refund and a new sale.
+ * do it. A different price is a refund and a new sale. A piece of an app order is swapped
+ * only after it was picked up.
+ *
+ * An order a family paid in the members app (its sale number starts `app:`) waits on Orders
+ * until it is picked up. A refund of a piece that still waits there has to say what happens
+ * to the pickup: lines: [{ from, qty, order: 'cancel' | 'keep' }]. Cancel takes it off Orders
+ * and the piece stays on the shelf to sell. Keep leaves it on Orders for the family.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import type { ReportEnv } from './authnet-reports.ts';
+import { isAppSale } from './app-sale.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
 import { assertCanTakeCash, isCashMethod } from './owner-rules.ts';
@@ -44,13 +51,26 @@ export type Held = Piece & {
   orderKey: string | null;
 };
 
+/** What staff said happens to a paid app order that was not picked up yet. */
+export type PickupAnswer = 'cancel' | 'keep';
+
 type ReturnedLine = Piece & {
   from: string;
   lineNo: number;
   qty: number;
   /** Pieces the family never got, because the shop still owed them. */
   notGiven?: number;
+  /** An app order that still waited on Orders: the answer staff gave. */
+  order?: PickupAnswer;
+  /** Pieces of it that were not picked up when staff answered. Whatever happens later, these never go back on the shelf count. */
+  waiting?: number;
 };
+
+/** The history note on an Orders line whose money went back while the family still gets it. */
+export const KEPT_PICKUP_NOTE = 'Refunded. The family still picks it up.';
+
+/** A sale a family paid in the members app. Its pieces wait on Orders until they are picked up. */
+export { isAppSale };
 
 export type ReturnRow = {
   return_key: string;
@@ -184,7 +204,35 @@ function pick(held: Held[], from: unknown, rawQty: unknown): ReturnedLine {
   return { from: piece.id, lineNo: piece.lineNo, itemId: piece.itemId, name: piece.name, variant: piece.variant, qty };
 }
 
+/**
+ * Every refund of an app order asks what happens to the pickup. A chosen piece that still waits on
+ * Orders needs the answer, or nothing is saved and no money moves. A register sale is never asked.
+ */
+async function askPickups(db: Sql, state: SaleState, lines: ReturnedLine[], asked: Array<Record<string, unknown>>): Promise<ReturnedLine[]> {
+  if (!isAppSale(state.sale?.sale_key)) return lines;
+  const keys = lines.map(line => state.held.find(piece => piece.id === line.from)?.orderKey ?? null);
+  const open = keys.some(Boolean) ? (await db.query(
+    `select request_key, qty from pro_shop_desk_lines where request_key = any($1::text[]) and status not in ('picked_up', 'canceled')`, [keys.filter(Boolean)])).rows : [];
+  return lines.map((line, index) => {
+    const order = open.find(row => row.request_key === keys[index]);
+    if (!order) return line;
+    const answer = asked[index]?.order;
+    if (answer !== 'cancel' && answer !== 'keep') throw new CrmError(400, 'ask_order', 'Choose what happens to the pickup first. Nothing was given back.');
+    return { ...line, order: answer, waiting: Math.min(line.qty, Number(order.qty)) };
+  });
+}
+
 export type Shelf = { locationId: string; actorEmail: string | null; note: string };
+
+/** The money went back and the family still picks it up: the line stays as it is, with a note in its history. */
+async function keepOwed(client: Sql, orderKey: string | null | undefined, shelf: Shelf): Promise<void> {
+  if (!orderKey) return;
+  const order = (await client.query(`select id, status from pro_shop_desk_lines where request_key = $1 for update`, [orderKey])).rows[0];
+  if (!order || order.status === 'canceled') return;
+  await client.query(
+    `insert into pro_shop_desk_events (line_id, from_status, to_status, note, actor_email) values ($1, $2, $2, $3, $4)`,
+    [order.id, order.status, KEPT_PICKUP_NOTE, shelf.actorEmail]);
+}
 
 /** Take pieces the shop still owed off Orders. Answers how many of `qty` the family never got. */
 export async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: number, shelf: Shelf): Promise<number> {
@@ -225,7 +273,13 @@ async function moveReturned(client: Sql, state: SaleState, row: ReturnRow): Prom
   const known = await everHeld(client, state);
   const lines: ReturnedLine[] = [];
   for (const line of row.lines) {
-    const notGiven = await dropOwed(client, known.find(piece => piece.id === line.from)?.orderKey, line.qty, shelf);
+    const orderKey = known.find(piece => piece.id === line.from)?.orderKey;
+    if (line.order === 'keep') {
+      await keepOwed(client, orderKey, shelf);
+      lines.push(line);
+      continue;
+    }
+    const notGiven = await dropOwed(client, orderKey, line.qty, shelf);
     lines.push(notGiven ? { ...line, notGiven } : line);
   }
   const books = await lockStock(client, [...lines, ...(row.new_item ? [row.new_item] : [])].flatMap(piece => (piece.itemId ? [piece.itemId] : [])));
@@ -233,7 +287,8 @@ async function moveReturned(client: Sql, state: SaleState, row: ReturnRow): Prom
   if (row.restock && state.sale?.status !== 'dropped') {
     for (const line of lines) {
       const book = line.itemId ? books.get(line.itemId) : undefined;
-      const back = line.qty - (line.notGiven || 0);
+      // A piece that waited on Orders was never in the family's hands, so it cannot come back to the shelf.
+      const back = line.qty - Math.max(line.notGiven || 0, line.waiting || 0);
       // An item nobody counts, such as a gift card, stays uncounted.
       if (!book || back < 1 || sellableQty(book, row.location_id) == null) continue;
       const applied = applyStockMove(book, { reason: 'returned', locationId: row.location_id, qty: back });
@@ -398,7 +453,7 @@ export async function refundItems(input: Request & { env: RefundEnv & ReportEnv;
     const asked = Array.isArray(body.lines) ? body.lines as Array<Record<string, unknown>> : [];
     if (!asked.length) throw new CrmError(400, 'no_items', 'Choose what came back.');
     if (new Set(asked.map(line => line?.from)).size !== asked.length) throw new CrmError(400, 'bad_lines', 'Choose each item once.');
-    const lines = asked.map(line => pick(state.held, line?.from, line?.qty));
+    const lines = await askPickups(client, state, asked.map(line => pick(state.held, line?.from, line?.qty)), asked);
     const amountCents = itemsCents(state, lines);
     if (Number(body.expectedCents) !== amountCents) {
       throw new CrmError(409, 'amount_changed', `The amount to give back is now $${(amountCents / 100).toFixed(2)}. Nothing was given back. Open the sale again.`);
@@ -406,7 +461,8 @@ export async function refundItems(input: Request & { env: RefundEnv & ReportEnv;
     if (amountCents && isCashMethod(paid.method)) assertCanTakeCash(actor, 'Only an owner can give back cash or a check. Nothing was given back.');
     return insertReturn(client, {
       return_key: key, payment_ref: paid.paymentRef, location_id: paid.locationId, kind: 'refund', lines, new_item: null,
-      restock: body.restock === true, amount_cents: amountCents, reason, actor_email: actor.email || null,
+      // Nothing comes back to the shelf when every piece still waited on Orders.
+      restock: body.restock === true && lines.some(line => line.qty > (line.waiting || 0)), amount_cents: amountCents, reason, actor_email: actor.email || null,
     });
   });
   if (row.status === 'failed') throw new CrmError(409, 'refund_refused', 'That refund did not go through. Close it and start again.');
@@ -452,6 +508,13 @@ export async function exchangeItem(input: Request): Promise<{ exchanged: true; t
     const state = await loadSaleState(client, paid);
     const line = pick(state.held, body.from, body.qty);
     if (!state.leftCents) throw new CrmError(409, 'already_refunded', 'The money for this sale was already given back, so there is nothing to swap.');
+    // A register swap is for a piece the buyer holds. A piece of an app order that still waits on Orders would be
+    // canceled there, and the new one taken off the count with no pickup: paid for, and on no list.
+    if (isAppSale(state.sale?.sale_key)) {
+      const orderKey = state.held.find(piece => piece.id === line.from)?.orderKey;
+      const waits = orderKey && (await client.query(`select 1 from pro_shop_desk_lines where request_key = $1 and status not in ('picked_up', 'canceled')`, [orderKey])).rowCount;
+      if (waits) throw new CrmError(409, 'not_picked_up', 'This has not been picked up yet. Hand it over first, or refund it and cancel the pickup. Nothing was changed.');
+    }
     const items = (await client.query(
       `select id::text as id, name, price_cents, active, variants from pro_shop_items where id::text = any($1::text[])`, [[toItemId, line.itemId].filter(Boolean)])).rows;
     const item = items.find(row => row.id === toItemId.toLowerCase());

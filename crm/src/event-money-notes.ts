@@ -11,6 +11,7 @@ import { SPOT_NAME, spotLines } from './event-spot-lines.ts';
 import { leftOnLine, linesTotal, loadMoneyTaken, loadPaidPayment, type MoneyLine, type MoneyTaken, type PaidPayment, type RefundDetail } from './money-back.ts';
 import type { Queryable } from './payment-link.ts';
 import { addPaymentTask, closePaymentTasks } from './payment-tasks.ts';
+import { keptFee } from './tournament-money.ts';
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -38,14 +39,17 @@ export async function spotNoteOpen(db: Queryable, registrationId: string): Promi
 export const closeStillOnRoster = (db: Pick<Queryable, 'query'>, registrationId: string) =>
   closePaymentTasks(db, 'idempotency_key = $1', [`event-refunded-on-roster:${registrationId}`]);
 
-type PaidSpot = {
+/** What of a payment says whose spot it paid for. */
+type SpotPayment = Pick<PaidPayment, 'paymentRef' | 'source' | 'lines'>;
+
+export type PaidSpot = {
   registrationId: string; off: boolean; waitlisted: boolean; name: string; eventId: string; eventName: string; locationId: string | null; from: string | null; to: string | null; lineNos: number[];
   /** The payment says which part is theirs. When it does not, lineNos is every line. */
   known: boolean;
 };
 
 /** Everybody whose spot this payment paid for. */
-export const paidSpots = async (db: Queryable, paid: PaidPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
+export const paidSpots = async (db: Queryable, paid: SpotPayment): Promise<PaidSpot[]> => (mayBeEvent(paid) ? spotsOn(db, paid, paid.lines) : []);
 
 /** The other date of a tournament package has no money of its own: this payment paid for it too. */
 export async function otherDates(db: Queryable, spots: PaidSpot[]): Promise<PaidSpot[]> {
@@ -61,7 +65,7 @@ export async function otherDates(db: Queryable, spots: PaidSpot[]): Promise<Paid
 }
 
 /** Everybody whose spot this payment paid for and who has something on these lines. Someone whose part is not known counts for every line. */
-async function spotsOn(db: Queryable, paid: PaidPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
+async function spotsOn(db: Queryable, paid: SpotPayment, lines: MoneyLine[]): Promise<PaidSpot[]> {
   const rows = (await db.query(
     `select r.id::text as id, r.status, e.id::text as event_id, e.name as event_name, e.location_id, to_char(e.starts_on, 'YYYY-MM-DD') as starts, to_char(e.ends_on, 'YYYY-MM-DD') as ends, ${SPOT_NAME} as name
        from event_registrations r join events e on e.id = r.event_id left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id
@@ -93,7 +97,7 @@ function stillHere(paid: PaidPayment, taken: MoneyTaken | undefined, lineNos: nu
 }
 
 /** The payment can be for an event sign-up: taken online for one, or at the register for something with a number. */
-export const mayBeEvent = (paid: PaidPayment) => paid.source === 'event' || paid.lines.some(line => line.refId);
+export const mayBeEvent = (paid: Pick<PaidPayment, 'source' | 'lines'>) => paid.source === 'event' || paid.lines.some(line => line.refId);
 
 /**
  * Money went back on a payment, whoever sent it and from whichever page. For everybody it was for:
@@ -110,12 +114,15 @@ export async function noteMoneyBack(db: Queryable, paid: PaidPayment, lines: Mon
   const taken = (await loadMoneyTaken(db, [paid.paymentRef])).get(paid.paymentRef);
   for (const spot of spots) {
     const { leftCents, partCents } = stillHere(paid, taken, spot.lineNos);
-    if (spot.off && !leftCents) await closePaymentTasks(db, ABOUT_SPOT, [spot.registrationId]);
+    // A tournament fee that is not refundable is meant to stay. With only that left, all that goes back has gone back.
+    const stays = leftCents && spot.known ? (await keptFee(db, spot.registrationId))?.cents ?? 0 : 0;
+    const allBack = leftCents <= stays;
+    if (spot.off && allBack) await closePaymentTasks(db, ABOUT_SPOT, [spot.registrationId]);
     else if (spot.off) {
       await noteSpot(db, spot.registrationId, {
         body: `${spot.name} was taken off ${spot.eventName}. ${dollars(partCents - leftCents)} of the ${dollars(partCents)} paid went back, and ${dollars(leftCents)} is still at the school. Refund the rest in Billing, under Transactions, or press Done if it stays.`,
       });
-    } else if ((spot.registrationId === asked && !leftCents) || takesOff.includes(spot.registrationId)) {
+    } else if ((spot.registrationId === asked && allBack) || takesOff.includes(spot.registrationId)) {
       await addPaymentTask(db, {
         key: `event-refunded-on-roster:${spot.registrationId}`, locationId: paid.locationId, memberId: null, paymentRef: paid.paymentRef, invoiceNumber: paid.invoiceNumber,
         title: 'Refunded, and still on an event roster',

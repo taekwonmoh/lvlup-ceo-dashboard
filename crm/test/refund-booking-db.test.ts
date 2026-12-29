@@ -76,8 +76,14 @@ function open(who: string, over: (method: string, path: string) => any = () => u
   // Whoever presses has read what the window said before.
   const press = async (act: string, attrs: Record<string, string> = {}) => { clock += 1000; tx.handle(act, { getAttribute: (key: string) => attrs[key] ?? null }, ctx); await settle(); return text(); };
   return {
-    calls, text, press, html: () => String(tx.dialog(ctx)), posts: () => calls.filter(call => call.startsWith('POST')).map(call => call.slice(5)),
+    calls, text, press, fields, html: () => String(tx.dialog(ctx)), posts: () => calls.filter(call => call.startsWith('POST')).map(call => call.slice(5)),
     choose: (id: string, to: string) => press('rb-choice', { 'data-id': id, 'data-to': to }),
+    /** Opens the window and changes nothing in it. */
+    look: async (row: any) => {
+      assert.equal(await tx.openRefund(ctx, { paymentRef: row.paymentRef, invoiceNumber: row.invoiceNumber, locationId: row.locationId }), '');
+      await settle();
+      return String(tx.dialog(ctx));
+    },
     start: async (row: any, dollars: string, reason = 'Sick') => {
       assert.equal(await tx.openRefund(ctx, { paymentRef: row.paymentRef, invoiceNumber: row.invoiceNumber, locationId: row.locationId }), '');
       await settle();
@@ -156,6 +162,75 @@ test('two children: one comes off and one stays, and a part comes off the one wh
   await rest.choose(riley.id, 'cancel');
   await rest.press('tx-refund-send');
   assert.deepEqual([await seats(event), sentBack().length, await tasks()], [0, 2, []]);
+});
+
+test('two children and one is off the list already: the window picks that one, fills in that part, and takes it off that part alone', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER, SIBLING], 10300);
+  const [riley, morgan] = [await spot(event, MEMBER), await spot(event, SIBLING)];
+  let row = await paidRow();
+  assert.deepEqual(row.people.map((one: any) => [one.lineNo, one.name, one.leftCents, one.off, one.held]), [[1, 'Riley Sample', 5150, false, false], [2, 'Morgan Sample', 5150, false, false]]);
+  // Both still come: the window opens as it always did, and now also says who can be chosen.
+  const before = open(owner);
+  let html = await before.look(row);
+  assert.match(html, /Who is this for\?.*Riley Sample.*\$51\.50 is for this person.*Morgan Sample.*The whole payment.*Another amount/s);
+  assert.match(html, /class="tx-part on"[^>]*data-id="any"/, 'nobody is picked for them');
+  assert.match(html, /id="tx-refund-amount"/);
+
+  assert.equal((await ask(owner, 'POST', `/v1/events/${event.id}/registrations/${riley.id}/cancel`, { refundOwed: true })).status, 200);
+  row = await paidRow();
+  assert.deepEqual(row.people.map((one: any) => one.off), [true, false]);
+  const page = open(owner);
+  html = await page.look(row);
+  assert.match(html, /Riley Sample<\/strong><span>Off the list already\. \$51\.50 is for this person\./);
+  assert.match(html, /class="tx-part on"[^>]*data-id="1"/, 'the one who is off the list is picked');
+  assert.match(html, /id="tx-refund-amount"[^>]*value="51\.50"/, 'and that part is filled in');
+  page.fields['tx-refund-reason'] = { value: 'Could not come' };
+  const asked = await page.press('tx-refund-review');
+  assert.match(asked, /Give back \$51\.50.*For Riley Sample\..*After the refund Riley is off the list already, so nothing about the booking changes\. Morgan stays on the list of Winter Camp\./);
+  assert.doesNotMatch(asked, /Cancel the booking|Keep it on the schedule/, 'nothing to choose for somebody who is off already');
+  await page.press('tx-refund-send');
+  assert.deepEqual((await pool.query(`select description, total_cents from manual_payments where entry_type = 'refund'`)).rows, [{ description: 'Winter Camp, Riley Sample', total_cents: -5150 }]);
+  assert.deepEqual([(await spot(event, SIBLING)).status, await seats(event), sentBack().length, await tasks()], ['registered', 1, 1, []]);
+
+  // Later the other one cannot come either. Staff choose that child, and only that booking is asked about.
+  row = await paidRow();
+  assert.deepEqual(row.people.map((one: any) => [one.leftCents, one.off]), [[0, true], [5150, false]]);
+  const rest = open(owner);
+  html = await rest.look(row);
+  assert.match(html, /class="tx-part on"[^>]*data-id="2"/, 'the only one with money left');
+  rest.fields['tx-refund-reason'] = { value: 'Sick' };
+  assert.match(await rest.press('tx-refund-review'), /For Morgan Sample\..*After the refund What happens to the booking\?/);
+  await rest.choose(morgan.id, 'cancel');
+  assert.match(await rest.press('tx-refund-send'), /Morgan is off the list of Winter Camp\. The spot is open again\./);
+  assert.deepEqual([await seats(event), sentBack().length, await tasks()], [0, 2, []]);
+});
+
+test('staff choose the child who still comes: that part alone, and the booking of that child alone', async () => {
+  const event = await addEvent();
+  await payEvent(event, [MEMBER, SIBLING], 10300);
+  const morgan = await spot(event, SIBLING);
+  const page = open(owner);
+  await page.look(await paidRow());
+  let html = await page.press('tx-refund-part', { 'data-id': '2' });
+  assert.match(page.html(), /id="tx-refund-amount"[^>]*value="51\.50".*Up to \$51\.50/s);
+  page.fields['tx-refund-amount'] = { value: '60.00' };
+  page.fields['tx-refund-reason'] = { value: 'Sick' };
+  html = await page.press('tx-refund-review');
+  assert.match(page.html(), /id="tx-refund-amount"/, 'more than the part of that child is not sent');
+  page.fields['tx-refund-amount'] = { value: '51.50' };
+  html = await page.press('tx-refund-review');
+  assert.match(html, /For Morgan Sample\..*What happens to the booking\?/);
+  assert.doesNotMatch(html.split('After the refund')[1], /Riley/, 'the other child is not asked about');
+  assert.match(await page.press('tx-refund-send'), /Choose what happens to Morgan's booking first/);
+  await page.choose(morgan.id, 'cancel');
+  await page.press('tx-refund-send');
+  assert.deepEqual((await pool.query(`select description, total_cents from manual_payments where entry_type = 'refund'`)).rows, [{ description: 'Winter Camp, Morgan Sample', total_cents: -5150 }]);
+  assert.deepEqual([(await spot(event, MEMBER)).status, (await spot(event, SIBLING)).status, await seats(event), await tasks()], ['registered', 'cancelled', 1, []]);
+  // A page from before this, or any other caller, sends no person: it works as it did.
+  const row = await paidRow();
+  const res = await ask(owner, 'POST', `/v1/billing/payments/${row.paymentRef}/refund`, { amountCents: 1000, wentBackCents: 5150, reason: 'Late', idempotencyKey: newKey(), confirm: true });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
 });
 
 test('more than the part of the child who is taken off: their part goes back first, and only the rest comes off the one who stays', async () => {
