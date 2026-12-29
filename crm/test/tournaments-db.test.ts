@@ -986,8 +986,8 @@ test('turned back into an ordinary event, everybody still owes the price they ag
     await setRules(one, 'invitational', { active: false });
   }
   await pool.query(`insert into event_registrations (event_id, member_id, family_id, status) values ($1, $2, $3, 'registered')`, [event.id, SIBLING, FAMILY]);
-  assert.deepEqual((await ordinary(event)).attendees.map((row: any) => [row.name, row.unpaid]), [['Riley Sample', { amountCents: 8000 }], ['Morgan Sample', { amountCents: 4500 }]], 'and somebody new pays the price of the event');
-  assert.deepEqual((await ordinary(free)).attendees[0].unpaid, { amountCents: 8000 }, 'not free');
+  assert.deepEqual((await ordinary(event)).attendees.map((row: any) => [row.name, row.unpaid]), [['Morgan Sample', { amountCents: 4500 }], ['Riley Sample', { amountCents: 8000 }]], 'and somebody new pays the price of the event');
+  assert.deepEqual((await ordinary(free)).attendees.map((row: any) => row.unpaid).filter(Boolean), [{ amountCents: 8000 }], 'not free');
 });
 
 test('a tournament that was moved to a Go Ninja school sells nothing, and can be turned off', async () => {

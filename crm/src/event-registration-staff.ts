@@ -362,7 +362,7 @@ export async function loadEventRosterRecords(pool: SqlPool, eventId: string): Pr
      left join members m on m.id = er.member_id
      left join leads l on l.id = er.lead_id
      where er.event_id = $1
-     order by (er.status = 'cancelled'), er.status desc, m.last_name nulls last, l.guardian_name nulls last`,
+     order by (er.status = 'cancelled'), er.status desc, m.last_name nulls last, m.first_name nulls last, l.guardian_name nulls last, er.id`,
     [eventId],
   );
   const attendees: EventRosterRecord[] = (found.rows as RosterRow[]).map(row => {
