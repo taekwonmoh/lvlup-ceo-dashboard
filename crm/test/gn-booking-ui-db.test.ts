@@ -104,7 +104,7 @@ test('the switch, the prices and the dates: an owner turns booking on, a manager
   await desk.press('gb-fold');
   assert.doesNotMatch(desk.html(), /data-act="gb-(switch|prices|open|date|waiver)"/);
   desk.has('An owner or a manager opens them.');
-  desk.has('Book for a caller');
+  desk.has('Book for a family');
   const coach = await open(instructor, '#camps/' + week);
   assert.doesNotMatch(coach.html(), /data-act="g[bc]-/);
   assert.equal(coach.calls.some(row => row.path === '/v1/goninja/booking'), false);
@@ -144,7 +144,18 @@ test('Book for a caller: one new child pays by card, and the list, the price and
   const week = await addWeek({ name: 'Week 1' });
   const page = await open(front, '#camps/' + week);
   await page.press('gc-open', { 'data-id': week });
-  page.has('Book for a caller');
+  page.has('Book for a family');
+  assert.doesNotMatch(page.html(), /Book for a caller|Who is calling/);
+  page.has('Who is booking?');
+  // On the phone is one of three ways, and it is the one chosen first.
+  assert.match(page.html(), /id="gc-way-phone"[^>]*aria-pressed="true"/);
+  assert.match(page.html(), /id="gc-way-desk"[^>]*aria-pressed="false"/);
+  page.has('They are on the phone. Read them the total before you take the card.');
+  await page.press('gc-way', { 'data-way': 'wrote' });
+  assert.match(page.html(), /id="gc-way-wrote"[^>]*aria-pressed="true"/);
+  page.has('Never ask for a card number by email or text.');
+  await page.press('gc-way', { 'data-way': 'desk' });
+  page.has('They are here. Show them the total before you take the card.');
   assert.match(page.html(), /id="gc-k1-find"/);
   await page.press('gc-new', { 'data-ref': 'k1' });
   assert.match(page.html(), new RegExp(`id="gc-k1-date-${week}"[^>]*checked`), 'the date of the list is chosen already');
@@ -339,7 +350,7 @@ test('needs a look: a family asks to move, on Today and on Camps, and staff answ
   assert.equal(asked.status, 200, JSON.stringify(asked.body));
   const today = await open(front, '#today');
   today.has("Riley Sample's family asks to move");
-  today.has('Book a camp for a caller');
+  today.has('Book a camp for a family');
   const page = await open(front, '#camps/' + week);
   page.has('Asks to move');
   page.has('Vacation');

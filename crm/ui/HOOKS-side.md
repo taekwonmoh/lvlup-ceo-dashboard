@@ -8,7 +8,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 | `goninja-home.js` (`CrmGoNinjaHome`) | Today on the Go Ninja side. Clicks start with `gh-` |
 | `after-school.js` (`CrmAfterSchool`) | After School, Waunakee only. Clicks start with `ak-` |
 | `gn-booking.js` (`CrmGnBooking`) | Booking of camps and nights: the switch for goninja.net, the prices, one date on or off the website, "Needs a look", a child who was paid for by card, moving, taking off, free credits, and the camps on a student's page. Clicks start with `gb-` |
-| `gn-caller.js` (`CrmGnCaller`) | "Book for a caller" at `#camps/book` and `#nights/book`: children, dates, the price from the server, and the card. Clicks start with `gc-` |
+| `gn-caller.js` (`CrmGnCaller`) | "Book for a family" (was "Book for a caller") at `#camps/book` and `#nights/book`: children, dates, the price from the server, and the card. Clicks start with `gc-` |
 | `camps-desk.js` (`CrmCampsDesk`) | Camps, no-school days and Parent Night Out, the number of spots, one roster, and the paper. Clicks start with `cd-` |
 | `web-asks.js` (`CrmWebAsks`) | Families who wrote on goninja.net or lvlupma.com: who to call on Today of both sides, what they asked on a lead, and where sales came from. Off until its switches are on (`docs/crm/WEB-REQUESTS.md`). Clicks start with `wr-` |
 | `gn-kid.js` (`CrmGnKid`) | One child on any of those pages: allergy and pickup words, check in, picked up, and the facts form. Clicks start with `gk-` |

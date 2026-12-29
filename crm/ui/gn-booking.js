@@ -1,6 +1,6 @@
 /* Booking of camps and nights, for staff: the switch for goninja.net, the prices, one date on or off
  * the website, what needs a look, and one paid child: what was paid, what goes back today, moving,
- * and taking off, and the free credits. "Book for a caller" is in gn-caller.js.
+ * and taking off, and the free credits. "Book for a family" is in gn-caller.js.
  * No money moves here. Refund opens the ordinary refund window, and a person presses it there.
  * Everything waits until the server says `may.booking`, so this file also works with the Worker from before. */
 (function (root) {
