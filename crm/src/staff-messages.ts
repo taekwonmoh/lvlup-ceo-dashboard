@@ -27,6 +27,9 @@
  * releases a deferred text on a schedule yet, so a queued one would never arrive.
  *
  * The destination is kept on the outbound log row, so History can show it.
+ *
+ * `typed` in place of `memberIds` is one phone number or email address that staff typed
+ * (typed-recipient.ts). It has its own switch, and only a school lead or an owner may use it.
  */
 import { assertStaff, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { toE164 } from './automation-run.ts';
@@ -55,6 +58,7 @@ import { dbOutboundLog } from './outbound-log.ts';
 import { newslettersBlocked } from './newsletter-optouts.ts';
 import { isUuid, type Sql } from './query.ts';
 import { canEnroll } from './scope.ts';
+import { TYPED_ID, typedMatchLine, typedRecipient, type TypedRecipient } from './typed-recipient.ts';
 
 /** Most students one preview accepts. */
 export const PREVIEW_MAX = 2000;
@@ -75,7 +79,11 @@ export type Destination = { address: string; name: string; relation: string; on:
  * `leadId` is set while the `message_leads` switch is on, and then the log keeps it as a lead's.
  * `noTextConsent` is a lead who did not tick the box for texts.
  */
-export type Target = { memberId: string; lead?: boolean; leadId?: string; noTextConsent?: boolean; locationId: string; person: MergePerson; options: Destination[] };
+export type Target = {
+  memberId: string; lead?: boolean; leadId?: string; noTextConsent?: boolean; locationId: string; person: MergePerson; options: Destination[];
+  /** A number or address staff typed (typed-recipient.ts). `memberId` is then not a student's id. */
+  typed?: TypedRecipient;
+};
 type HeldReason = 'no_contact' | 'opted_out' | 'missing_name' | 'same_contact' | 'no_text_consent';
 type Held = { memberId: string; name: string; reason: HeldReason };
 
@@ -318,7 +326,7 @@ export async function planRecipients(
   const ready: Sendable[] = [];
   const held: Held[] = [];
   for (const target of targets) {
-    const hold = (reason: HeldReason) => held.push({ memberId: target.memberId, name: String(target.person.name), reason });
+    const hold = (reason: HeldReason) => held.push({ memberId: target.memberId, name: target.typed ? target.typed.raw : String(target.person.name), reason });
     const chosen = target.options
       .filter(option => to ? to.has(option.address.toLowerCase()) : option.on)
       .map(option => option.address);
@@ -359,8 +367,10 @@ export async function deliverTo(
       locationId: item.target.locationId,
       to: address,
       idempotencyKey: outboundIdempotencyKey(STAFF_MESSAGE_KEY, recipientKey(address), sendId),
-      memberId: item.target.lead ? null : item.target.memberId,
+      memberId: item.target.typed ? item.target.typed.match?.memberId ?? null : item.target.lead ? null : item.target.memberId,
       ...(item.target.leadId ? { leadId: item.target.leadId } : {}),
+      // Exactly what was typed, and the login that sent it.
+      ...(item.target.typed ? { recordNote: { typed: item.target.typed.raw, by: item.target.typed.by } } : {}),
       fields: {},
       renderedOverride: {
         subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}),
@@ -380,6 +390,18 @@ export async function deliverTo(
   if (sent) return { memberId, status: 'sent', reason: null, to };
   if (already) return { memberId, status: 'already_sent', reason: null, to };
   return { memberId, status: 'failed', reason, to, ...(problem ? { problem } : {}) };
+}
+
+/** The typed number or address as the one recipient of a send. The log keeps the student or lead it belongs to. */
+function typedTarget(typed: TypedRecipient): Target {
+  return {
+    memberId: TYPED_ID,
+    locationId: typed.locationId,
+    person: typed.person,
+    options: [{ address: typed.address, name: 'Typed by you', relation: '', on: true }],
+    ...(typed.match?.leadId ? { lead: true, leadId: typed.match.leadId } : {}),
+    typed,
+  };
 }
 
 export function depsFor(pool: Sql, env: OutboundEnv, override?: OutboundDeps): OutboundDeps {
@@ -424,10 +446,12 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
 
   const subject = readSubject(input.body.subject, channel);
   const confirmed = input.body.confirm === true;
-  const ids = readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
+  // One number or address that staff typed, by itself. It has its own switch and its own rule for who may.
+  const typed = input.body.typed != null && !input.newsletter ? await typedRecipient(input.pool, input.actor, input.body, channel) : null;
+  const ids = typed ? [] : readMemberIds(input.body.memberIds, confirmed ? SEND_BATCH : PREVIEW_MAX);
   if (confirmed) assertCanDeliver(env, channel, now);
-  const targets = await loadTargets(input.pool, input.actor, ids, channel);
-  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, readTo(input.body.to), input.newsletter, ids.length > 1);
+  const targets = typed ? [typedTarget(typed)] : await loadTargets(input.pool, input.actor, ids, channel);
+  const { ready, held, blocked } = await planRecipients(input.pool, channel, subject, body, targets, typed ? null : readTo(input.body.to), input.newsletter, ids.length > 1);
 
   if (!confirmed) {
     const first = ready[0];
@@ -440,14 +464,16 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
         held,
         recipients: ready.map(({ target, addresses }) => ({
           memberId: target.memberId,
-          name: target.person.name,
+          name: target.typed ? target.typed.raw : target.person.name,
+          // Shown as typed, with one line that says whose it is.
+          ...(target.typed ? { typed: target.typed.raw, note: typedMatchLine(target.typed, channel) } : {}),
           to: target.options.map(option => ({
             ...option,
             on: addresses.includes(option.address),
             optedOut: blocked.has(normalizeSuppressionAddress(channel, option.address) || ''),
           })),
         })),
-        sample: first ? { name: first.target.person.name, subject: first.subject, text: first.text } : null,
+        sample: first ? { name: first.target.typed ? first.target.typed.raw : first.target.person.name, subject: first.subject, text: first.text } : null,
         batchSize: SEND_BATCH,
         deliveryOn: channelLive(env, channel),
         testMode: outboundRestricted(env),
@@ -458,7 +484,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   }
 
   const deps = depsFor(input.pool, env, input.deps);
-  await audit(input.pool, input.actor, 'staff_message_send', 'staff_message', sendId);
+  await audit(input.pool, input.actor, typed ? 'staff_message_typed' : 'staff_message_send', 'staff_message', sendId);
   const results: RecipientOutcome[] = held.map(row => ({ memberId: row.memberId, status: 'held', reason: row.reason, to: [] }));
   for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, pictures ? { ...item, ...emailWithPictures(item.text, pictures) } : item, now));
   const count = (status: RecipientOutcome['status']) => results.filter(row => row.status === status).length;

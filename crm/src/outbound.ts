@@ -71,6 +71,8 @@ export type OutboundRequest = {
    * messages only: a system message can carry a private link.
    */
   recordText?: boolean;
+  /** Kept on the log row next to where it went: what staff typed, and who sent it. Never a secret. */
+  recordNote?: Record<string, string>;
   /** A newsletter's own stop link. It goes in the header the mail app's Unsubscribe button uses. */
   unsubscribeUrl?: string;
   /** Hand the key to the mail service too, so asking it again within a day sends no second email. */
@@ -364,6 +366,7 @@ export async function deliverOutbound(
   const record = req.kind === 'staff_2fa' || req.kind === 'lesson_alert' || plan.originalMasked ? null : {
     to,
     ...(req.recordText ? { text: req.channel === 'sms' ? rendered.textBody : kept(rendered.text), ...(rendered.subject && req.channel === 'email' ? { subject: rendered.subject } : {}), ...(req.renderedOverride?.pictured ? { pictured: req.renderedOverride.pictured } : {}) } : {}),
+    ...(req.recordNote || {}),
   };
   const now = req.now || new Date();
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';

@@ -495,7 +495,8 @@ function previewOf(value: unknown, max = 140): string {
  * or email of a private lesson instructor shows only to a login that may see it.
  * With `side`, only that brand's schools, and the texts with no school sent to its number.
  * While the `message_leads` switch is on, a message to or from a lead is named after the lead and
- * carries `leadId` and `partyKind: 'lead'`.
+ * carries `leadId` and `partyKind: 'lead'`. A message to a typed number or address carries `typed`,
+ * the words as staff typed them, and `sentBy`, the login that sent it.
  * Reading only — no send path here.
  */
 async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams) {
@@ -539,7 +540,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          t.location_id as location_id,
          null::text as sender,
          null::text as pictured,
-         null::uuid as lead_id
+         null::uuid as lead_id,
+         null::text as typed,
+         null::text as sent_by
        from transactional_messages t
        where t.status <> 'sending' and t.reason is distinct from 'desk_copy' and ($1 = 'owner' or t.location_id = any($2::text[]))
        union all
@@ -558,7 +561,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          e.location_id,
          null,
          null,
-         null::uuid
+         null::uuid,
+         null,
+         null
        from automation_step_runs r
        join automation_enrollments e on e.id = r.enrollment_id
        left join members m on m.id = e.member_id
@@ -580,7 +585,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          i.location_id,
          i.from_address,
          null,
-         ${leadOf('i')}
+         ${leadOf('i')},
+         null,
+         null
        from inbound_messages i
        where ($1 = 'owner' or i.location_id = any($2::text[]) or ${unfiledOnSide('i', '$8')})
        union all
@@ -601,7 +608,9 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
          o.location_id,
          null,
          case when o.idempotency_key like 'staff-message:%' then o.payload->>'pictured' end,
-         ${leadOf('o')}
+         ${leadOf('o')},
+         o.payload->>'typed',
+         o.payload->>'by'
        from outbound_message_log o
        left join members om on om.id = o.member_id${leadsOn ? `
        left join leads ol on ol.id = o.lead_id` : ''}
@@ -639,6 +648,8 @@ async function messageHistory(pool: Pool, actor: Actor, search: URLSearchParams)
       body: row.body == null ? null : textShown(actor, row.location_id, previewOf(row.body, 600)),
       ...(row.pictured ? { pictured: textShown(actor, row.location_id, row.pictured) } : {}),
       ...(row.lead_id ? { leadId: String(row.lead_id), partyKind: 'lead' as const } : {}),
+      // A number or address staff typed: the words as typed, and the login that sent them. Not when this login may not read that address.
+      ...(row.typed && address(row, row.destination) === String(row.destination) ? { typed: String(row.typed), sentBy: row.sent_by ? String(row.sent_by) : null } : {}),
       status: row.status,
       at: row.at,
     };

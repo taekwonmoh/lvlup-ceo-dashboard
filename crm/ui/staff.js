@@ -1535,7 +1535,7 @@
   function sideMoved(quiet) {
     if (sideNow() !== sideWas) {
       // Written to families of the other side: the text and the people are gone, so it is never sent from here.
-      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
+      ui.basket = []; newMessage(); ui.msgOnly = null; ui.msgTyped = null; ui.msgReview = null; ui.msgSendKey = ''; ui.eventMsg = null; ui.composeOpen = false; ui.composeLinkOpen = false; ui.audPreview = null; ui.reviewPreview = null;
       if (ui.filter === 'hold') ui.filter = 'all';
       ui.pipelineEventId = ''; // an event of the other side would hide everybody, and its box is not on this side
       ui.audRank = 'all'; ui.audProgram = 'all';
@@ -9935,6 +9935,30 @@
   /** New Message also finds leads and trials while the switch is on, for a login that works with leads. */
   function composeLeads() { return liveDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('message_leads') && ui.mayEnroll !== false; }
   function composeSearch() { return studentSearch('compose', ui.audQuery, { place: composePlace(), side: sideNow(), leads: composeLeads() }); }
+  /** "Send to a number or address": one typed recipient, for a school lead or an owner while the switch is on. The server checks again. */
+  function typedAllowed() { return liveDesk() && liveSignedIn() && !!window.CrmTools && window.CrmTools.flag('message_typed_recipient') && ui.mayCancelClass === true; }
+  function composeTyped() { return typedAllowed() && ui.msgTyped ? ui.msgTyped : null; }
+  /** The school a typed message is sent from: the one the page is on, or the one picked here. */
+  function typedSchool() {
+    var here = composePlace();
+    if (here && here !== 'all') return here;
+    var picked = (ui.msgTyped && ui.msgTyped.school) || '';
+    return previewSchools().some(function (row) { return row.id === picked && inSide(row.id); }) ? picked : '';
+  }
+  function composeTypedHtml(isText) {
+    var typed = ui.msgTyped;
+    var here = composePlace();
+    var from = here && here !== 'all'
+      ? '<p class="meta">Sent from ' + esc(uiLib.school(here).name) + '.</p>'
+      : '<label>Send from<select id="msg-typed-school"><option value="">Choose a school</option>' + previewSchools().filter(function (row) { return inSide(row.id); }).map(function (row) {
+        return '<option value="' + esc(row.id) + '"' + (row.id === typedSchool() ? ' selected' : '') + '>' + esc(row.name) + '</option>';
+      }).join('') + '</select></label>';
+    return '<div class="msg-typed"><label>' + (isText ? 'Mobile number' : 'Email address') +
+      '<input id="msg-typed" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="' + (isText ? 'tel' : 'email') + '" placeholder="' + (isText ? 'All ten digits' : 'One email address') + '" value="' + esc(typed.value || '') + '"></label>' +
+      from +
+      '<p class="meta">One ' + (isText ? 'number' : 'address') + ' at a time. You see it again before anything sends. If they opted out, it does not send.</p>' +
+      '<button type="button" class="big" data-act="msg-typed-off">Pick students instead</button></div>';
+  }
   /** "Lead" or "Trial" next to a name, so nobody takes a lead for a student. Nothing for a student who trains. */
   function composeTag(s) {
     if (!composeLeads()) return '';
@@ -10080,11 +10104,13 @@
     var sendBtn = '<button type="button" class="big primary" data-act="msg-send">Preview ' + (isText ? 'text' : 'email') + ' to ' + n + ' recipient' + (n === 1 ? '' : 's') + '</button>';
 
     var reviewing = canSendLive(channel) ? currentReview() : null;
+    var typedOn = canSendLive(channel) ? composeTyped() : null;
     if (liveDesk()) sendBtn = '';
     if (canSendLive(channel)) {
       sendBtn = reviewing ? window.CrmMessageSend.reviewHtml(esc, reviewing)
-        : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' ' + (ui.basket.some(function (b) { return b.tag === 'Lead' || b.tag === 'Trial'; }) ? (n === 1 ? 'person' : 'people') : 'student' + (n === 1 ? '' : 's'))) + '</button>';
+        : '<button type="button" class="big primary" data-act="msg-send"' + (ui.msgChecking ? ' disabled' : '') + '>' + (ui.msgChecking ? 'Checking recipients…' : typedOn ? (isText ? 'Review text to this number' : 'Review email to this address') : 'Review ' + (isText ? 'text' : 'email') + ' to ' + n + ' ' + (ui.basket.some(function (b) { return b.tag === 'Lead' || b.tag === 'Trial'; }) ? (n === 1 ? 'person' : 'people') : 'student' + (n === 1 ? '' : 's'))) + '</button>';
     }
+    var typedOffer = !typedOn && canSendLive(channel) && typedAllowed() ? '<button type="button" class="big" data-act="msg-typed-on">Send to a number or address</button>' : '';
 
     var c = (ui.audPreview && ui.audPreview.counts) || (preview && preview.counts) || null;
     var matchedLine = c
@@ -10109,12 +10135,14 @@
 
     return '<p class="lede">' + composeLede(isText) + '</p>' +
       channelToggle +
-      '<section class="card msg-compose"><div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
+      '<section class="card msg-compose">' + (typedOn ? '<h2>Send to a number or address</h2>' + composeTypedHtml(isText) :
+      '<div class="split"><h2>Recipients · ' + n + '</h2>' + (n ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>') + '</div>' +
       '<label>' + (composeLeads() ? 'Search students, leads and trials' : 'Search students') + '<input id="aud-query" placeholder="' + (composeLeads() ? 'A name, a parent, a phone or an email' : 'Search students or families') + '" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack compose-picks">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div>' +
       recipientChips +
       (onlyDestination() ? '<p class="meta msg-only">Only to <strong>' + esc(ui.msgOnly.name + ', ' + window.CrmMemberInfo.address(ui.msgOnly.address)) + '</strong> <button type="button" class="textbtn" data-act="msg-only-clear">Use everyone on file instead</button></p>' : '') +
-      segment +
+      typedOffer +
+      segment) +
       composer +
       composeToolsHtml('msg-body', true) +
       (reviewing ? '' : composePreviewHtml(isText) + templates) +
@@ -11353,6 +11381,8 @@
   // not re-read on every keystroke).
   function captureMsgDraft() {
     var b = document.getElementById('msg-body');
+    var typedBox = document.getElementById('msg-typed');
+    if (typedBox && ui.msgTyped) ui.msgTyped.value = typedBox.value;
     if (b) ui.msgBody = b.value;
     var s = document.getElementById('msg-subject');
     if (s) ui.msgSubject = s.value;
@@ -11371,6 +11401,8 @@
   }
 
   function reviewKey() {
+    var typed = composeTyped();
+    if (typed) return 'typed:' + (typed.value || '').trim() + '|' + typedSchool() + '|' + window.CrmMessageSend.draftKey(msgDraft());
     return ((onlyDestination() || {}).address || '') + window.CrmMessageSend.draftKey(msgDraft()) + (ui.basket || []).map(function (b) { return b.memberId; }).join(',');
   }
 
@@ -11389,7 +11421,11 @@
     ui.msgChecking = true;
     ui.holdScroll = true;
     render();
-    window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; }), (onlyDestination() || {}).address).then(function (res) {
+    var typed = composeTyped();
+    var asked = typed
+      ? window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, [], null, { value: (typed.value || '').trim(), locationId: typedSchool() })
+      : window.CrmMessageSend.review(uiLib.api, draft, ui.msgSendId, ui.basket.map(function (b) { return b.memberId; }), (onlyDestination() || {}).address);
+    asked.then(function (res) {
       ui.msgChecking = false;
       captureMsgDraft();
       ui.holdScroll = true;
@@ -11415,6 +11451,14 @@
       ui.msgReview = null;
       var keep = {};
       out.failedIds.concat(out.leftIds).forEach(function (id) { keep[id] = true; });
+      if (review.plan.typedSend) {
+        // A typed number or address: it stays in the box until it has gone, so a second try is one tap.
+        var went = out.done > 0 && !out.failedIds.length && !out.leftIds.length;
+        if (went) { ui.msgTyped = null; newMessage(); ui.msgSendKey = ''; }
+        ui.holdScroll = true;
+        toast(went ? 'ok' : 'bad', window.CrmMessageSend.resultText(out, review.draft.channel));
+        return;
+      }
       ui.basket = ui.basket.filter(function (b) { return keep[b.memberId]; });
       if (!ui.basket.length) { newMessage(); ui.msgSendKey = ''; }
       ui.holdScroll = true;
@@ -11429,7 +11473,10 @@
     var isText = ui.audChannel === 'sms';
     var n = ui.basket.length;
     var body = (ui.msgBody || '').trim();
-    if (!n) { toast('bad', 'Add at least one recipient first.'); return; }
+    var typed = canSendLive(isText ? 'sms' : 'email') ? composeTyped() : null;
+    if (typed && !(typed.value || '').trim()) { toast('bad', isText ? 'Type a mobile number first.' : 'Type an email address first.'); return; }
+    if (typed && !typedSchool()) { toast('bad', 'Choose the school this is sent from.'); return; }
+    if (!n && !typed) { toast('bad', 'Add at least one recipient first.'); return; }
     if (!body) { toast('bad', 'Write a message first.'); return; }
     if (pictureWait()) return;
     if (!isText && !(ui.msgSubject || '').trim()) { toast('bad', 'Add a subject first.'); return; }
@@ -11978,6 +12025,15 @@
     if (act === 'aud-basket') { audBasketToggle(el.getAttribute('data-id'), el.getAttribute('data-name'), el.getAttribute('data-tag')); return; }
     if (act === 'aud-basket-clear') { ui.basket = []; ui.audPreview = null; ui.reviewPreview = null; newMessage(); render(); return; }
     if (act === 'msg-send') { messageSend(); return; }
+    if (act === 'msg-typed-on' || act === 'msg-typed-off') {
+      captureMsgDraft();
+      ui.msgTyped = act === 'msg-typed-on' && typedAllowed() ? { value: '', school: '' } : null;
+      ui.msgReview = null;
+      ui.holdScroll = true;
+      render();
+      if (ui.msgTyped) { var typedBox = document.getElementById('msg-typed'); if (typedBox && typedBox.focus) typedBox.focus(); }
+      return;
+    }
     if (act === 'msg-send-confirm') { confirmLiveMessage(); return; }
     if (act === 'msg-to' || act === 'msg-to-list') {
       var openReview = currentReview();
@@ -14061,6 +14117,7 @@
     if (event.target.id === 'staff-draft') ui.draft = event.target.value;
     if (event.target.id === 'msg-body') ui.msgBody = event.target.value;
     if (event.target.id === 'msg-subject') ui.msgSubject = event.target.value;
+    if (event.target.id === 'msg-typed' && ui.msgTyped) ui.msgTyped.value = event.target.value;
     if (event.target.id === 'event-name') ui.eventName = event.target.value;
     if (inEventForm(event.target)) { ui.eventTyped = true; paintPriceNote(); }
     if (event.target.id === 'desk-initials') deskState().initials = event.target.value;
@@ -14162,6 +14219,8 @@
     if (event.target.id && String(event.target.id).indexOf('hold-') === 0) { paintHoldPreview(); return; }
     if (window.CrmFirstClass && window.CrmFirstClass.onInput(event.target, firstCtx())) return;
     if (event.target.id === 'life-loc') { ui.transferDraft = readTransfer(); ui.transferDraft.planId = ''; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'msg-typed-school' && ui.msgTyped) { captureMsgDraft(); ui.msgTyped.school = event.target.value; ui.holdScroll = true; render(); return; }
+    if (event.target.id === 'msg-typed' && ui.msgTyped) { ui.msgTyped.value = event.target.value; return; }
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
     if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;

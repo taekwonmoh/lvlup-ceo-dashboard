@@ -5,6 +5,7 @@
   var HELD = {
     no_contact: 'No email on file',
     opted_out: 'Opted out',
+    typed_opted_out: 'Opted out, so nothing can be sent here',
     missing_name: 'Missing a name used in this message',
     same_contact: 'Same contact as another student here, so that family gets one message',
     no_text_consent: 'Lead who did not agree to texts. Text them one at a time, or email them',
@@ -57,18 +58,23 @@
     });
   }
 
-  function payload(draft, sendId, memberIds, confirm, to) {
-    var body = { channel: draft.channel, body: draft.body, sendId: sendId, memberIds: memberIds };
+  /** `typed` is one number or address that staff typed, with the school it is sent from. It goes by itself. */
+  function payload(draft, sendId, memberIds, confirm, to, typed) {
+    var body = { channel: draft.channel, body: draft.body, sendId: sendId, memberIds: typed ? [] : memberIds };
     if (draft.channel === 'email') body.subject = draft.subject;
     if (confirm) body.confirm = true;
-    if (to) body.to = to;
+    if (to && !typed) body.to = to;
+    if (typed) { body.typed = typed.value; body.locationId = typed.locationId; }
     return body;
   }
 
   /** `only` limits the message to one phone or email that is on file. */
-  function review(api, draft, sendId, memberIds, only) {
-    return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, memberIds, false, only ? [only] : null) }).then(function (res) {
-      if (res.ok && res.body && Array.isArray(res.body.readyIds)) return { ok: true, plan: res.body };
+  function review(api, draft, sendId, memberIds, only, typed) {
+    return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, memberIds, false, only ? [only] : null, typed) }).then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.readyIds)) {
+        if (typed) res.body.typedSend = typed;
+        return { ok: true, plan: res.body };
+      }
       return { ok: false, message: errorText(res) + ' Nothing was sent.' };
     });
   }
@@ -77,11 +83,11 @@
   function send(api, draft, sendId, plan, onProgress) {
     var ids = readyIds(plan).slice();
     var total = ids.length;
-    var out = { total: total, done: 0, failedIds: [], leftIds: [], sentTo: [], message: '' };
+    var out = { total: total, done: 0, failedIds: [], leftIds: [], sentTo: [], message: '', typed: plan.typedSend ? plan.typedSend.value : '' };
     function next() {
       if (!ids.length) return Promise.resolve(out);
       var batch = ids.slice(0, plan.batchSize || 20);
-      return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, batch, true, plan.recipients ? ticked(plan, batch) : null) }).then(function (res) {
+      return api('/v1/messages/send', { method: 'POST', body: payload(draft, sendId, batch, true, plan.recipients ? ticked(plan, batch) : null, plan.typedSend) }).then(function (res) {
         if (!res.ok || !res.body || !Array.isArray(res.body.results)) {
           out.leftIds = ids;
           out.message = errorText(res);
@@ -102,6 +108,10 @@
 
   function resultText(out, channel) {
     var verb = channel === 'sms' ? 'Texted ' : 'Emailed ';
+    if (out.typed) {
+      if (out.done) return verb + out.typed + '.';
+      return 'That did not go through to ' + out.typed + '. ' + (out.message || 'Nothing was sent.') + ' Review and send again. They will not get it twice.';
+    }
     var text = verb + plural(out.done, 'family', 'families') + '.';
     if (out.sentTo.length && out.sentTo.length <= 3) text += ' Went to ' + out.sentTo.map(show).join(', ') + '.';
     else if (out.sentTo.length) text += ' History lists all ' + out.sentTo.length + (channel === 'sms' ? ' numbers.' : ' addresses.');
@@ -116,7 +126,7 @@
     var groups = {};
     (plan.held || []).forEach(function (row) { (groups[row.reason] = groups[row.reason] || []).push(row.name); });
     return Object.keys(groups).map(function (reason) {
-      var label = HELD[reason] || reason;
+      var label = HELD[plan.typedSend && reason === 'opted_out' ? 'typed_opted_out' : reason] || reason;
       if (reason === 'no_contact' && plan.channel === 'sms') label = 'No mobile number on file';
       var names = groups[reason];
       var shown = names.slice(0, 12).join(', ') + (names.length > 12 ? ', and ' + (names.length - 12) + ' more' : '');
@@ -132,6 +142,8 @@
     var long = rows.length > 10;
     var count = 0;
     var list = rows.map(function (row) {
+      // A typed number or address: exactly as typed, with whose it is. There is nothing to untick.
+      if (row.typed) return '<li><strong class="msg-to-address">' + esc(row.typed) + '</strong>' + (row.note ? '<span class="meta">' + esc(row.note) + '</span>' : '') + '</li>';
       return '<li><strong>' + esc(row.name) + '</strong>' + row.to.map(function (d) {
         if (d.on) count += 1;
         if (long && !d.on && !d.unticked) return '';
@@ -140,6 +152,7 @@
       }).join('') + '</li>';
     }).join('');
     var label = plan.channel === 'sms' ? plural(count, 'phone number', 'phone numbers') : plural(count, 'email address', 'email addresses');
+    if (plan.typedSend) return '<div class="msg-recipients"><p class="meta">Going to this ' + (plan.channel === 'sms' ? 'number' : 'address') + ', as you typed it.</p><ul>' + list + '</ul></div>';
     if (!long) return '<div class="msg-recipients"><p class="meta">Going to ' + label + '. Untick any you don’t want.</p><ul>' + list + '</ul></div>';
     return '<details class="msg-recipients"' + (state.listOpen ? ' open' : '') + '><summary data-act="msg-to-list">See all ' + label + '</summary><ul>' + list + '</ul></details>';
   }
@@ -152,15 +165,16 @@
     if (!plan.deliveryOn) blocked = verb + ' delivery is off on the live CRM.';
     else if (plan.testMode) blocked = 'The live CRM is in test mode, so families cannot be reached.';
     else if (plan.quietHours) blocked = 'It is quiet hours, so texts cannot go out right now. Try again in the morning, or switch to email.';
-    else if (!n) blocked = plan.recipients && plan.recipients.length ? 'Tick at least one phone or email.' : 'Nobody in this list can get this message.';
+    else if (!n) blocked = plan.typedSend ? 'This message cannot go to ' + plan.typedSend.value + '. The reason is below.' : plan.recipients && plan.recipients.length ? 'Tick at least one phone or email.' : 'Nobody in this list can get this message.';
+    var typed = plan.typedSend ? (plan.channel === 'sms' ? 'this number' : 'this address') : '';
     return '<div class="msg-review" role="group" aria-label="Review before sending">' +
-      '<h3>' + verb + ' ' + plural(n, 'family', 'families') + '?</h3>' +
-      (plan.sample ? '<div class="compose-preview"><strong>As ' + esc(plan.sample.name) + '’s family will see it</strong>' +
+      '<h3>' + verb + ' ' + (typed || plural(n, 'family', 'families')) + '?</h3>' +
+      (plan.sample ? '<div class="compose-preview"><strong>' + (typed ? 'As they will see it' : 'As ' + esc(plan.sample.name) + '’s family will see it') + '</strong>' +
         (plan.sample.subject ? '<p class="meta">Subject: ' + esc(plan.sample.subject) + '</p>' : '') + '<p>' + (root.CrmEmailPictures ? root.CrmEmailPictures.html(plan.sample.text) : esc(plan.sample.text)) + '</p></div>' : '') +
       recipientsHtml(esc, state) + heldHtml(esc, plan) +
       (blocked ? '<p class="compose-warn">' + esc(blocked) + '</p>' : '') +
       (blocked ? '' : '<button type="button" class="big primary" data-act="msg-send-confirm"' + (state.busy ? ' disabled' : '') + '>' +
-        esc(state.busy ? 'Sending… ' + state.done + ' of ' + n : 'Send now to ' + plural(n, 'family', 'families')) + '</button>') +
+        esc(state.busy ? 'Sending… ' + state.done + ' of ' + n : 'Send now to ' + (typed || plural(n, 'family', 'families'))) + '</button>') +
       '<button type="button" class="big" data-act="msg-send-cancel"' + (state.busy ? ' disabled' : '') + '>Keep editing</button></div>';
   }
 

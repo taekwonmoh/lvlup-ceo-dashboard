@@ -132,7 +132,8 @@ export async function handleBotRoutes(input: {
     botCan(bot, 'messages.preview');
     const preview = await handleStaffMessages({
       method: 'POST', parts: ['v1', 'messages', 'send'], actor: staff,
-      body: { ...body, confirm: false }, env: input.env, pool, now,
+      // A bot writes to people on file only, never to a number or address somebody typed.
+      body: { ...body, typed: undefined, confirm: false }, env: input.env, pool, now,
     });
     await auditBot(pool, bot, 'bot_message_preview', null, 'message', null);
     return preview;
