@@ -96,6 +96,10 @@ export const WRITES: WriteRoute[] = [
   ['desk', 'POST', '/v1/pro-shop/discounts/quote', { ...school, lines: [] }],
   ['desk', 'POST', '/v1/pro-shop/discounts/marks', { ruleId: ID, memberId: ID, action: 'add' }],
   ['owner', 'POST', '/v1/pro-shop/discounts/admins', { email: 'new.manager@example.test' }],
+  ['desk', 'POST', '/v1/pro-shop/discounts/free-sale', { ...school, saleKey: 'pos-0000000000000001', lines: [] }],
+  // Take back is for owners and discount managers. That is checked in the route, after the switch (shop-free-sale-db.test.ts).
+  ['desk', 'POST', '/v1/pro-shop/discounts/sales/pos-0000000000000001/void', { reason: 'Test' }],
+  ['desk', 'POST', '/v1/pro-shop/discounts/sales/pos-0000000000000001/email', { sendKey: 'send-0001' }],
   ['desk', 'POST', '/v1/shop/inventory', school],
   ['desk', 'POST', '/v1/shop/inventory/adjust', school],
   ['desk', 'POST', '/v1/shop/inventory/group', {}],

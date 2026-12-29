@@ -28,6 +28,7 @@ import { applyStockMove, sellableQty } from './pos-stock.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertCanRefund, type RefundEnv } from './refund-access.ts';
 import { platformRoleOf } from './scope.ts';
+import { featureOn } from './feature-flags.ts';
 import { finishPaidSale, loadSale, saleOrderKey, type SaleRow } from './shop-sales.ts';
 import { lockStock, saveStock } from './shop-stock.ts';
 import { walkInNameSql } from './walk-in.ts';
@@ -97,7 +98,11 @@ async function soldPieces(db: Sql, paid: PaidPayment, sale: SaleRow | null): Pro
   const refs = paid.lines.map(line => line.refId).filter(Boolean);
   const items = refs.length ? (await db.query(
     `select id::text as id, sku from pro_shop_items where sku = any($1::text[]) or id::text = any($1::text[])`, [refs])).rows : [];
-  const open = (sale?.lines || []).map((line, index) => ({ ...line, index }));
+  // A piece that was free in this sale has no paid line. Its place in the sale, and its line on Orders,
+  // must never be taken for a paid piece of the same item. Only read while discounts are on.
+  const free = sale && await featureOn(db, 'shop_discounts') ? new Set((await db.query(
+    `select stock_line from shop_discount_uses where sale_key = $1 and paid_cents = 0`, [sale.sale_key])).rows.map(row => Number(row.stock_line))) : new Set<number>();
+  const open = (sale?.lines || []).map((line, index) => ({ ...line, index })).filter(row => !free.has(row.index));
   return paid.lines.map((line): Held => {
     const item = items.find(row => row.sku === line.refId || row.id === line.refId);
     const text = words(line.description || '');
@@ -175,10 +180,10 @@ function pick(held: Held[], from: unknown, rawQty: unknown): ReturnedLine {
   return { from: piece.id, lineNo: piece.lineNo, itemId: piece.itemId, name: piece.name, variant: piece.variant, qty };
 }
 
-type Shelf = { locationId: string; actorEmail: string | null; note: string };
+export type Shelf = { locationId: string; actorEmail: string | null; note: string };
 
 /** Take pieces the shop still owed off Orders. Answers how many of `qty` the family never got. */
-async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: number, shelf: Shelf): Promise<number> {
+export async function dropOwed(client: Sql, orderKey: string | null | undefined, qty: number, shelf: Shelf): Promise<number> {
   if (!orderKey) return 0;
   const order = (await client.query(
     `select id, qty, status, exists (select 1 from pro_shop_desk_events e where e.line_id = l.id and e.note = any($2::text[])) as all_returned
