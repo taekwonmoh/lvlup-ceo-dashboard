@@ -23,6 +23,8 @@ let weapon = '';
 
 before(async () => {
   await openDesk('crm_shop_discounts_migration');
+  // This file is about 276 alone. 277 needs 276, so it is undone first (adp-orders-migration-db.test.ts is about 277).
+  await pool.query(read('../migrations/undo/277_adp_auto_orders.sql'));
   item = (await one(`insert into pro_shop_items (sku, name, brand, category, description, price_cents, fulfillment_modes, variants, sort_order, stock_qty)
     values ('plain-tee', 'Tee', 'lvlup', 'Apparel', 'Sample', 2000, array['studio_pickup'], '["S","M"]'::jsonb, 1, 5) returning id`)).id;
   weapon = (await one(`select id from shop_discount_rules where system_key = 'adp_weapon'`)).id;
