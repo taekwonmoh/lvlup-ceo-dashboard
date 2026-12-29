@@ -2957,11 +2957,20 @@ function nextWeekMondayKey(weekKey){
   const n=new Date(mon); n.setDate(mon.getDate()+7);
   return n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0')+'-'+String(n.getDate()).padStart(2,'0');
 }
+/* A uniform or weapon row the website added when a family applied. No staff
+   member logged it, so it does not complete anyone's supplies task. New rows
+   carry `source`. Older ones are known by the note the website wrote. */
+function invFromApplication(it){
+  if(!it) return false;
+  if(it.source==='program-application') return true;
+  return /(Tiger Leaders Team|Athlete Development Program) application/.test(String(it.notes||''));
+}
 function inventoryLoggedThisWeek(empId, weekKey){
   const loc=(getEmpById(empId)||{}).loc;
   if(!loc) return [];
   return Object.entries(state.inventory||{}).map(([id,v])=>Object.assign({id}, v||{})).filter(it=>{
     if(it.location!==loc) return false;
+    if(invFromApplication(it)) return false;
     const when=it.createdAt||it.statusAt||0;
     return weekCoversMs(weekKey, when)&&String(it.name||'').trim();
   });
@@ -4457,44 +4466,88 @@ function renderTestingPrepPage(){
 
 /* ── Applications & Rollovers — unified processing queue ───── */
 const ATA_PORTAL_URL = 'https://www.atamartialarts.com';
+/* Staff do the money and the membership in the CRM now, not in GymDesk. The
+   three GymDesk steps on ADP and Tiger Leaders (ids gymdesk, gd_weapon,
+   gd_uniform) are replaced by three CRM steps with ids of their own. A tick
+   saved under an old id still counts through `was`, so a card that was
+   finished stays finished and no saved tick is lost. The fee step is the
+   exception: the old list had no fee step, so an old tick stands in for it
+   only on a card made before the CRM took over billing (APP_CRM_FROM). A
+   card made since then is Complete only when the fee step itself is ticked. */
+const APP_CRM_FROM = Date.UTC(2026, 11, 25, 6);   // Dec 25, 2026, midnight in Wisconsin
+/* The web form's "notified" step ticks itself only when the staff email went
+   out (staffMail 'sent'). A card from before staffMail existed keeps its tick. */
+function appStaffMailed(a){
+  if (a.source !== 'adp-form' && a.source !== 'tiger-form') return false;
+  return a.staffMail == null || a.staffMail === 'sent';
+}
+const APP_CRM_STEPS = [
+  { id: 'fee',            label: 'Take the upgrade fee at the CRM register', was: ['gymdesk'], wasBefore: APP_CRM_FROM },
+  { id: 'crm_membership', label: 'Change membership in the CRM',             was: ['gymdesk'] },
+  { id: 'crm_orders',     label: 'Add the free uniform and weapon to Orders in the CRM', was: ['gd_weapon', 'gd_uniform'] },
+];
+const APP_CRM_HELP_START = 'Fee: look at the student\u2019s payments in the CRM first. If the upgrade fee is not there, take it at the CRM register. The fee does not pay tuition. Membership: open the student\u2019s profile in the CRM and use Change membership. ';
+const APP_CRM_HELP_END = ' Orders: add the uniform and the weapon to Orders in the CRM as free items.';
 const APP_TYPES = {
-  leadership: { label: 'ADP', color: '#7c3aed', ata: true, steps: [
+  leadership: { label: 'ADP', color: '#7c3aed', ata: true,
+    help: APP_CRM_HELP_START + 'Set the later start date and the agreed price. The current price stays for the next two months. The new price starts the month after.' + APP_CRM_HELP_END,
+    steps: APP_CRM_STEPS.concat([
     { id: 'ata',        label: 'Register in ATA as Leadership' },
     { id: 'uniform',    label: 'Order the ADP uniform' },
     { id: 'bme',        label: 'Order combat weapon (BME)' },
-    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: function(a){ return a.source === 'adp-form' || a.source === 'tiger-form'; } },
+    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: appStaffMailed },
     { id: 'belt_wall',  label: 'Embroidered belt is up on the wall' },
-    { id: 'gymdesk',    label: 'Update GymDesk membership' },
-    { id: 'gd_weapon',  label: 'Process combat weapon in GymDesk' },
-    { id: 'gd_uniform', label: 'Process custom uniform in GymDesk' },
-  ] },
-  tigerLeaders: { label: 'Tiger Leaders', color: '#ea580c', ata: true, steps: [
+  ]) },
+  tigerLeaders: { label: 'Tiger Leaders', color: '#ea580c', ata: true,
+    help: APP_CRM_HELP_START + 'Set the start date and the agreed price.' + APP_CRM_HELP_END,
+    steps: APP_CRM_STEPS.concat([
     { id: 'ata',        label: 'Register in ATA as Leadership' },
     { id: 'uniform',    label: 'Order leadership uniform' },
     { id: 'bme',        label: 'Order combat weapon (BME)' },
-    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: function(a){ return a.source === 'adp-form' || a.source === 'tiger-form'; } },
+    { id: 'belt_notified', label: 'R. Moh notified to make the embroidered belt', auto: appStaffMailed },
     { id: 'belt_wall',  label: 'Embroidered belt is up on the wall' },
-    { id: 'gymdesk',    label: 'Update GymDesk membership' },
-    { id: 'gd_weapon',  label: 'Process combat weapon in GymDesk' },
-    { id: 'gd_uniform', label: 'Process custom uniform in GymDesk' },
-  ] },
+  ]) },
   legacy: { label: 'Legacy', color: '#0891b2', ata: true, steps: [
-    { id: 'charge',  label: 'Charge Legacy investment in GymDesk' },
+    { id: 'charge',  label: 'Charge the Legacy investment at the CRM register' },
     { id: 'ribbon',  label: 'Get ribbon for their collar' },
     { id: 'ata',     label: 'Submit Legacy upgrade in ATA' },
-    { id: 'gymdesk', label: 'Update GymDesk membership' },
+    { id: 'gymdesk', label: 'Change membership in the CRM' },
   ] },
   rollover: { label: 'Rollover', color: '#16a34a', steps: [
     { id: 'ata',     label: 'Add student to ATA' },
     { id: 'card',    label: 'Create student card' },
-    { id: 'gymdesk', label: 'Update GymDesk membership' },
+    { id: 'gymdesk', label: 'Change membership in the CRM' },
   ] },
 };
 const APP_ORDER = ['leadership', 'tigerLeaders', 'legacy', 'rollover'];
 const APP_LOC = { waunakee: 'Waunakee', eastmad: 'East Madison', verona: 'Verona', deforest: 'DeForest' };
 
 function appAll(){ return Object.entries(state.applications || {}).map(([id, v]) => ({ id, ...(v || {}) })); }
-function appStepDone(a, s){ return (typeof s.auto === 'function' && s.auto(a)) || !!((a.steps || {})[s.id]); }
+function appStepDone(a, s){
+  const ticks = a.steps || {};
+  if ((typeof s.auto === 'function' && s.auto(a)) || ticks[s.id]) return true;
+  if (!s.was || (s.wasBefore && !((a.createdAt || 0) < s.wasBefore))) return false;
+  return s.was.every(function(old){ return !!ticks[old]; });
+}
+/* What the family answered on the web form, and what the form could not do.
+   Staff work from this card, so the card answer sits where they will see it
+   before they charge. A web card saved before these answers were kept says so. */
+function appAnswersHtml(a){
+  const web = a.source === 'adp-form' || a.source === 'tiger-form';
+  const line = function(color, text){ return '<div style="font-size:12px;font-weight:700;color:' + color + ';line-height:1.45;">' + text + '</div>'; };
+  const small = function(label, value){ return value ? '<div style="font-size:11.5px;color:#555;line-height:1.45;"><b>' + label + ':</b> ' + esc(value) + '</div>' : ''; };
+  let h = '';
+  if (a.repeatOf || a.repeatOfAt) h += line('#b91c1c', 'Sent again. This student already had an application' + (a.repeatOfAt ? ' on ' + esc(new Date(a.repeatOfAt).toLocaleDateString()) : '') + '. No new uniform or weapon rows were added. Check that it is the same student. For a different student, add the two rows on Inventory by hand.');
+  if (web && (a.staffMail === 'failed' || (a.staffMail === 'pending' && Date.now() - (a.createdAt || 0) > 600000))) h += line('#b91c1c', 'The staff email for this application did not send. Tell the belt maker yourself, then tick that step.');
+  if (a.chargeOnFile === true) h += line('#15803d', 'Card: Yes, use the card saved with the school. Confirm the amount with the family before you charge.');
+  else if (a.chargeOnFile === false) h += line('#b91c1c', 'Card: No. Contact the family about a different card before you charge anything.');
+  else if (web && !appIsDone(a)) h += line('#b45309', 'The card answer is not on this card. Look in the staff email before you charge.');
+  h += small('Payment note', a.payNote) + small('Nominated by', a.instructor) + small('Commitment', a.commitment) + small('Competition', a.competition) + small('School work', a.schoolPerf);
+  const checked = Array.isArray(a.qualifications) ? a.qualifications : Object.values(a.qualifications || {});
+  if (checked.length) h += small('Checked', checked.join(' \u00b7 '));
+  if (web) h += small('Email', a.email);
+  return h ? '<div style="background:#fafafa;border:1px solid #e8eaf0;border-radius:8px;padding:7px 11px;margin-bottom:9px;display:flex;flex-direction:column;gap:3px;">' + h + '</div>' : '';
+}
 function appIsDone(a){ const t = APP_TYPES[a.type]; return t ? t.steps.every(s => appStepDone(a, s)) : false; }
 function appAdd(){
   const nameEl = document.getElementById('appNewName');
@@ -4682,6 +4735,7 @@ function renderAppCard(a){
     if (a.embroider)   h += '<span>🧵 <b style="color:#7c3aed;">Embroider:</b> ' + esc(a.embroider) + '</span>';
     h += '</div>';
   }
+  if (a.type === 'leadership' || a.type === 'tigerLeaders') h += appAnswersHtml(a);
   // Details captured from the Legacy application form
   if (a.type === 'legacy' && (a.phone || a.email || a.ataNum || a.investment || a.address)){
     h += '<div style="font-size:11.5px;color:#555;background:#ecfeff;border:1px solid #cff2f6;border-radius:8px;padding:6px 11px;margin-bottom:9px;display:flex;flex-wrap:wrap;gap:6px 14px;">';
@@ -4696,14 +4750,15 @@ function renderAppCard(a){
   t.steps.forEach(s => {
     const autoDone = typeof s.auto === 'function' && s.auto(a);
     if (autoDone) {
-      // Auto-completed (e.g. Richelle notified automatically when the application came in) — locked, not clickable
-      h += '<span title="Done automatically when the application came in" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #16a34a;background:#f0fdf4;color:#15803d;font-size:12px;font-weight:600;">✅ ' + esc(s.label) + ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">auto</span></span>';
+      // Ticked by the staff email that went out when the application came in. Locked, not clickable.
+      h += '<span title="Ticked because the staff email for this application was sent" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px dashed #16a34a;background:#f0fdf4;color:#15803d;font-size:12px;font-weight:600;">✅ ' + esc(s.label) + ' <span style="font-size:9px;font-weight:700;opacity:.6;text-transform:uppercase;letter-spacing:.4px;">auto</span></span>';
       return;
     }
     const on = !!(a.steps || {})[s.id];
     h += '<button onclick="appToggleStep(\'' + a.id + '\',\'' + s.id + '\')" style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid ' + (on ? '#16a34a' : '#dde1ec') + ';background:' + (on ? '#f0fdf4' : '#fff') + ';color:' + (on ? '#15803d' : '#555') + ';font-size:12px;font-weight:600;cursor:pointer;">' + (on ? '✅' : '⬜') + ' ' + esc(s.label) + '</button>';
   });
   h += '</div>';
+  if (t.help) h += '<div style="font-size:11px;color:#777;line-height:1.5;margin-top:8px;">' + esc(t.help) + '</div>';
   // ATA portal submission helper (manual portal — no API, so we make it one click + paste-ready)
   if (t.ata){
     h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;border-top:1px dashed #eef0f6;padding-top:9px;">';
