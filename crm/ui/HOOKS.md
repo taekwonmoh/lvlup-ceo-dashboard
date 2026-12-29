@@ -129,9 +129,27 @@ A sale that comes to $0.00 goes: stock `start` with `free: true`, `POST /v1/pro-
 
 While discounts are on, a cart with items has the class `sdc-fit` and two boxes: `#pos-cart-scroll.sdc-scroll` (the items, the code box, the ways to pay, the small print) and `.sdc-foot` (the totals, the sale note, the charge button, and the one line of a free sale). The foot never scrolls away, so the button covers no line. With the switch off the cart has neither box and is the one from before. `mayManual` in the list answer is the same list: only then does the Discount sheet show "Other discount", and "Give it even when the limit is used up" only when a rule of that line is in the answer's `usedUp`.
 
-## window.CrmAdpOrders (not built yet), acts `pos-adp-`
+## window.CrmAdpOrders (adp-orders.js), acts `pos-adp-`
 
-The mount point for the ADP list on Pro Shop Orders. `pos-desk.js` draws `card(ctx)` above the orders when this hook exists, and passes it every tap and every box that starts with `pos-adp-`. On Orders, a line the server marks `freeAdp: true` cannot be moved to Picked up before it is received.
+The Free ADP items card on Pro Shop, Orders: the forms from lvlupma.com and their two free items. `pos-desk.js` is not edited for it. It draws `card(ctx)` above the orders when this hook exists, and passes it every tap (`handle(act, el, ctx)`) and every box (`onInput(target)`) that starts with `pos-adp-`. The script tag sits before `pos-desk.js` in both pages.
+
+| Call | What it does |
+|---|---|
+| `card(ctx)` | The card as HTML. An empty string in sample mode (`ctx.live` is not true), before the first answer, when the server says `{ on: false }`, and on any answer that is not the card's. It asks `GET /v1/pro-shop/adp-orders?school=<id or all>&show=<open or done>` once per person, school and tab, and again after `changed()` or a press. |
+| `handle(act, el, ctx)` | True when the act starts with `pos-adp-`. A press the server did not offer in `may` is not sent. |
+| `onInput(target)` | Keeps what was typed in a `pos-adp-` box. True only for the student search, which draws again. |
+| `changed()` | The next draw reads the list again. The card stays on the page meanwhile. |
+| `reset()` | Forgets everything. The card also does this by itself when the person in the token changes. |
+
+It uses `ctx.live`, `ctx.api`, `ctx.render`, `ctx.esc`, `ctx.money`, `ctx.schoolId`, `ctx.school`, `ctx.token` and `ctx.findPeople`. It sends only what was picked or typed: a student id, a size, a name, Youth or Adult, a tick, a note. It never sends a price, a value or a state. The one amount is in Settings, "What the form says Adidas costs more": words for the form, it prices nothing.
+
+Every button comes from the server: `application.may.*` for the form, `item.mayHandOver` for the weapon, `may.settings` for Settings. A refusal is shown as the server wrote it. No answer is shown as "No answer came back. Refresh the page and look before you try again." and nothing is said to have happened.
+
+After a press that worked, the card calls `CrmShopDiscountCart.changed()` and `CrmShopDiscountAdmin.changed()` when they exist, so the Owed chips and the report are read again. When a line on Orders moved (Approve, The fee is paid, Order now, Hand over from the shelf, Take back) it reads the Orders list again through the built act: `CrmPosDesk.handle('pos-desk-retry', null, ctx)`.
+
+Take back posts to the built route `/v1/pro-shop/discounts/sales/<sale number>/void` with the sale number as it is (`adp:<form id>:uniform` or `:weapon`). The colons are not encoded: the router does not decode a path part, so an encoded number answers "That sale was not found."
+
+On Orders, a line the server marks `freeAdp: true` cannot be moved to Picked up before it is received. The server refuses it as well (`adp_not_received`).
 
 ## window.CrmUpgradeDesk (upgrade-desk.js), acts `ud-`
 

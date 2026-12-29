@@ -1,0 +1,40 @@
+/* Free ADP items: the card at the top of Pro Shop, Orders (adp-orders.js). White, the look of the cards around it. */
+
+.adp { display: grid; gap: 10px; min-width: 0; background: #fff; }
+.adp-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.adp-top h3 { margin: 0; font-size: 17px; letter-spacing: -0.01em; }
+.adp h4 { margin: 8px 0 0; font-size: 15px; }
+.adp .meta { margin: 0; font-size: 13px; }
+.adp .textbtn { min-height: 44px; padding: 0 4px; color: var(--accent); }
+.adp .chips { margin: 0; }
+
+/* One form */
+.adp-form { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); min-width: 0; }
+.adp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.adp-head strong { font-size: 16px; overflow-wrap: anywhere; }
+.adp-head .meta { flex: 1 1 260px; overflow-wrap: anywhere; }
+.adp-headline { margin: 0; padding: 10px 12px; border: 1px solid var(--warn-line, var(--line)); border-radius: 12px; background: #fff; color: var(--warn-ink); font-weight: 600; line-height: 1.35; }
+.adp-headline.ok { border-color: var(--line); color: var(--green); }
+.adp-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.adp-item > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.adp-says { font-weight: 400; }
+.adp-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+body[data-app="staff"] .adp-acts .big { width: auto; min-width: 104px; min-height: 44px; margin: 0; padding: 6px 14px; text-align: center; }
+.adp .adp-ok { color: var(--green); font-weight: 600; }
+.adp .note { margin: 0; }
+
+/* The box that opens under a form, and the settings */
+.adp-box { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--accent); border-radius: 12px; background: #fff; min-width: 0; }
+.adp-box label { margin: 0; }
+.adp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end; }
+.adp-opt { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.adp-opt input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); }
+.adp-find { display: grid; gap: 8px; }
+
+/* Phone: each form is one stacked block. */
+@media (max-width: 700px) {
+  .adp-item { grid-template-columns: minmax(0, 1fr); }
+  .adp-acts { display: grid; grid-template-columns: 1fr; }
+  body[data-app="staff"] .adp-acts .big { width: 100%; }
+  .adp-grid { grid-template-columns: minmax(0, 1fr); }
+}
