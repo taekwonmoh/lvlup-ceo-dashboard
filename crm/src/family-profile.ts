@@ -22,6 +22,10 @@
  * Who:
  *   - a parent on the family (their email is on a guardian of it), or an adult who trains on an
  *     account with nobody else on it. The same question the other family pages ask (family-reach.ts);
+ *   - LVLUP families only, by the test the family links use (brandsOf(...).lvlup). A family with
+ *     nobody at an LVLUP school gets 404, as if the switch were off. A family with students on
+ *     both sides changes only its LVLUP students; the parent's phone, the home address and the
+ *     people for every student are the family's and stay shared;
  *   - not somebody who was only given a sign-in or newsletters, and not a student's own sign-in
  *     where the family has a parent;
  *   - a parent changes their own phone numbers and nobody else's. Another parent's name, phone
@@ -38,11 +42,13 @@
  * Nothing here sends a message or charges.
  */
 import type { Actor } from './auth.ts';
+import { SIDE_LOCATIONS } from './brand-side.ts';
 import { toE164 } from './automation-run.ts';
 import { ANOTHER_PARENT, contactRule, isTheirs } from './contact-rule.ts';
 import { CrmError } from './errors.ts';
 import { placeInFamily } from './family-logins.ts';
 import { familyReach } from './family-reach.ts';
+import { brandsOf } from './family-money.ts';
 import { featureOn } from './feature-flags.ts';
 import { guardPagePickup } from './gn-kids.ts';
 import { familyHouseholdActor } from './parent-identity.ts';
@@ -78,6 +84,9 @@ const lower = (value: unknown) => str(value).toLowerCase();
 const has = (body: Row, key: string) => Object.prototype.hasOwnProperty.call(body, key);
 const LINK_TEXT = /\d{3}[\s.)-]*\d{3}[\s.-]*\d{4}|https?:|@/i;
 const SCHEME = /(?:tel|sms):/i;
+
+/** The schools whose students a family changes here. */
+const LVLUP = [...SIDE_LOCATIONS.lvlup];
 
 export const memberSelfEditOn = (db: Sql) => featureOn(db, 'member_self_edit');
 
@@ -204,13 +213,16 @@ type Place = {
 };
 
 /** The families of this sign-in where it is a parent, in the order of the sign-in. */
-async function placesOf(pool: SqlPool, actor: Actor): Promise<Place[]> {
+async function placesOf(pool: SqlPool, actor: Actor): Promise<{ places: Place[]; otherSide: boolean }> {
   const email = lower(actor.email);
   const out: Place[] = [];
+  let otherSide = false;
   for (const familyId of actor.familyIds) {
     if (!isUuid(familyId)) continue;
     const reach = await familyReach(pool, actor, familyId);
     if (reach.as !== 'parent') continue;
+    // Go Ninja only: this page is not there for that family.
+    if (!(await brandsOf(pool, familyId)).lvlup) { otherSide = true; continue; }
     const scope = await payerOf(pool, actor, familyId);
     const mine = (await pool.query(
       `select distinct g.id::text as id from guardians g join guardian_families gf on gf.guardian_id = g.id
@@ -223,7 +235,7 @@ async function placesOf(pool: SqlPool, actor: Actor): Promise<Place[]> {
     const pays = parents ? await placeInFamily(pool, familyId, email) === 'payer' : true;
     out.push({ familyId, scope, selfId, address: !scope.split && pays });
   }
-  return out;
+  return { places: out, otherSide };
 }
 
 async function enter(input: { actor: Actor | null; pool: SqlPool; write: boolean }): Promise<{ who: Who; places: Place[] }> {
@@ -233,8 +245,8 @@ async function enter(input: { actor: Actor | null; pool: SqlPool; write: boolean
   if (input.write && input.actor.viewAs) throw new CrmError(403, 'view_only', 'This is a read-only view.');
   const actor = familyHouseholdActor(input.actor);
   if (!actor || (actor.role !== 'guardian' && actor.role !== 'member')) throw parentOnly();
-  const places = await placesOf(input.pool, actor);
-  if (!places.length) throw parentOnly();
+  const { places, otherSide } = await placesOf(input.pool, actor);
+  if (!places.length) throw otherSide ? notThere() : parentOnly();
   return { who: { actor, email: lower(actor.email), role: actor.role }, places };
 }
 
@@ -259,7 +271,7 @@ async function viewOf(pool: Sql, place: Place) {
   const { familyId, scope } = place;
   const students = (await pool.query(
     `select id::text as id, first_name, last_name, preferred_name, medical_notes, address_line1, address_city, address_region, address_postal
-       from members where family_id = $1 order by first_name, id`, [familyId],
+       from members where family_id = $1 and location_id = any($2::text[]) order by first_name, id`, [familyId, LVLUP],
   )).rows as Row[];
   const you = place.selfId
     ? (await pool.query(`select id::text as id, first_name, last_name, phone, phone_2 from guardians where id = $1`, [place.selfId])).rows[0] as Row | undefined
@@ -267,7 +279,9 @@ async function viewOf(pool: Sql, place: Place) {
   const rule = await contactRule(pool, scope);
   const contacts = ((await pool.query(
     `select id::text as id, member_id::text as member_id, kind, first_name, last_name, relationship, phone, added_by, added_by_guardian_id::text as added_by_guardian_id
-       from member_contacts where family_id = $1 and kind in ('emergency', 'pickup') order by kind, sort_order, created_at, id`, [familyId],
+       from member_contacts c where family_id = $1 and kind in ('emergency', 'pickup')
+        and (member_id is null or exists (select 1 from members m where m.id = c.member_id and m.location_id = any($2::text[])))
+      order by kind, sort_order, created_at, id`, [familyId, LVLUP],
   )).rows as Row[]).map(row => {
     const may = rule(row);
     const editable = may === 'all' && row.added_by === 'family' && isTheirs(row, scope);
@@ -337,8 +351,8 @@ async function saveStudent(pool: SqlPool, who: Who, places: Place[], memberId: s
   return withTx(pool, async tx => {
     await underDailyLimit(tx, who);
     const before = (await tx.query(
-      `select family_id::text as family_id, location_id, preferred_name, medical_notes from members where id = $1 and family_id::text = any($2::text[]) for update`,
-      [memberId, places.map(place => place.familyId)],
+      `select family_id::text as family_id, location_id, preferred_name, medical_notes from members where id = $1 and family_id::text = any($2::text[]) and location_id = any($3::text[]) for update`,
+      [memberId, places.map(place => place.familyId), LVLUP],
     )).rows[0] as Row | undefined;
     if (!before) throw notThere();
     const changed: Array<{ field: string; column: string; from: string; to: string | null }> = [];
@@ -386,7 +400,7 @@ async function saveAddress(pool: SqlPool, who: Who, places: Place[], body: Row):
 
 async function studentOf(tx: Sql, familyId: string, memberId: string | null): Promise<string> {
   if (!memberId) return '';
-  const row = (await tx.query(`select first_name from members where id = $1 and family_id = $2`, [memberId, familyId])).rows[0];
+  const row = (await tx.query(`select first_name from members where id = $1 and family_id = $2 and location_id = any($3::text[])`, [memberId, familyId, LVLUP])).rows[0];
   if (!row) throw new CrmError(400, 'bad_member', 'Pick a student from this family.');
   return str(row.first_name);
 }
@@ -429,8 +443,9 @@ async function ownContact(tx: Sql, places: Place[], contactId: string): Promise<
   if (!isUuid(contactId)) throw notThere();
   const row = (await tx.query(
     `select id::text as id, family_id::text as family_id, member_id::text as member_id, kind, first_name, last_name, relationship, phone, added_by, added_by_guardian_id::text as added_by_guardian_id
-       from member_contacts where id = $1 and family_id::text = any($2::text[]) for update`,
-    [contactId, places.map(place => place.familyId)],
+       from member_contacts c where id = $1 and family_id::text = any($2::text[])
+        and (member_id is null or exists (select 1 from members m where m.id = c.member_id and m.location_id = any($3::text[]))) for update`,
+    [contactId, places.map(place => place.familyId), LVLUP],
   )).rows[0] as Row | undefined;
   if (!row || (row.kind !== 'emergency' && row.kind !== 'pickup')) throw notThere();
   const place = placeFor(places, str(row.family_id));

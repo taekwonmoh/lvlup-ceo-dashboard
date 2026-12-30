@@ -356,3 +356,48 @@ test('one sign-in can only make so many changes in a day', async () => {
   await refused(PAT, 'PATCH', `/v1/family/profile/students/${ana}`, { medicalNotes: 'One more' }, 429, 'rate_limited');
   assert.deepEqual((await ok(KAI, 'PATCH', `/v1/family/profile/students/${ana}`, { medicalNotes: 'From Kai' })).changedFields, ['medicalNotes']);
 });
+
+test('LVLUP families only: a Go Ninja family has no page, and a family on both sides changes only its LVLUP students', async () => {
+  // Nobody at an LVLUP school: the same answer as the switch being off, for every route.
+  const ninja = await kit.family('Cedar', { parents: [['Nia', 'nia.ninja@example.test']], students: [['Noa', '2017-03-03', undefined, 'goninjaW'], ['Nell', '2018-03-03', undefined, 'goninjaV']] });
+  const NIA = 'nia.ninja@example.test';
+  const before = await everything();
+  await refused(NIA, 'GET', '/v1/family/profile', undefined, 404, 'not_found');
+  await refused(NIA, 'PATCH', '/v1/family/profile/me', { phone2: '6085550160' }, 404, 'not_found');
+  await refused(NIA, 'PATCH', `/v1/family/profile/students/${ninja.students[0]}`, { medicalNotes: 'Bee stings' }, 404, 'not_found');
+  await refused(NIA, 'PATCH', '/v1/family/profile/address', { familyId: ninja.familyId, line1: '9 Sample Rd', city: 'Verona', region: 'WI', postal: '53593' }, 404, 'not_found');
+  await refused(NIA, 'POST', '/v1/family/profile/contacts', { kind: 'emergency', firstName: 'Gran', lastName: 'Cedar', phone: '6085550161' }, 404, 'not_found');
+  assert.equal(await everything(), before, 'nothing was saved and nothing was recorded');
+
+  // Both sides: Lio trains at Verona, Gus goes to Go Ninja Waunakee.
+  const DEE = 'dee.both@example.test';
+  const both = await kit.family('Elm', { parents: [['Dee', DEE]], students: [['Lio', '2015-05-05', undefined, 'verona'], ['Gus', '2017-05-05', undefined, 'goninjaW']] });
+  const [lio, gus] = both.students;
+  await kit.pool.query(`update guardians set phone = '+16085550162' where lower(email) = $1`, [DEE]);
+  await kit.pool.query(`update members set medical_notes = 'Gus: asthma' where id = $1`, [gus]);
+  const forGus = await kit.idOf(`insert into member_contacts (family_id, member_id, kind, first_name, last_name, relationship, phone, added_by) values ($1, $2, 'pickup', 'Uma', 'Elm', 'Aunt', '+16085550163', 'family')`, [both.familyId, gus]);
+
+  const page = (await ok(DEE, 'GET', '/v1/family/profile')).families[0];
+  assert.deepEqual(page.students.map((row: any) => row.firstName), ['Lio'], 'the Go Ninja student is not on the page');
+  assert.deepEqual(page.contacts, [], 'and nobody who is only for that student');
+  assert.doesNotMatch(JSON.stringify(page), /asthma|Uma|Gus/);
+
+  await refused(DEE, 'PATCH', `/v1/family/profile/students/${gus}`, { medicalNotes: 'Changed', preferredName: 'Gussie' }, 404, 'not_found');
+  await refused(DEE, 'POST', '/v1/family/profile/contacts', { kind: 'pickup', memberId: gus, firstName: 'Ola', lastName: 'Elm' }, 400, 'bad_member');
+  await refused(DEE, 'PATCH', `/v1/family/profile/contacts/${forGus}`, { firstName: 'Other' }, 404, 'not_found');
+  await refused(DEE, 'DELETE', `/v1/family/profile/contacts/${forGus}`, undefined, 404, 'not_found');
+  assert.deepEqual((await kit.pool.query(`select medical_notes, preferred_name from members where id = $1`, [gus])).rows[0], { medical_notes: 'Gus: asthma', preferred_name: null });
+  assert.equal((await kit.pool.query(`select first_name from member_contacts where id = $1`, [forGus])).rows[0].first_name, 'Uma');
+  assert.equal((await audits()).length, 0);
+
+  // The LVLUP student, and what belongs to the whole family, can be changed.
+  assert.deepEqual((await ok(DEE, 'PATCH', `/v1/family/profile/students/${lio}`, { medicalNotes: 'Peanut allergy' })).changedFields, ['medicalNotes']);
+  assert.deepEqual((await ok(DEE, 'PATCH', '/v1/family/profile/me', { phone2: '608-555-0164' })).changedFields, ['phone2']);
+  const gran = await ok(DEE, 'POST', '/v1/family/profile/contacts', { kind: 'emergency', firstName: 'Gran', lastName: 'Elm', phone: '608-555-0165' });
+  assert.deepEqual(gran.families[0].contacts.map((row: any) => [row.firstName, row.memberId]), [['Gran', null]]);
+  await ok(DEE, 'PATCH', `/v1/family/profile/contacts/${gran.contactId}`, { memberId: lio });
+  await refused(DEE, 'PATCH', `/v1/family/profile/contacts/${gran.contactId}`, { memberId: gus }, 400, 'bad_member');
+  await ok(DEE, 'PATCH', '/v1/family/profile/address', { familyId: both.familyId, line1: '7 Sample Ct', city: 'Verona', region: 'WI', postal: '53593' });
+  assert.deepEqual((await kit.pool.query(`select address_line1 from members where family_id = $1 order by first_name`, [both.familyId])).rows.map(row => row.address_line1), ['7 Sample Ct', '7 Sample Ct'], 'one home, so one address for both');
+  assert.deepEqual((await kit.pool.query(`select medical_notes from members where id = $1`, [gus])).rows[0], { medical_notes: 'Gus: asthma' });
+});
