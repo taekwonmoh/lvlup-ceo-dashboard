@@ -42,7 +42,7 @@ export const MONEY_HEADS = new Set([
   'financials', 'giftcards', 'growth', 'home', 'households', 'installment-plans', 'ledger', 'memberships', 'migration', 'parallel',
   'payment-methods', 'payment-overrides', 'payment-profiles', 'payments', 'payouts', 'payroll', 'plan-catalog', 'platform', 'pos',
   'pro-shop', 'promo-codes', 'promo-redemptions', 'qbo', 'quotes', 'receipts', 'referrals', 'refunds', 'reports', 'retail', 'retention',
-  'sale-credits', 'shop', 'tax-rates', 'tuition-credits',
+  'sale-credits', 'shop', 'tax-rates', 'tuition-credits', 'upgrade-promos',
 ]);
 
 /** True when a route shows or moves money. */
