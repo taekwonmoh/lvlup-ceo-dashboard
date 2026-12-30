@@ -163,6 +163,7 @@ import { handleRosterAlerts, isRosterAlertsPath } from '../../src/roster-alerts.
 import { handleRetentionRadar, isRetentionRadarPath } from '../../src/retention-radar.ts';
 import { handleContent, isContentPath } from '../../src/content-library.ts';
 import { handleTestingEvents, isTestingEventsPath } from '../../src/belt-testing.ts';
+import { handleTestingPromotions, isTestingPromotionsPath } from '../../src/testing-promote.ts';
 import { handleConciergeConfig, handleConciergeHandle, isConciergeConfigPath, isConciergeHandlePath } from '../../src/concierge.ts';
 import { handlePaymentMethods, handleInstallmentPlans, isPaymentMethodsPath, isInstallmentPlansPath } from '../../src/flexible-payments.ts';
 import { saleClaimStore } from '../../src/earlier-charge.ts';
@@ -2156,6 +2157,17 @@ export async function dispatchCrm(input: {
     // Belt-testing events: roster + scoring + belt-order report + promote tracking. Staff/
     // admin, school-scoped. Writes gated OFF by BELT_TESTING_ENABLED (default '0'). Nothing
     // charges — price_cents is a planning figure; promotion is recorded, not applied here.
+    if (isTestingPromotionsPath(method, parts)) {
+      return await handleTestingPromotions({
+        method,
+        parts,
+        search: url.searchParams,
+        actor,
+        body: method === 'GET' ? {} : await readJson(),
+        pool: pool as unknown as SqlPool,
+        env,
+      });
+    }
     if (isTestingEventsPath(method, parts)) {
       return await handleTestingEvents({
         method,

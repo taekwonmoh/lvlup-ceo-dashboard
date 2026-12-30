@@ -1,0 +1,174 @@
+/* Promote testers review. White page, blue accents, SF Pro stack from tokens. */
+.pt-page {
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 0 88px;
+  color: var(--fg);
+  background: #fff;
+  font-family: var(--sans);
+}
+.pt-page button,
+.pt-page select,
+.pt-page input { font: inherit; }
+.pt-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.pt-back {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pt-page h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.pt-top p, .pt-lede, .pt-meta, .pt-done, .pt-empty {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pt-lede { margin: 0 0 12px; }
+.pt-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pt-summary div {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+.pt-summary b { display: block; font-size: 20px; letter-spacing: -0.03em; }
+.pt-summary span { color: var(--muted); font-size: 12px; font-weight: 600; }
+.pt-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.pt-list { display: grid; gap: 10px; }
+.pt-row {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--belt, var(--line));
+  border-radius: 16px;
+  padding: 12px;
+}
+.pt-row.is-black {
+  border: 2px solid #141414;
+  border-left-width: 4px;
+}
+.pt-row.is-done { background: #f8fafc; }
+.pt-who {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.pt-who i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--belt, #cbd5e1);
+  border: 1px solid var(--line-2);
+}
+.pt-row.is-black .pt-who i { background: #141414; border-color: #141414; }
+.pt-ranks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.pt-arrow { color: var(--accent); font-weight: 700; }
+.pt-pill {
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.pt-pill.ok { background: var(--green-bg); color: var(--green); }
+.pt-controls {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.pt-controls label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.pt-controls select {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 10px;
+  background: #fff;
+  color: var(--fg);
+}
+.pt-chip, .pt-confirm, .pt-undo {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  cursor: pointer;
+}
+.pt-chip { color: var(--accent); font-weight: 700; }
+.pt-bar {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0 4px;
+  background: linear-gradient(180deg, rgba(255,255,255,0), #fff 28%);
+}
+.pt-confirm, .pt-undo {
+  width: 100%;
+  border: 0;
+  font-weight: 700;
+}
+.pt-confirm { background: var(--accent); color: #fff; }
+.pt-undo { background: #fff; color: var(--fg); border: 1px solid var(--line); }
+.pt-confirm:disabled { opacity: 0.55; }
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  .pt-page { padding: 0 8px 96px; }
+  .pt-page h1 { font-size: 26px; }
+  .pt-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pt-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pt-controls { grid-template-columns: 1fr 1fr; }
+  .pt-chip { grid-column: 1 / -1; }
+}
+
+@media (min-width: 1181px) {
+  .pt-page { max-width: 1180px; }
+  .pt-page h1 { font-size: 28px; }
+  .pt-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pt-row {
+    display: grid;
+    grid-template-columns: minmax(180px, 1.1fr) minmax(180px, 1fr) minmax(280px, 1.2fr);
+    gap: 12px;
+    align-items: center;
+  }
+  .pt-ranks, .pt-controls { margin-top: 0; }
+  .pt-controls { grid-template-columns: 1fr 1fr auto; }
+}
