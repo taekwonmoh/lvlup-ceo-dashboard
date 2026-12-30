@@ -94,6 +94,7 @@ import { handleTransactions, isTransactionsPath } from '../../src/transactions.t
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handleUpgradeDues, isUpgradeDuesPath } from '../../src/upgrade-dues.ts';
 import { handleUpgradePublic, isUpgradePublicPath } from '../../src/upgrade-public.ts';
+import { handleUpgradePromos, isUpgradePromosPath } from '../../src/upgrade-promos.ts';
 import { handleFamilyUpgrade, isFamilyUpgradePath } from '../../src/upgrade-family.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
@@ -2374,6 +2375,10 @@ export async function dispatchCrm(input: {
     // always false — this schedules, it never charges.
     // Upgrade payments: the fee, a year in full, the rest of a prepaid year. 404 while upgrade_flow is off.
     // A charge happens only when a school lead or an owner presses, through the one-off charge path and its guards.
+    // Dated promotions on the upgrade fee, for an owner or a person who sets up discounts. { on: false } while upgrade_promos is off.
+    if (isUpgradePromosPath(method, parts)) {
+      return await handleUpgradePromos({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
     if (isUpgradeDuesPath(method, parts)) {
       return await handleUpgradeDues({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const FIRST = ['adp-order-routes', 'upgrade-rules', 'upgrade-only', 'billing-plan', 'membership-lifecycle'];
+const FIRST = ['adp-order-routes', 'sale-returns', 'upgrade-rules', 'upgrade-only', 'upgrade-promos', 'upgrade-flow', 'billing-plan', 'membership-lifecycle'];
 
 test('each upgrade file loads when it is the first one opened', () => {
   for (const name of FIRST) {

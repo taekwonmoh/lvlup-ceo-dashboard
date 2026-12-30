@@ -22,6 +22,7 @@ import { loadMerchantFee } from './pos-method.ts';
 import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
 import { TIER_NAME } from './upgrade-only.ts';
+import { livePromos, promoOffer, promosOn } from './upgrade-promos.ts';
 import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
@@ -134,6 +135,13 @@ export const WORDS = {
   feeTaken: 'The upgrade fee was already paid. Only an owner can cancel this change. The fee is not returned.',
   paymentTaken: 'A payment was taken for this upgrade. It cannot be cancelled here. Ask an owner.',
   promoReason: 'Upgrade promotion. Old price for this bill.',
+  // Dated promotions (the upgrade_promos switch).
+  promoGone: 'That promotion is not running today. Pick again. Nothing was saved.',
+  promoOrHand: 'Pick a promotion or type the money off, not both. Nothing was saved.',
+  promoNeeded: 'The old price for more bills is given only with a promotion that has it. Pick that promotion first.',
+  promoMonths: (most: number) => (most > 0
+    ? `This promotion keeps the old price for ${most === 1 ? '1 bill' : `${most} bills`} at most.`
+    : 'This promotion does not keep the old price for any bill.'),
   prepaidNote: (student: string, on: string | null) => (on
     ? `${student} is prepaid through ${dayWords(on)}. No bill is due before then.`
     : `${student} is prepaid. We do not have the end date on file.`),
@@ -146,6 +154,8 @@ export const WORDS = {
 type Ask = {
   given: boolean;
   accessOn: string | null; feeDiscountCents: number; feeDiscountNote: string; feeWhen: 'now' | 'start'; keepOldBills: number; payInFull: boolean; mergeAddOn: boolean;
+  /** The promotion staff picked, by its id. The amounts are never read from the page. */
+  promoId: string | null;
   prepaid: { rhythm: UpgradeRhythm; periodsLeft: number; choice: 'extra' | 'lump' } | null; prepaidBad: boolean;
   backgroundCheck: boolean; agreed: boolean; expectedFeeCents: number | null; expectedLumpCents: number | null;
 };
@@ -172,7 +182,10 @@ function readAsk(raw: unknown): Ask {
     } else prepaidBad = true;
   }
   const expected = (value: unknown) => { const n = whole(value); return n == null || !Number.isInteger(n) ? null : n; };
+  const promoId = body.promoId == null || body.promoId === '' ? null : String(body.promoId).trim().toLowerCase();
+  if (promoId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(promoId)) throw new CrmError(400, 'bad_request', 'That promotion was not found. Pick again.');
   return {
+    promoId,
     given, accessOn: access, feeDiscountCents: discount, feeDiscountNote: String(body.feeDiscountNote ?? '').trim(),
     feeWhen: body.feeWhen === 'start' ? 'start' : 'now', keepOldBills: keep, payInFull: body.payInFull === true, mergeAddOn: body.mergeAddOn === true,
     prepaid, prepaidBad, backgroundCheck: body.backgroundCheck === true, agreed: body.agreed === true,
@@ -299,6 +312,8 @@ export type UpgradePlan = {
   save: {
     memberId: string; fromPlanName: string | null; fromGroup: string | null; toPlanName: string; accessOn: string; cadence: string | null; standardCents: number | null; addCents: number;
     newCents: number; agreed: boolean; keepOldBills: number; feeListCents: number; feeDiscountCents: number; feeDiscountNote: string | null;
+    /** The dated promotion it was saved with, as it was that day. Absent: none. */
+    promo?: { id: string; name: string; feeOffCents: number; monthsOff: number };
     prepaid: { rhythm: UpgradeRhythm; periodsLeft: number; choice: 'extra' | 'lump' } | null; backgroundCheck: boolean; dues: DueDraft[];
   };
 };
@@ -452,12 +467,25 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   // A fee from an earlier upgrade of this student is still open. It is the fee. A second one is never added.
   else if (feeKind && await feeStillOpen(db, student.memberId, c.membershipId, feeKind)) { listCents = 0; feeWhy = 'already_open'; }
   const owner = isOwner(c.actor);
-  const discountCents = listCents > 0 ? ask.feeDiscountCents : 0;
-  if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
-  if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
-    return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+  // Dated promotions. With the upgrade_promos switch off none of this is read, and the step is as it was.
+  const promosAreOn = await promosOn(db);
+  const offers = promosAreOn && feeKind
+    ? (await livePromos(db, feeKind, c.today)).map(promo => promoOffer(promo, feeKind, listCents)).filter(offer => offer.feeOffCents > 0 || offer.monthsOff > 0)
+    : [];
+  // The page names a promotion by its id. What it gives is read here, today, and again when the save holds the membership.
+  const picked = ask.promoId ? offers.find(offer => offer.id === ask.promoId) || null : null;
+  if (ask.promoId && !picked) return { stop: stopWith(409, 'promo_gone', WORDS.promoGone) };
+  if (picked && ask.feeDiscountCents > 0) return { stop: stopWith(409, 'promo_or_hand', WORDS.promoOrHand) };
+  // A promotion is taken at its amount, whoever picks it. Money off by hand keeps its rule: staff up to $100, an owner more, Legacy an owner only.
+  const discountCents = picked ? picked.feeOffCents : listCents > 0 ? ask.feeDiscountCents : 0;
+  const discountNote = picked ? picked.name : ask.feeDiscountNote;
+  if (!picked) {
+    if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
+    if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
+      return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+    }
+    if (discountCents > 0 && (discountNote.length < 1 || discountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   }
-  if (discountCents > 0 && (ask.feeDiscountNote.length < 1 || ask.feeDiscountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   const feeDue = listCents - discountCents;
   const feeDueOn = ask.feeWhen === 'start' ? c.effectiveOn : c.today;
   const quoted = feeDue > 0 ? await feeQuote(db as unknown as Queryable, c.toLocationId, feeDue) : { card: null, bank: null };
@@ -466,12 +494,18 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const promoKind = kind === 'adp' || kind === 'tiger_leaders';
   // A bill that is paused for a hold is not charged, so a one time price for it would be lost.
   const paused = !!now && (now.schedule_status !== 'active' || facts.status === 'hold');
-  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
-    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : '';
+  // With dated promotions on, the old price for more bills is given only by a live promotion that has it, and that many at most.
+  const mostKeep = promosAreOn ? (picked ? picked.monthsOff : 0) : 2;
+  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' | 'no_promo' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
+    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : mostKeep === 0 ? 'no_promo' : '';
   if (ask.keepOldBills > 0 && promoWhy) {
-    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold }[promoWhy];
+    const words = {
+      split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold,
+      no_promo: picked ? WORDS.promoMonths(0) : WORDS.promoNeeded,
+    }[promoWhy];
     return { stop: stopWith(409, 'promo_not_allowed', words) };
   }
+  if (ask.keepOldBills > mostKeep) return { stop: stopWith(409, 'promo_not_allowed', WORDS.promoMonths(mostKeep)) };
   const keep = ask.keepOldBills;
   const second = firstBill ? stepBill(firstBill, cadence, facts.anchorDay) : null;
   const third = second ? stepBill(second, cadence, facts.anchorDay) : null;
@@ -483,6 +517,8 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const promo = {
     offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: now && firstBill ? linePays(now, firstBill) : null, keptDates,
     firstNewBillOn: keep === 0 ? firstBill : keep === 1 ? second : third,
+    // Only with dated promotions on: how many bills the picked promotion allows.
+    ...(promosAreOn ? { mostKeep } : {}),
   };
 
   let year: Record<string, unknown> | null = null;
@@ -575,7 +611,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     kind, programName,
     tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
     fee: {
-      listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? ask.feeDiscountNote : '',
+      listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? discountNote : '',
       when: ask.feeWhen, dueOn: feeDue > 0 ? feeDueOn : null, why: feeWhy, card: quoted.card, bank: quoted.bank, canCharge: canCharge(c.actor),
     },
     promo,
@@ -585,13 +621,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     merge,
     backgroundCheck: { due: checkDue, cents: BACKGROUND_CHECK_CENTS, byBirthDate },
     warnings,
+    // Only with dated promotions on: the ones that run today for this upgrade, and the one that is picked.
+    ...(promosAreOn ? { promos: offers, promoId: picked ? picked.id : null } : {}),
   };
   return {
     plan: {
       kind, amountCents: newCents, typed, block, mergeBillId, saveStop,
       save: {
         memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents, addCents, newCents, agreed: typed,
-        keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? ask.feeDiscountNote : null,
+        keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? discountNote : null,
+        ...(picked ? { promo: { id: picked.id, name: picked.name, feeOffCents: picked.feeOffCents, monthsOff: picked.monthsOff } } : {}),
         prepaid: prepaid ? ask.prepaid : null, backgroundCheck: checkDue, dues,
       },
     },
@@ -841,6 +880,13 @@ export async function saveUpgrade(client: Sql, input: {
       input.startOn, s.accessOn, s.cadence, s.standardCents, s.addCents, s.newCents, s.agreed, s.keepOldBills, s.feeListCents, s.feeDiscountCents, s.feeDiscountNote,
       s.feeDiscountCents > 0 ? input.by : null, s.prepaid?.rhythm ?? null, s.prepaid?.periodsLeft ?? null, s.prepaid?.choice ?? null, s.backgroundCheck, input.by],
   );
+  // The promotion as it was today: its name and what it gave. The four columns came with migration 282, and only a promotion writes them.
+  if (s.promo) {
+    await client.query(
+      `/* upgrade-save */ update membership_upgrades set promo_id = $2, promo_name = $3, promo_fee_off_cents = $4, promo_months_off = $5 where id = $1`,
+      [input.id, s.promo.id, s.promo.name, s.promo.feeOffCents, s.promo.monthsOff],
+    );
+  }
   for (const due of s.dues) {
     await client.query(
       `/* upgrade-save */ insert into membership_upgrade_dues (upgrade_id, kind, seq, of, due_on, amount_cents, covers_from, covers_through)
@@ -855,6 +901,7 @@ export async function saveUpgrade(client: Sql, input: {
       standardCents: s.standardCents, addCents: s.addCents, newCents: s.newCents, agreedPrice: s.agreed, keepOldBills: s.keepOldBills,
       feeListCents: s.feeListCents, feeDiscountCents: s.feeDiscountCents, feeDiscountNote: s.feeDiscountNote, feeDueCents: s.feeListCents - s.feeDiscountCents,
       prepaid: s.prepaid, backgroundCheck: s.backgroundCheck, dues: s.dues, by: input.by, charged: false,
+      ...(s.promo ? { promo: s.promo } : {}),
     })],
   );
 }
@@ -1008,7 +1055,7 @@ export type DueView = {
 export type UpgradeView = {
   upgradeId: string; membershipId: string; memberId: string; memberName: string; locationId: string; kind: string; programName: string; state: string; startOn: string; accessOn: string;
   transferId: string | null; standardCents: number | null; addCents: number; newCents: number; pays: string; agreed: boolean; keepOldBills: number;
-  fee: { listCents: number; discountCents: number; dueCents: number; discountNote: string; canChangeDiscount: boolean };
+  fee: { listCents: number; discountCents: number; dueCents: number; discountNote: string; canChangeDiscount: boolean; promo?: { id: string; name: string; feeOffCents: number; monthsOff: number } };
   prepaid: null | { rhythm: string; periodsLeft: number; choice: string };
   dues: DueView[]; createdBy: string; createdAt: string | null;
 };
@@ -1067,6 +1114,8 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
         listCents: Number(row.fee_list_cents || 0), discountCents: Number(row.fee_discount_cents || 0), dueCents: Number(row.fee_list_cents || 0) - Number(row.fee_discount_cents || 0),
         // Only an owner takes money off a Legacy fee, so nobody else is offered the button.
         discountNote: String(row.fee_discount_note || ''),
+        // The dated promotion the upgrade was saved with, as it was that day.
+        ...(row.promo_id ? { promo: { id: String(row.promo_id), name: String(row.promo_name || ''), feeOffCents: Number(row.promo_fee_off_cents || 0), monthsOff: Number(row.promo_months_off || 0) } } : {}),
         canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (staffMayDiscountFee(String(row.kind)) || isOwner(actor)),
       },
       prepaid: row.prepaid_rhythm ? { rhythm: String(row.prepaid_rhythm), periodsLeft: Number(row.prepaid_periods || 0), choice: String(row.prepaid_choice || '') } : null,

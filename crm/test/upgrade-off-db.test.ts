@@ -70,7 +70,8 @@ const count = async (table: string) => Number((await w.one(`select count(*)::int
 
 test('the six switches come off, and the list of switches has the five the code reads', async () => {
   const rows = await w.rows(`select key, enabled from crm_feature_flags where key like 'upgrade_%' order by key`);
-  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS, UNUSED_KEY].sort());
+  // Migration 282 added a seventh, for dated promotions. It starts off like the rest.
+  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS, UNUSED_KEY, 'upgrade_promos'].sort());
   assert.ok(rows.every(row => row.enabled === false));
   for (const key of UPGRADE_KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
   assert.equal((FEATURE_KEYS as readonly string[]).includes(UNUSED_KEY), false, 'nothing can turn it on');

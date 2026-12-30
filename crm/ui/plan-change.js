@@ -185,7 +185,7 @@
   var ROW = 'flex-direction:row;align-items:center;gap:10px;min-height:44px;font-size:inherit;color:inherit;font-weight:650';
   var BOX = 'width:24px;height:24px;min-height:24px;flex:none';
   var OFFS = [5000, 7500, 10000];
-  var PICKS = { 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1, fee: 1 };
+  var PICKS = { 'up-promo': 1, 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1, fee: 1 };
 
   function upgrading() { return !!(form && form.step === 'confirm' && form.preview && form.preview.upgrade && form.up); }
   /** What staff have picked so far. The first answer of the server fills it in. */
@@ -193,6 +193,7 @@
     var u = got.upgrade;
     var pre = u.prepaid || {};
     mine.up = {
+      promoId: '',
       accessOn: '', feePick: '0', feeOther: '', feeNote: '', feeWhen: (u.fee && u.fee.when) === 'start' ? 'start' : 'now', keep: 0, year: false, merge: !!(u.merge && u.merge.picked === true),
       rhythm: pre.rhythm || '', periods: pre.rhythm && pre.periodsLeft != null ? String(pre.periodsLeft) : '', choice: pre.choice || '', adult: false, agreed: false,
     };
@@ -219,7 +220,9 @@
     var out = { feeWhen: up.feeWhen, keepOldBills: up.keep };
     var off = offCents(up);
     if (up.accessOn) out.accessOn = up.accessOn;
-    if (off) { out.feeDiscountCents = off; out.feeDiscountNote = up.feeNote.trim(); }
+    // A promotion goes by its id only. The server reads what it gives.
+    if (up.promoId) out.promoId = up.promoId;
+    else if (off) { out.feeDiscountCents = off; out.feeDiscountNote = up.feeNote.trim(); }
     if (up.year) out.payInFull = true;
     if (up.merge) out.mergeAddOn = true;
     if (shown.prepaid && up.rhythm) {
@@ -263,7 +266,8 @@
     mine.ticks.end = ends;
     if (!got.waitingChange || !before.waitingChange || before.waitingChange.transferId !== got.waitingChange.transferId) mine.ticks.replace = false;
     if (!got.shared || JSON.stringify((before.students || []).map(function (row) { return row.memberId; })) !== JSON.stringify((got.students || []).map(function (row) { return row.memberId; }))) mine.ticks.shared = false;
-    if (!(u.promo && u.promo.offered)) up.keep = 0;
+    if (up.promoId && !(u.promos || []).some(function (row) { return row.id === up.promoId; })) up.promoId = '';
+    if (!(u.promo && u.promo.offered) || (typeof u.promo.mostKeep === 'number' && up.keep > u.promo.mostKeep)) up.keep = 0;
     if (!(u.year && u.year.offered)) up.year = false;
     if (!u.merge) up.merge = false;
     if (!(u.fee && u.fee.listCents > 0 && !u.fee.why && u.fee.maxDiscountCents > 0)) { up.feePick = '0'; up.feeOther = ''; up.feeNote = ''; }
@@ -307,6 +311,13 @@
         mine.problem = res.offline ? 'The CRM did not answer. Nothing was changed. Try again.'
           : res.status === 503 ? 'Changing a membership is turned off. Nothing was changed.'
           : said(res, 'The new price could not be worked out. Try again.');
+        // The promotion ended or was turned off since it was shown. It is taken off, and the amounts are read again without it.
+        if (res.body && res.body.error && res.body.error.code === 'promo_gone' && mine.up.promoId) {
+          mine.up.promoId = '';
+          mine.up.keep = 0;
+          recheck(ctx, true);
+          return;
+        }
       }
       ctx.render();
     });
@@ -365,10 +376,17 @@
     else if (fee.why === 'already_paid') html += p('No upgrade fee. It was already paid.');
     else if (fee.why === 'already_open') html += p('No new upgrade fee. An upgrade fee from before is still open under Upgrade payments.');
     else if (fee.why === 'merge' && !merge) html += p('No upgrade fee. ' + who + ' already has the ADP add-on.');
-    else if (fee.listCents > 0 && !fee.why) {
+    // Dated promotions. The server sends the list only while its switch is on, and only the ones that run today.
+    var promos = u.promos || [];
+    var mine = promos.filter(function (row) { return row.id === up.promoId; })[0] || null;
+    var promosHtml = !promos.length ? '' : ask('Is a promotion running?') + upPick(ctx, 'up-promo', '', 'No promotion', !mine) +
+      promos.map(function (row) { return upPick(ctx, 'up-promo', row.id, row.name + '. ' + row.words, up.promoId === row.id); }).join('');
+    if (!(fee.listCents > 0 && !fee.why)) html += promosHtml;
+    if (fee.listCents > 0 && !fee.why) {
       var most = Number(fee.maxDiscountCents) || 0;
-      html += p('Upgrade fee is ' + money(fee.listCents) + '. It is not taxed. It is never returned. It does not pay tuition.');
-      if (most <= 0) html += p('Only an owner can take money off this fee.', 'meta');
+      html += p('Upgrade fee is ' + money(fee.listCents) + '. It is not taxed. It is never returned. It does not pay tuition.') + promosHtml;
+      if (mine) html += live && fee.discountCents > 0 ? p('Fee after the promotion is ' + money(fee.dueCents) + '.') : '';
+      else if (most <= 0) html += p(promos.length ? 'Only an owner can take money off this fee by hand.' : 'Only an owner can take money off this fee.', 'meta');
       else {
         html += ask('Is there a promotion on the fee?') + upPick(ctx, 'up-fee', '0', 'No', up.feePick === '0') +
           OFFS.filter(function (cents) { return cents <= most && cents <= fee.listCents; }).map(function (cents) { return upPick(ctx, 'up-fee', String(cents), money(cents) + ' off', up.feePick === String(cents)); }).join('') +
@@ -389,8 +407,10 @@
 
     if (promo.offered) {
       var kept = promo.keptDates || [];
+      // With dated promotions on, the picked promotion says how many bills can keep the old price.
+      var mostKeep = typeof promo.mostKeep === 'number' ? promo.mostKeep : 2;
       html += ask('Is there a promotion on tuition?') + upPick(ctx, 'up-keep', '0', 'No. The new price starts with the first bill.', up.keep === 0) +
-        upPick(ctx, 'up-keep', '1', 'Old price for 1 more bill', up.keep === 1) + upPick(ctx, 'up-keep', '2', 'Old price for 2 more bills', up.keep === 2) +
+        (mostKeep >= 1 ? upPick(ctx, 'up-keep', '1', 'Old price for 1 more bill', up.keep === 1) : '') + (mostKeep >= 2 ? upPick(ctx, 'up-keep', '2', 'Old price for 2 more bills', up.keep === 2) : '') +
         (!live || promo.keepOldBills !== up.keep ? ''
           : up.keep === 1 && kept.length >= 1 ? p('The bill on ' + day(kept[0]) + ' stays ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.')
           : up.keep === 2 && kept.length >= 2 ? p('The bills on ' + day(kept[0]) + ' and ' + day(kept[1]) + ' stay ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.') : '');
@@ -483,6 +503,11 @@
     else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = on;
     else if (key === 'up-agreed') up.agreed = on;
     else if (key === 'up-accessOn') up.accessOn = el.value;
+    else if (key === 'up-promo') {
+      // A promotion takes the place of money off by hand, and of the bills at the old price another promotion allowed.
+      up.promoId = (form.preview.upgrade.promos || []).some(function (row) { return row.id === el.value; }) ? String(el.value) : '';
+      up.feePick = '0'; up.feeOther = ''; up.feeNote = ''; up.keep = 0;
+    }
     else if (key === 'up-fee') { up.feePick = OFFS.indexOf(Number(el.value)) >= 0 || el.value === 'other' ? String(el.value) : '0'; if (up.feePick === '0') { up.feeOther = ''; up.feeNote = ''; } }
     else if (key === 'up-feeOther') up.feeOther = el.value;
     else if (key === 'up-feeNote') up.feeNote = el.value;
@@ -565,6 +590,7 @@
       } else if (upgrade && !res.offline && res.status !== 503) {
         // A stop on an upgrade save. The step stays with the server's sentence, and the amounts are read again.
         mine.problem = said(res, 'That change was not saved. Try again.');
+        if (res.body && res.body.error && res.body.error.code === 'promo_gone' && mine.up) { mine.up.promoId = ''; mine.up.keep = 0; }
         ctx.memberChanged(mine.memberId);
         recheck(ctx, true);
       } else {
