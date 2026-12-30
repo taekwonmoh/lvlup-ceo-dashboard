@@ -18,5 +18,6 @@ Files, in the order `crm/index.html` loads them, before `staff.js`:
 - On the device: `lvlupClockPressed` (presses that are not a punch yet, or were refused), `lvlupClockWaiting` (punches on their
   way), `lvlupClockCopy` (what the clock needs to start without internet, and how far the time of the device is off; no emails, and PINs only of who used that device).
 - `use({allowed})`: null is every school, an empty list is none.
-- Switch: `staff_schedule` in `crm_feature_flags`. Off means no menu rows, no pages, and the old clock link.
+- Switch: `staff_schedule` in `crm_feature_flags`. Off means no menu rows, no pages, and the old clock link with a
+  "Staff schedule" link next to it (`/classic.html#schedule`).
 - Who sees Hours is one line: `HOURS` in `shift-desk.js`.

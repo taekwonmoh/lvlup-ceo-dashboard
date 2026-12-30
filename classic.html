@@ -22310,7 +22310,15 @@ function renderAcqDashboard() {
 
 // Public dashboard — no sign-in gate. Requires the Firebase rules to allow
 // anonymous read/write on the `ceo/*` node (managed in the members app).
-window.addEventListener('hashchange', () => { state.tcSel = null; render(); });
+/* #schedule opens Ops → Schedule. The sign-in and the access rules still apply. Applied when the address
+   is opened or changed, not on every draw, so the other tabs still work afterwards. */
+function dashOpenHashSection() {
+  if (location.hash !== '#schedule') return;
+  state.activeSection = 'accountability';
+  state.opsSection = 'accountability';
+}
+window.addEventListener('hashchange', () => { state.tcSel = null; dashOpenHashSection(); render(); });
+dashOpenHashSection();
 init();
 </script>
 </body>
