@@ -1,0 +1,7 @@
+--- a/book-camp.html	2026-12-30 16:23:48
++++ b/book-camp.html	2026-12-30 16:23:48
+@@ -73,3 +73,3 @@
+   <script src="/js/camp-common.js?v=7"></script>
+-  <script src="/js/camp-book.js?v=6"></script>
++  <script src="/js/camp-book.js?v=7"></script>
+ </body>

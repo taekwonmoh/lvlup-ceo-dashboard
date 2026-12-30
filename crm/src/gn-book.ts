@@ -405,8 +405,8 @@ async function saveChild(ctx: Ctx, order: CampOrder, childId: string): Promise<v
       if (body.allergyGone !== true) throw new CampRefusal(409, 'allergy_on_file', `“${before.allergies}” is on file. Is that not right any more?`, { ref: childId, allergies: before.allergies });
     }
     await client.query(
-      `update gn_order_kids set allergies = $2, no_allergies_on = $3, emergency_name = $4, emergency_phone = $5, pickup = $6::jsonb, may_not = $7::jsonb where id = $1`,
-      [childId, care.allergies, care.noAllergies ? row.no_allergies_on ?? ctx.today : null, care.emergencyName, care.emergencyPhone, JSON.stringify(care.pickup), JSON.stringify(care.mayNot)]);
+      `update gn_order_kids set allergies = $2, no_allergies_on = $3, emergency_name = $4, emergency_phone = $5, pickup = $6::jsonb, may_not = $7::jsonb, medical_notes = $8 where id = $1`,
+      [childId, care.allergies, care.noAllergies ? row.no_allergies_on ?? ctx.today : null, care.emergencyName, care.emergencyPhone, JSON.stringify(care.pickup), JSON.stringify(care.mayNot), care.medicalNotes]);
     if (kid) await keepOrHold(client, kid, row, { care, before, by: 'Online', buyerName: order.buyer.name, waivers: [] });
   });
 }

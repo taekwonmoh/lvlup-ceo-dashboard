@@ -476,13 +476,16 @@ body[data-app="staff"] .gn-as-more .big { min-height: 48px; margin: 0; }
   .gn-print table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9pt; line-height: 1.35; }
   .gn-print th, .gn-print td { padding: 5px 6px; border: 1px solid #777; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
   .gn-print th:nth-child(1) { width: 14%; }
-  .gn-print th:nth-child(3) { width: 21%; }
-  .gn-print th:nth-child(4) { width: 27%; }
-  .gn-print th:nth-child(5) { width: 10%; }
+  .gn-print th:nth-child(2) { width: 21%; }
+  .gn-print th:nth-child(3) { width: 18%; }
+  .gn-print th:nth-child(4) { width: 23%; }
+  .gn-print th:nth-child(5) { width: 9%; }
   .gn-print th:nth-child(6) { width: 5%; }
-  .gn-print th:nth-child(7) { width: 9%; }
+  .gn-print th:nth-child(7) { width: 10%; }
   .gn-print thead { display: table-header-group; }
   .gn-print tr { break-inside: avoid; }
+  .gn-print-page { break-after: page; page-break-after: always; }
+  .gn-print-page:last-child { break-after: auto; page-break-after: auto; }
 }
 @media screen { .gn-rows .gn-state.here { white-space: nowrap; font-size: 13px; } }
 #cd-stop { margin-left: 16px; }
