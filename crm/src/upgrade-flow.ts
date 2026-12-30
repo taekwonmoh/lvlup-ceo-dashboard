@@ -21,6 +21,8 @@ import type { Queryable } from './payment-link.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
+import { TIER_NAME } from './upgrade-only.ts';
+import { livePromos, promoOffer, promosOn } from './upgrade-promos.ts';
 import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
@@ -58,8 +60,6 @@ export const oftenWords = (cadence: unknown) => {
 const ADD_ON_NAME = /add[ _-]?on([^a-z]|s([^a-z]|$)|$)/i;
 /** An add-on that is named for the Athlete Development Program, whatever the class access list says. */
 const ADP_NAME = /(^|[^a-z])adp([^a-z]|$)|athlete development/i;
-/** A membership named for ADP, Tiger Leaders or Legacy, the way Change membership reads a plan name (assertPlanModel). */
-const TIER_NAME = /tiger[-\s]?leader|\blegacy\b|\badp\b|accelerated|athlete development/i;
 const billedWords = (bill: { pays: string; on: string | null }) => (bill.on ? `billed ${bill.pays} and due on ${dayWords(bill.on)}` : `billed ${bill.pays} with no bill day on file`);
 
 export const stopWith = (status: number, code: string, message: string, more: Record<string, unknown> = {}): Result =>
@@ -88,7 +88,8 @@ export const WORDS = {
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
   priceRight: 'Ask a manager to set a special price.',
-  legacyOwnerPrice: (cents: number, often = 'every 4 weeks') => `Legacy tuition is ${dollars(cents)} ${often}. Only an owner sets a lower Legacy price. Nothing was saved.`,
+  legacyOwnerPrice: (cents: number, often = 'every 4 weeks') => `Legacy tuition is ${dollars(cents)} ${often}. Only an owner sets another Legacy price. Nothing was saved.`,
+  legacyOwnerTypes: 'There is no set Legacy price for this bill. Only an owner types the agreed Legacy price. Nothing was saved.',
   badAmount: 'Enter the agreed price as dollars and cents.',
   badAccess: 'Class access cannot start after the new price starts. Pick the same day or an earlier one.',
   accessBeforeToday: 'Class access cannot start before today. Pick today or a later day.',
@@ -114,6 +115,8 @@ export const WORDS = {
   mergeCannotEnd: 'The ADP add-on cannot be ended with this change. Ask an owner.',
   mergeAskManager: (student: string) => `${student} already has an ADP add-on bill. This is not a new upgrade. Ask a manager to put the two bills on one.`,
   mergeTick: 'Tick the box to put the two bills on one. Nothing was saved.',
+  notFromHere: (from: string, to: string) => `${from} is not a Standard membership, so the price and the fee of an upgrade to ${to} cannot be worked out. Move the student to a Standard membership first, or ask an owner. Nothing was saved.`,
+  ownerPrice: (cents: number, pays: string) => `The upgrade price is ${dollars(cents)} ${pays}. Only an owner sets another price for an upgrade. Nothing was saved.`,
   planGroupMissing: (plan: string) => `${plan} is not on the class access plan list. The upgrade price and the fee cannot be worked out. Ask an owner to add it. Nothing was saved.`,
   prepaidTooMany: (fits: number, on: string) => (fits > 0
     ? `Only ${fits} whole pay ${fits === 1 ? 'period fits' : 'periods fit'} before ${dayWords(on)}. Type ${fits} or fewer.`
@@ -133,6 +136,13 @@ export const WORDS = {
   feeTaken: 'The upgrade fee was already paid. Only an owner can cancel this change. The fee is not returned.',
   paymentTaken: 'A payment was taken for this upgrade. It cannot be cancelled here. Ask an owner.',
   promoReason: 'Upgrade promotion. Old price for this bill.',
+  // Dated promotions (the upgrade_promos switch).
+  promoGone: 'That promotion is not running today. Pick again. Nothing was saved.',
+  promoOrHand: 'Pick a promotion or type the money off, not both. Nothing was saved.',
+  promoNeeded: 'The old price for more bills is given only with a promotion that has it. Pick that promotion first.',
+  promoMonths: (most: number) => (most > 0
+    ? `This promotion keeps the old price for ${most === 1 ? '1 bill' : `${most} bills`} at most.`
+    : 'This promotion does not keep the old price for any bill.'),
   prepaidNote: (student: string, on: string | null) => (on
     ? `${student} is prepaid through ${dayWords(on)}. No bill is due before then.`
     : `${student} is prepaid. We do not have the end date on file.`),
@@ -145,6 +155,8 @@ export const WORDS = {
 type Ask = {
   given: boolean;
   accessOn: string | null; feeDiscountCents: number; feeDiscountNote: string; feeWhen: 'now' | 'start'; keepOldBills: number; payInFull: boolean; mergeAddOn: boolean;
+  /** The promotion staff picked, by its id. The amounts are never read from the page. */
+  promoId: string | null;
   prepaid: { rhythm: UpgradeRhythm; periodsLeft: number; choice: 'extra' | 'lump' } | null; prepaidBad: boolean;
   backgroundCheck: boolean; agreed: boolean; expectedFeeCents: number | null; expectedLumpCents: number | null;
 };
@@ -171,7 +183,10 @@ function readAsk(raw: unknown): Ask {
     } else prepaidBad = true;
   }
   const expected = (value: unknown) => { const n = whole(value); return n == null || !Number.isInteger(n) ? null : n; };
+  const promoId = body.promoId == null || body.promoId === '' ? null : String(body.promoId).trim().toLowerCase();
+  if (promoId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(promoId)) throw new CrmError(400, 'bad_request', 'That promotion was not found. Pick again.');
   return {
+    promoId,
     given, accessOn: access, feeDiscountCents: discount, feeDiscountNote: String(body.feeDiscountNote ?? '').trim(),
     feeWhen: body.feeWhen === 'start' ? 'start' : 'now', keepOldBills: keep, payInFull: body.payInFull === true, mergeAddOn: body.mergeAddOn === true,
     prepaid, prepaidBad, backgroundCheck: body.backgroundCheck === true, agreed: body.agreed === true,
@@ -298,6 +313,8 @@ export type UpgradePlan = {
   save: {
     memberId: string; fromPlanName: string | null; fromGroup: string | null; toPlanName: string; accessOn: string; cadence: string | null; standardCents: number | null; addCents: number;
     newCents: number; agreed: boolean; keepOldBills: number; feeListCents: number; feeDiscountCents: number; feeDiscountNote: string | null;
+    /** The dated promotion it was saved with, as it was that day. Absent: none. */
+    promo?: { id: string; name: string; feeOffCents: number; monthsOff: number };
     prepaid: { rhythm: UpgradeRhythm; periodsLeft: number; choice: 'extra' | 'lump' } | null; backgroundCheck: boolean; dues: DueDraft[];
   };
 };
@@ -350,6 +367,12 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   // no row in the list. Without this stop it would be saved as a plain change: no fee, no set price, no DeForest rule.
   if (!c.samePlace && !toGroup && TIER_NAME.test(c.plan.name) && facts.planName !== c.plan.name) {
     return { stop: stopWith(409, 'plan_group_missing', WORDS.planGroupMissing(c.plan.name)) };
+  }
+  // The plan the student is on is on the list, but not as a standard membership or an upgraded program (Mini-Tigers, fit boxing,
+  // an add-on, a fee). No upgrade rule covers that move. Without this stop it would be saved as a plain change with no fee step,
+  // and that would be a way to start somebody outside Standard and move them up for free.
+  if (!c.samePlace && !base && fromGroup && !['standard', 'adp', 'tigers', 'legacy'].includes(fromGroup) && ['adp', 'tigers', 'legacy'].includes(String(toGroup || ''))) {
+    return { stop: stopWith(409, 'upgrade_not_from_here', WORDS.notFromHere(facts.planName || 'The membership this student has now', c.plan.name), { askOwner: true }) };
   }
   // A student with an ADP add-on bill is in ADP already. That is the clean-up of two bills onto one,
   // for a manager. It is never a new upgrade with a fee and a higher price.
@@ -415,9 +438,17 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   else if (!prepaid && now && standardCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), standardCents);
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
-  // Only an owner discounts Legacy. A price typed below the set Legacy tuition is a discount, whoever may type other prices.
-  if (kind === 'legacy' && rule != null && c.typed != null && c.typed < rule && !isOwner(c.actor)) {
-    return { stop: stopWith(409, 'legacy_owner_price', WORDS.legacyOwnerPrice(rule, paysWords(cadence))) };
+  // The Legacy price is the owner's alone. Any price typed that is not the set Legacy tuition, higher or lower, and any
+  // typed price where there is no set one (another rhythm), takes an owner, whoever may type other prices.
+  const ownerPrice = kind === 'legacy' && !isOwner(c.actor);
+  if (ownerPrice && c.typed != null && c.typed !== rule) {
+    return { stop: stopWith(409, 'legacy_owner_price', rule != null ? WORDS.legacyOwnerPrice(rule, paysWords(cadence)) : WORDS.legacyOwnerTypes, { askOwner: true, askManager: true }) };
+  }
+  // "Owners should be able to change the monthly price, and only owners." Where the upgrade has a set price (the student's own
+  // standard price plus the set amount), any other price takes an owner, whoever may type other prices. Where there is no set
+  // price (a prepaid student, no bill, another rhythm), a manager still types the agreed one, as before.
+  if (kind !== 'legacy' && kind !== 'merge' && rule != null && c.typed != null && c.typed !== rule && !isOwner(c.actor)) {
+    return { stop: stopWith(409, 'upgrade_owner_price', WORDS.ownerPrice(rule, oftenWords(cadence)), { askOwner: true, askManager: true }) };
   }
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice
@@ -425,7 +456,9 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
           : WORDS.otherRhythm(oftenWords(cadence));
-    return { stop: stopWith(409, 'price_required', why, { currentAmountCents: standardCents, planAmountCents: null, askManager: !c.mayPrice }) };
+    // For Legacy the one who types is an owner, and nobody else is asked for a price.
+    const said = kind === 'legacy' ? why.replace('A manager types the agreed price.', 'An owner types the agreed price.') : why;
+    return { stop: stopWith(409, 'price_required', said, { currentAmountCents: standardCents, planAmountCents: null, askManager: ownerPrice || !c.mayPrice, ...(ownerPrice ? { askOwner: true } : {}) }) };
   }
   const newCents = c.typed ?? rule!;
   if (!Number.isInteger(newCents) || newCents <= 0) throw new CrmError(400, 'bad_amount', WORDS.badAmount);
@@ -446,12 +479,25 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   // A fee from an earlier upgrade of this student is still open. It is the fee. A second one is never added.
   else if (feeKind && await feeStillOpen(db, student.memberId, c.membershipId, feeKind)) { listCents = 0; feeWhy = 'already_open'; }
   const owner = isOwner(c.actor);
-  const discountCents = listCents > 0 ? ask.feeDiscountCents : 0;
-  if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
-  if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
-    return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+  // Dated promotions. With the upgrade_promos switch off none of this is read, and the step is as it was.
+  const promosAreOn = await promosOn(db);
+  const offers = promosAreOn && feeKind
+    ? (await livePromos(db, feeKind, c.today)).map(promo => promoOffer(promo, feeKind, listCents)).filter(offer => offer.feeOffCents > 0 || offer.monthsOff > 0)
+    : [];
+  // The page names a promotion by its id. What it gives is read here, today, and again when the save holds the membership.
+  const picked = ask.promoId ? offers.find(offer => offer.id === ask.promoId) || null : null;
+  if (ask.promoId && !picked) return { stop: stopWith(409, 'promo_gone', WORDS.promoGone) };
+  if (picked && ask.feeDiscountCents > 0) return { stop: stopWith(409, 'promo_or_hand', WORDS.promoOrHand) };
+  // A promotion is taken at its amount, whoever picks it. Money off by hand keeps its rule: staff up to $100, an owner more, Legacy an owner only.
+  const discountCents = picked ? picked.feeOffCents : listCents > 0 ? ask.feeDiscountCents : 0;
+  const discountNote = picked ? picked.name : ask.feeDiscountNote;
+  if (!picked) {
+    if (discountCents > listCents) return { stop: stopWith(409, 'discount_too_big', WORDS.discountOverFee) };
+    if (!feeDiscountAllowed(kind, discountCents, listCents, owner)) {
+      return { stop: stopWith(409, 'discount_too_big', staffMayDiscountFee(kind) ? WORDS.discountStaff : WORDS.discountOwnerOnly) };
+    }
+    if (discountCents > 0 && (discountNote.length < 1 || discountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   }
-  if (discountCents > 0 && (ask.feeDiscountNote.length < 1 || ask.feeDiscountNote.length > 200)) return { stop: stopWith(409, 'discount_note_required', WORDS.discountNote) };
   const feeDue = listCents - discountCents;
   const feeDueOn = ask.feeWhen === 'start' ? c.effectiveOn : c.today;
   const quoted = feeDue > 0 ? await feeQuote(db as unknown as Queryable, c.toLocationId, feeDue) : { card: null, bank: null };
@@ -460,12 +506,18 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const promoKind = kind === 'adp' || kind === 'tiger_leaders';
   // A bill that is paused for a hold is not charged, so a one time price for it would be lost.
   const paused = !!now && (now.schedule_status !== 'active' || facts.status === 'hold');
-  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
-    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : '';
+  // With dated promotions on, the old price for more bills is given only by a live promotion that has it, and that many at most.
+  const mostKeep = promosAreOn ? (picked ? picked.monthsOff : 0) : 2;
+  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' | 'no_promo' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
+    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : mostKeep === 0 ? 'no_promo' : '';
   if (ask.keepOldBills > 0 && promoWhy) {
-    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold }[promoWhy];
+    const words = {
+      split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold,
+      no_promo: picked ? WORDS.promoMonths(0) : WORDS.promoNeeded,
+    }[promoWhy];
     return { stop: stopWith(409, 'promo_not_allowed', words) };
   }
+  if (ask.keepOldBills > mostKeep) return { stop: stopWith(409, 'promo_not_allowed', WORDS.promoMonths(mostKeep)) };
   const keep = ask.keepOldBills;
   const second = firstBill ? stepBill(firstBill, cadence, facts.anchorDay) : null;
   const third = second ? stepBill(second, cadence, facts.anchorDay) : null;
@@ -477,6 +529,8 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const promo = {
     offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: now && firstBill ? linePays(now, firstBill) : null, keptDates,
     firstNewBillOn: keep === 0 ? firstBill : keep === 1 ? second : third,
+    // Only with dated promotions on: how many bills the picked promotion allows.
+    ...(promosAreOn ? { mostKeep } : {}),
   };
 
   let year: Record<string, unknown> | null = null;
@@ -569,7 +623,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     kind, programName,
     tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
     fee: {
-      listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? ask.feeDiscountNote : '',
+      listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? discountNote : '',
       when: ask.feeWhen, dueOn: feeDue > 0 ? feeDueOn : null, why: feeWhy, card: quoted.card, bank: quoted.bank, canCharge: canCharge(c.actor),
     },
     promo,
@@ -579,13 +633,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     merge,
     backgroundCheck: { due: checkDue, cents: BACKGROUND_CHECK_CENTS, byBirthDate },
     warnings,
+    // Only with dated promotions on: the ones that run today for this upgrade, and the one that is picked.
+    ...(promosAreOn ? { promos: offers, promoId: picked ? picked.id : null } : {}),
   };
   return {
     plan: {
       kind, amountCents: newCents, typed, block, mergeBillId, saveStop,
       save: {
         memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents, addCents, newCents, agreed: typed,
-        keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? ask.feeDiscountNote : null,
+        keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? discountNote : null,
+        ...(picked ? { promo: { id: picked.id, name: picked.name, feeOffCents: picked.feeOffCents, monthsOff: picked.monthsOff } } : {}),
         prepaid: prepaid ? ask.prepaid : null, backgroundCheck: checkDue, dues,
       },
     },
@@ -835,6 +892,13 @@ export async function saveUpgrade(client: Sql, input: {
       input.startOn, s.accessOn, s.cadence, s.standardCents, s.addCents, s.newCents, s.agreed, s.keepOldBills, s.feeListCents, s.feeDiscountCents, s.feeDiscountNote,
       s.feeDiscountCents > 0 ? input.by : null, s.prepaid?.rhythm ?? null, s.prepaid?.periodsLeft ?? null, s.prepaid?.choice ?? null, s.backgroundCheck, input.by],
   );
+  // The promotion as it was today: its name and what it gave. The four columns came with migration 282, and only a promotion writes them.
+  if (s.promo) {
+    await client.query(
+      `/* upgrade-save */ update membership_upgrades set promo_id = $2, promo_name = $3, promo_fee_off_cents = $4, promo_months_off = $5 where id = $1`,
+      [input.id, s.promo.id, s.promo.name, s.promo.feeOffCents, s.promo.monthsOff],
+    );
+  }
   for (const due of s.dues) {
     await client.query(
       `/* upgrade-save */ insert into membership_upgrade_dues (upgrade_id, kind, seq, of, due_on, amount_cents, covers_from, covers_through)
@@ -849,6 +913,7 @@ export async function saveUpgrade(client: Sql, input: {
       standardCents: s.standardCents, addCents: s.addCents, newCents: s.newCents, agreedPrice: s.agreed, keepOldBills: s.keepOldBills,
       feeListCents: s.feeListCents, feeDiscountCents: s.feeDiscountCents, feeDiscountNote: s.feeDiscountNote, feeDueCents: s.feeListCents - s.feeDiscountCents,
       prepaid: s.prepaid, backgroundCheck: s.backgroundCheck, dues: s.dues, by: input.by, charged: false,
+      ...(s.promo ? { promo: s.promo } : {}),
     })],
   );
 }
@@ -1002,7 +1067,7 @@ export type DueView = {
 export type UpgradeView = {
   upgradeId: string; membershipId: string; memberId: string; memberName: string; locationId: string; kind: string; programName: string; state: string; startOn: string; accessOn: string;
   transferId: string | null; standardCents: number | null; addCents: number; newCents: number; pays: string; agreed: boolean; keepOldBills: number;
-  fee: { listCents: number; discountCents: number; dueCents: number; discountNote: string; canChangeDiscount: boolean };
+  fee: { listCents: number; discountCents: number; dueCents: number; discountNote: string; canChangeDiscount: boolean; promo?: { id: string; name: string; feeOffCents: number; monthsOff: number } };
   prepaid: null | { rhythm: string; periodsLeft: number; choice: string };
   dues: DueView[]; createdBy: string; createdAt: string | null;
 };
@@ -1061,6 +1126,8 @@ export async function upgradeViews(db: Reader, actor: Actor, where: string, para
         listCents: Number(row.fee_list_cents || 0), discountCents: Number(row.fee_discount_cents || 0), dueCents: Number(row.fee_list_cents || 0) - Number(row.fee_discount_cents || 0),
         // Only an owner takes money off a Legacy fee, so nobody else is offered the button.
         discountNote: String(row.fee_discount_note || ''),
+        // The dated promotion the upgrade was saved with, as it was that day.
+        ...(row.promo_id ? { promo: { id: String(row.promo_id), name: String(row.promo_name || ''), feeOffCents: Number(row.promo_fee_off_cents || 0), monthsOff: Number(row.promo_months_off || 0) } } : {}),
         canChangeDiscount: mayChange && row.state !== 'cancelled' && fee?.state === 'due' && (staffMayDiscountFee(String(row.kind)) || isOwner(actor)),
       },
       prepaid: row.prepaid_rhythm ? { rhythm: String(row.prepaid_rhythm), periodsLeft: Number(row.prepaid_periods || 0), choice: String(row.prepaid_choice || '') } : null,

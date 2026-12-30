@@ -356,3 +356,42 @@ test('an upgrade fee that is not paid: staff are shown the stop as it comes, and
   await plain.click('pc-save');
   assert.equal('unpaidFee' in plain.sent[1], false);
 });
+
+test('the Legacy price is the owner\'s alone: nobody else gets a price box for a Legacy student or a Legacy plan, and the list asked for is the one for a change', async () => {
+  const asked: string[] = [];
+  const boot = async (row: object, more: object) => {
+    const page = bootDesk('#members', (path, _body, _method = 'GET', query = new URLSearchParams()) => {
+      if (path === '/v1/enroll/plans') {
+        asked.push(String(query.get('for')));
+        return ok({ plans: [...LISTS.plans, { planId: 'lg', group: 'Legacy', name: 'Legacy', offered: true, amountCents: 29900, pays: 'every 4 weeks', upgradeOnly: true, legacy: true }], canSeeOld: false });
+      }
+      const reply = full(path) as { status: number; body: any };
+      return path === '/v1/desk/members/' + ANA ? ok({ ...reply.body, memberships: [{ ...ROW, ...row }], canSetPrice: true, ...more }) : reply;
+    }, 1280);
+    await page.settle();
+    page.click('open', { 'data-id': ANA });
+    await page.settle();
+    page.click('pc-open', { 'data-id': 'ms1' });
+    await page.settle();
+    return page;
+  };
+  // A manager on a Standard student: the box is there until Legacy is picked, and what was typed goes with it.
+  const manager = await boot({}, { canSetLegacyPrice: false });
+  assert.deepEqual(asked, ['change']);
+  assert.match(manager.html(), /id="pc-price"/);
+  manager.type('pc-field', { 'data-key': 'price' }, '250');
+  manager.type('pc-field', { 'data-key': 'planId' }, 'lg');
+  await manager.settle();
+  assert.doesNotMatch(manager.html(), /id="pc-price"/);
+  manager.type('pc-field', { 'data-key': 'planId' }, 'p4');
+  await manager.settle();
+  assert.match(manager.html(), /id="pc-price"[^>]*value=""/);
+  // A manager on a student who is Legacy already: no box, whatever is picked.
+  const onLegacy = await boot({ planName: 'Legacy', legacy: true }, { canSetLegacyPrice: false });
+  assert.doesNotMatch(onLegacy.html(), /id="pc-price"/);
+  // An owner types it.
+  const owner = await boot({ planName: 'Legacy', legacy: true }, { canSetLegacyPrice: true });
+  owner.type('pc-field', { 'data-key': 'planId' }, 'lg');
+  await owner.settle();
+  assert.match(owner.html(), /id="pc-price"/);
+});

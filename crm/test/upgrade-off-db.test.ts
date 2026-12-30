@@ -70,7 +70,8 @@ const count = async (table: string) => Number((await w.one(`select count(*)::int
 
 test('the six switches come off, and the list of switches has the five the code reads', async () => {
   const rows = await w.rows(`select key, enabled from crm_feature_flags where key like 'upgrade_%' order by key`);
-  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS, UNUSED_KEY].sort());
+  // Migration 282 added a seventh, for dated promotions. It starts off like the rest.
+  assert.deepEqual(rows.map(row => row.key), [...UPGRADE_KEYS, UNUSED_KEY, 'upgrade_promos'].sort());
   assert.ok(rows.every(row => row.enabled === false));
   for (const key of UPGRADE_KEYS) assert.ok((FEATURE_KEYS as readonly string[]).includes(key), key);
   assert.equal((FEATURE_KEYS as readonly string[]).includes(UNUSED_KEY), false, 'nothing can turn it on');
@@ -125,7 +126,8 @@ test('the stops of the upgrade step are not there: Tiger Leaders at DeForest, Le
   // Same price, so Change membership as it was asks nothing.
   assert.equal(ok(await change(desk, far, { toPlanId: tigersThere, preview: true, upgrade: CHOICES })).planName, 'Tiger Leaders');
   const four = await w.kid({ cents: 29900, cadence: 'every_4_weeks', dueOn: DUE });
-  const legacy = await w.plan('waunakee', 'Legacy Training Team', 29900, 'every_4_weeks');
+  // The plan carries the set Legacy price. Any other Legacy price is the owner's, step on or off.
+  const legacy = await w.plan('waunakee', 'Legacy Training Team', 28900, 'every_4_weeks');
   assert.equal(ok(await change(desk, four, { toPlanId: legacy, preview: true, upgrade: CHOICES })).planName, 'Legacy Training Team');
   // A prepaid student: the front desk is not turned away by the new stop, and a manager gets no new warning.
   const prepaid = await w.kid({ cents: 25900, dueOn: plus(101) });

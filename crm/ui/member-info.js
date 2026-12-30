@@ -153,13 +153,27 @@
       (root.CrmFamilyRequests ? root.CrmFamilyRequests.joinHtml(esc, pack) : '');
   }
 
+  /** What the family changed itself in the members app, newest first. Drawn only when the server sends some. */
+  function changesHtml(esc, pack) {
+    var rows = pack.familyChanges || [];
+    if (!rows.length) return '';
+    // A phone number is kept as +1 and ten digits, also inside "Name, Aunt, +1..., for every student".
+    function value(text) { return text ? esc(text).replace(/\+1(\d{3})(\d{3})(\d{4})(?!\d)/g, '($1) $2-$3') : '<span class="quiet">empty</span>'; }
+    return '<h2 id="part-family-changes">Changed by the family</h2><p class="meta">Changes a parent made in the members app. Nothing here was changed by staff.</p>' +
+      '<ul class="info-changes">' + rows.map(function (row) {
+        return '<li class="card info-change' + (row.notice ? ' notice' : '') + '"><div class="info-person-head"><strong>' + esc(row.label + (row.about ? ' · ' + row.about : '')) + '</strong>' +
+          '<span class="meta">' + esc([day(row.on), row.by].filter(Boolean).join(' · ')) + '</span></div>' +
+          '<dl class="info-change-values"><div><dt>Was</dt><dd>' + value(row.from) + '</dd></div><div><dt>Now</dt><dd>' + value(row.to) + '</dd></div></dl></li>';
+      }).join('') + '</ul>';
+  }
+
   /** Empty until the API sends profile details, so an older API keeps the older layout. */
   function html(esc, who, pack, ui) {
     if (!who || !who.live) return '';
     if (!pack) return '<h2>Student info</h2><p class="quiet">Loading student info.</p>';
     if (!pack.profile) return '';
     var st = state(ui, who.id);
-    return '<section class="member-info">' + factsHtml(esc, pack, st) + peopleHtml(esc, pack, st, ui) + '</section>';
+    return '<section class="member-info">' + factsHtml(esc, pack, st) + peopleHtml(esc, pack, st, ui) + changesHtml(esc, pack) + '</section>';
   }
 
   /** Keeps typed text when the profile redraws. */

@@ -180,20 +180,21 @@ test('the Tiger Leaders card shows only at a school that sells Tiger Leaders', a
   await pool.query(`delete from plans where location_id = 'verona' and name like '%Tiger Leaders%'`);
 });
 
-test('a promotion that runs today shows on its upgrade, once its table and switch are there', async () => {
-  await pool.query(`create table if not exists upgrade_promos (name text, programs text[], fee_off_cents integer, months_off smallint, starts_on date, ends_on date, active boolean)`);
-  await pool.query(`insert into upgrade_promos values ('New Year upgrade', '{adp,tiger_leaders}', 10000, 1, '2000-12-01', '2099-01-31', true), ('Over', '{adp}', 5000, 0, null, '2000-11-30', true), ('Off', '{legacy}', 5000, 0, null, null, false)`);
-  const key = `alter table crm_feature_flags drop constraint crm_feature_flags_key_check`;
-  const names = await allowed();
-  await pool.query(key);
-  assert.deepEqual((await sheet('waunakee')).body.lvlup.upgrades[0].promos, [], 'no switch row: none');
-  await pool.query(`insert into crm_feature_flags (key, enabled, note) values ('upgrade_promos', true, 'x')`);
+test('a promotion that runs today shows on its upgrade, once its switch is on', async () => {
+  // The table and the switch row come with migration 282. The switch starts off.
+  await pool.query(`insert into upgrade_promos (name, programs, fee_off_cents, months_off, starts_on, ends_on, active, created_by) values
+    ('New Year upgrade', '{adp,tiger_leaders}', 10000, 1, '2000-12-01', '2099-01-31', true, 'test'),
+    ('Over', '{adp}', 5000, 0, null, '2000-11-30', true, 'test'),
+    ('Off', '{legacy}', 5000, 0, null, null, false, 'test')`);
+  await pool.query(`update crm_feature_flags set enabled = false where key = 'upgrade_promos'`);
+  assert.deepEqual((await sheet('waunakee')).body.lvlup.upgrades[0].promos, [], 'switch off: none');
+  await pool.query(`update crm_feature_flags set enabled = true where key = 'upgrade_promos'`);
   const ups = (await sheet('waunakee')).body.lvlup.upgrades;
   assert.deepEqual(ups[0].promos, [{ name: 'New Year upgrade', feeOffCents: 10000, billsAtOldPrice: 1, from: '2000-12-01', until: '2099-01-31' }]);
   assert.equal(ups[1].promos.length, 1);
   assert.deepEqual(ups[2].promos, []);
-  await pool.query(`delete from crm_feature_flags where key = 'upgrade_promos'`);
-  await pool.query(`alter table crm_feature_flags add constraint crm_feature_flags_key_check check (key in (${names.map(name => `'${name}'`).join(', ')}))`);
+  await pool.query(`update crm_feature_flags set enabled = false where key = 'upgrade_promos'`);
+  await pool.query(`delete from upgrade_promos`);
 });
 
 test('the family discount, the intro credit, the card fee and the calendar come from what is saved', async () => {
