@@ -129,9 +129,21 @@ export function emailReplyTargets(env: object | undefined, locationId: string): 
   return [inbox, school && domain ? `${school.id.toLowerCase()}@${domain}` : ''].filter(Boolean);
 }
 
+/** The four LVLUP school inboxes, and the East Madison spelling families actually write to. */
+const SCHOOL_INBOX: Record<string, SchoolId> = {
+  'waunakee@lvlupma.com': 'waunakee',
+  'eastmadison@lvlupma.com': 'eastmad',
+  'eastmad@lvlupma.com': 'eastmad',
+  'verona@lvlupma.com': 'verona',
+  'deforest@lvlupma.com': 'deforest',
+};
+
 export function schoolForInboundEmail(env: object | undefined, address: string): string | null {
-  const [name, domain] = address.toLowerCase().split('@');
+  const clean = address.trim().toLowerCase();
+  if (SCHOOL_INBOX[clean]) return SCHOOL_INBOX[clean];
+  const [name, domain] = clean.split('@');
   if (!domain || domain !== inboundEmailDomain(env)) return null;
+  if (name === 'eastmadison') return 'eastmad';
   return SCHOOL_SENDERS.find(school => school.id.toLowerCase() === name)?.id || null;
 }
 

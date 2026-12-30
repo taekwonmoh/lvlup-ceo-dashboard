@@ -7,6 +7,7 @@
  */
 import { FIRST_CLASS_PLACES } from './first-class.ts';
 import { ANSWER_NAMES, ANSWERS, type Answer } from './member-automation-words.ts';
+import { replyNeedsPerson } from './member-reply-kind.ts';
 import { safeEqual, signParts } from './photo-sign.ts';
 import { assertRateLimit } from './public-guard.ts';
 import { isUuid, type Sql } from './query.ts';
@@ -49,7 +50,8 @@ export async function handleMemberAnswer(input: { method: string; search: URLSea
   await pool.query(`update member_automation_sends set answer = $2, answer_words = $3, answered_at = now() where id = $1`, [id, answer, words || null]);
   if (answer === 'not_great' || words) {
     const unhappy = answer === 'not_great';
-    if (unhappy) await pool.query(`insert into member_automation_marks (kind, family_id, reason, created_by) select 'pause', $1, 'not_great', 'answer' where $1::uuid is not null on conflict do nothing`, [row.family_id]);
+    // A note that is only thanks does not pause. A question or concern does, the same as a reply.
+    if (unhappy || (words && replyNeedsPerson(words))) await pool.query(`insert into member_automation_marks (kind, family_id, reason, created_by) select 'pause', $1, $2, 'answer' where $1::uuid is not null on conflict do nothing`, [row.family_id, unhappy ? 'not_great' : 'replied']);
     await pool.query(
       `insert into member_automation_tasks (member_id, location_id, kind, occurrence, title, detail) values ($1, $2, $3, $4::date, $5, $6)
        on conflict (member_id, kind) where kind not in ('replied', 'legacy') do update set title = excluded.title, detail = excluded.detail, status = 'open', closed_at = null, closed_by = null`,

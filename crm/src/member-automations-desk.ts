@@ -71,7 +71,7 @@ async function readSettings(pool: Sql, actor: Actor, env: MemberAutomationEnv, s
     gymdeskOff: one.gymdeskOffAt ? { at: one.gymdeskOffAt, by: one.row.gymdesk_off_by || '' } : null,
     sender: senderProblem(env, school),
     sending: { email: emailChannelEnabled(env) && env.AUTOMATION_DELIVERY_ENABLED === '1', text: textsReady(env, school), test: deliveryRestricted(env), answers: answersReady(env) },
-    noPrice: !prices('standard'),
+    noPrice: !prices('standard') && !prices({ category: 'standard', family: 'standard:3x' }),
     noGear: !await loadGearItem(pool),
     groups: GROUPS.map(key => {
       const set = one.groups[key];
@@ -133,7 +133,8 @@ async function words(pool: Sql, env: MemberAutomationEnv, school: FirstClassScho
   const def = messageOf(key);
   if (!def) throw new CrmError(404, 'not_found', 'Not found.');
   if (!offered(key, { school, sells: await loadSells(pool, school) })) return { missing: 'This membership is not offered at this school, so this message never goes out here.', samples: [] };
-  const prices = (await loadPrices(pool, school))('standard');
+  const look = await loadPrices(pool, school);
+  const prices = look('standard') || look({ category: 'standard', family: 'standard:3x' });
   if (key === 'plan' && !prices) return { missing: 'This school has no single price for every 4 weeks, 6 months, and a year in Settings, Memberships. Until then a person gets a task, and nothing goes to the family.', samples: [] };
   const footer = firstClassEmailFooter(env, 'dana@example.test');
   return { samples: samplesOf(def, school, { prices: prices || undefined, gear: await loadGearItem(pool), ...await loadPrograms(pool, school) }).map(({ mail, ...row }) => ({ ...row, html: mail ? htmlPage(mail, school, footer) : undefined })) };
@@ -163,7 +164,7 @@ async function preview(pool: Sql, env: MemberAutomationEnv, school: FirstClassSc
   for (const row of everybody) families.set(row.familyId, [...(families.get(row.familyId) || []), row]);
   // The sender reads what the whole family got, so a planned message is written on every child.
   const plan = (due: Due, day: string) => {
-    for (const one of families.get(due.student.familyId) || []) one.sent.push({ key: due.def.key, day, status: 'sent', memberId: due.student.id, track: due.student.track });
+    for (const one of families.get(due.student.familyId) || []) for (const copy of due.student.copies) one.sent.push({ key: due.def.key, day, status: 'sent', memberId: due.student.id, track: due.student.track, sentTo: copy.email });
   };
   const from = afterHours(now) ? 1 : 0;
   const real = new Map<Student, Student['stop']>(students.map(row => [row, row.stop]));
@@ -236,7 +237,7 @@ async function pause(db: Sql, actor: Actor, familyId: string, on: boolean): Prom
 
 /** What the buttons of a task are, besides Done. */
 const BUTTONS: Record<string, Array<[string, string]>> = {
-  gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], legacy: [['send', 'Send it'], ['skip', 'Not now']], replied: [['keep_going', 'Keep going'], ['has_gear', 'Has gear, keep going']],
+  gear: [['has_gear', 'Has gear']], tiger_leaders: [['skip', 'Not yet']], adp: [['skip', 'Not yet']], replied: [['keep_going', 'Keep going'], ['has_gear', 'Has gear, keep going']],
 };
 /** `paused`: this family is paused, whatever the reason. Any answer task can start them again. */
 const buttonsOf = (kind: string, paused: boolean) => BUTTONS[kind] || (paused && kind.startsWith('answer_') ? [['keep_going', 'Keep going']] : []);
@@ -250,7 +251,7 @@ async function listTasks(pool: Sql, actor: Actor | null, locationId: string | nu
   const rows = (await pool.query(
     `select t.id, t.member_id, t.location_id, t.kind, t.title, t.detail, ${IS_PAUSED}, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, (t.created_at at time zone 'America/Chicago')::date::text as day
        from member_automation_tasks t join members m on m.id = t.member_id
-      where t.status = 'open' and ($1::text[] is null or t.location_id = any($1::text[])) and t.created_at > now() - interval '30 days'
+      where t.status = 'open' and t.kind <> 'legacy' and ($1::text[] is null or t.location_id = any($1::text[])) and t.created_at > now() - interval '30 days'
       order by (t.kind like 'answer%' or t.kind = 'replied') desc, t.created_at, t.id limit 200`, [schools],
   )).rows;
   return { tasks: rows.map(row => ({ id: row.id, memberId: row.member_id, name: row.name, locationId: row.location_id, kind: row.kind, title: row.title, detail: row.detail, day: row.day, urgent: /^answer|^replied/.test(row.kind), buttons: buttonsOf(row.kind, row.paused) })) };
@@ -265,7 +266,6 @@ async function closeTask(pool: SqlPool, actor: Actor | null, id: string, action:
   if (action !== 'done' && !buttonsOf(row.kind, row.paused).some(button => button[0] === action)) throw new CrmError(400, 'bad_action', 'That is not a button of this task.');
   await withTx(pool, async db => {
     if (action === 'skip') await mark(db, actor, 'skip', row.member_id, TASK_MESSAGE[row.kind]);
-    if (action === 'send') await mark(db, actor, 'yes', row.member_id, TASK_MESSAGE[row.kind]);
     if (action === 'has_gear') await mark(db, actor, 'has_gear', row.member_id, null);
     if (action === 'keep_going' || (row.kind === 'replied' && action === 'has_gear')) await pause(db, actor, row.family_id, false);
     await db.query(`update member_automation_tasks set status = 'done', closed_at = now(), closed_by = $2 where id = $1 and status = 'open'`, [id, actor.email || null]);

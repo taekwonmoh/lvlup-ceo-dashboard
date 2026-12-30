@@ -238,7 +238,7 @@ export async function recordInbound(pool: Queryable, message: InboundMessage): P
   } catch { /* a follow-up stop must not lose the inbound row */ }
   try {
     const { memberFamilyReplied } = await import('./member-automations.ts');
-    await memberFamilyReplied(pool as never, message.from, message.channel, message.keyword);
+    await memberFamilyReplied(pool as never, message.from, message.channel, message.keyword, message.body);
   } catch { /* the sender looks for replies again before each message */ }
   if (!match.locationId || !mark) return;
   // "How much is it?" and then "Sorry, for Verona": the school gets the question too. Only
