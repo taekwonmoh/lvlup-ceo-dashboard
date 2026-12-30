@@ -36,9 +36,9 @@ before(async () => {
   await plan('waunakee', '2027 Black Belt Journey', 22400, 'every_4_weeks', { group: 'standard', perWeek: 2 });
   await plan('waunakee', '2027 Black Belt Journey - 6 months prepaid', 131040, 'every_6_months');
   await plan('waunakee', '2027 Black Belt Journey - 12 months prepaid', 247520, 'yearly');
-  await plan('waunakee', '2027 Standard 3x Membership', 27900, 'every_4_weeks', { group: 'standard', perWeek: 3 });
-  await plan('waunakee', '2027 Standard 3x Membership - 6 months prepaid', 163215, 'every_6_months');
-  await plan('waunakee', '2027 Standard 3x Membership - 12 months prepaid', 308295, 'yearly');
+  await plan('waunakee', '2027 Standard 3x Membership', 26900, 'every_4_weeks', { group: 'standard', perWeek: 3 });
+  await plan('waunakee', '2027 Standard 3x Membership - 6 months prepaid', 157365, 'every_6_months');
+  await plan('waunakee', '2027 Standard 3x Membership - 12 months prepaid', 297245, 'yearly');
   await plan('waunakee', '2027 Mini-Tigers', 11900, 'monthly', { program: 'mini_tigers' });
   await plan('waunakee', '2027 Athlete Development Program', 27900, 'every_4_weeks', { group: 'adp' });
   await plan('waunakee', '2027 Tiger Leaders', 24900, 'every_4_weeks', { group: 'tigers' });
@@ -131,11 +131,11 @@ test('on: Standard is a grid of sizes by ways to pay, read from the catalog', as
   assert.deepEqual(standard.sizes.map((size: any) => [size.name, size.perWeek]), [['Standard 2x', 2], ['Standard 3x', 3]]);
   assert.deepEqual(standard.sizes[1].includes, ['3 classes a week', 'Regular classes', 'No Athlete Development classes']);
   assert.deepEqual(standard.ways.map((way: any) => [way.name, ...way.cells.map((cell: any[]) => cell.map(one => one.cents))]), [
-    ['Every 4 weeks', [22400], [27900]], ['6 months, paid up front', [131040], [163215]], ['12 months, paid up front', [247520], [308295]],
+    ['Every 4 weeks', [22400], [26900]], ['6 months, paid up front', [131040], [157365]], ['12 months, paid up front', [247520], [297245]],
   ]);
   // The percent is worked out from the two saved prices: 6.5 and 13 payments every 4 weeks.
   assert.deepEqual(standard.ways[1].cells[0][0].off, { percent: 10, cents: 14560, against: 'every 4 weeks', payments: 6.5 });
-  assert.deepEqual(standard.ways[2].cells[1][0].off, { percent: 15, cents: 54405, against: 'every 4 weeks', payments: 13 });
+  assert.deepEqual(standard.ways[2].cells[1][0].off, { percent: 15, cents: 52455, against: 'every 4 weeks', payments: 13 });
   assert.equal(standard.ways[0].cells[0][0].off, null);
   // An old price is nowhere on the sheet.
   assert.doesNotMatch(JSON.stringify(body), /Grandfathered|18900/);
@@ -144,10 +144,10 @@ test('on: Standard is a grid of sizes by ways to pay, read from the catalog', as
 });
 
 test('a new size in the catalog is a new column, with no change to the code', async () => {
-  await plan('verona', '2027 Standard 3x Membership', 25900, 'every_4_weeks', { group: 'standard', perWeek: 3 });
+  await plan('verona', '2027 Standard 3x Membership', 25400, 'every_4_weeks', { group: 'standard', perWeek: 3 });
   const { body } = await sheet('verona', { schools: ['verona'] });
   assert.deepEqual(body.lvlup.standard.sizes.map((size: any) => size.name), ['Standard 2x', 'Standard 3x']);
-  assert.deepEqual(body.lvlup.standard.ways[0].cells.map((cell: any[]) => cell[0].cents), [20900, 25900]);
+  assert.deepEqual(body.lvlup.standard.ways[0].cells.map((cell: any[]) => cell[0].cents), [20900, 25400]);
   await pool.query(`update plans set offered = false where location_id = 'verona' and name like '%3x%'`);
   assert.deepEqual((await sheet('verona', { schools: ['verona'] })).body.lvlup.standard.sizes.map((size: any) => size.name), ['Standard 2x']);
 });
