@@ -121,3 +121,10 @@ comment on column member_rank_events.testing_event_id is
 alter table testing_promotion_batches enable row level security;
 alter table testing_promotion_drafts enable row level security;
 alter table testing_promotion_results enable row level security;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on table testing_promotion_batches, testing_promotion_drafts, testing_promotion_results from anon, authenticated';
+  end if;
+end $$;
