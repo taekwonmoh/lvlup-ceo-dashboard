@@ -216,6 +216,22 @@
         (draft.package ? price('extraPrices.' + who + '.packageCents', draft.extraPrices[who].packageCents, 'Both dates') : '') + '</div></div>';
     }).join(''));
 
+    // The lower price for the third person of one family, and everybody of that family after. Saved with the other prices.
+    var third = draft.family;
+    var nth = third ? ordinal(third.from || 3) : '3rd';
+    var thirdOf = function (group) { return group.family || { oneCents: group.oneCents, packageCents: group.packageCents }; };
+    var familyHtml = fold('family', 'Family price', !third ? 'No family price' : 'From the ' + nth + ' person of a family: ' + draft.groups.map(function (group) {
+      return (group.name || 'Group') + ' ' + cash(thirdOf(group).oneCents);
+    }).join(', ') + (third.extra ? ', each extra event ' + cash(third.extra.oneCents) : ''), box('family', !!third, 'Lower price from the ' + nth + ' person of one family') + (third ? draft.groups.map(function (group, i) {
+      var own = thirdOf(group);
+      return '<div class="tn-who"><strong>' + esc(group.name || 'Group ' + (i + 1)) + '</strong><span class="meta">Usual price ' + cash(group.oneCents) + (draft.package && group.packageCents != null ? ', package ' + cash(group.packageCents) : '') + '</span><div class="event-grid">' +
+        price('groups.' + i + '.family.oneCents', own.oneCents, 'Family price') + (draft.package && group.packageCents != null ? price('groups.' + i + '.family.packageCents', own.packageCents, 'Family price of the package') : '') + '</div></div>';
+    }).join('') + '<div class="tn-who"><strong>Each extra event</strong><span class="meta">Usual price ' + Object.keys(words.who).filter(function (who) { return who !== 'visiting'; }).map(function (who) { return words.who[who] + ' ' + cash(draft.extraPrices[who].oneCents); }).join(', ') + '</span><div class="event-grid">' +
+      price('family.extra.oneCents', (third.extra || usualExtra(draft)).oneCents, 'One tournament') + (draft.package ? price('family.extra.packageCents', (third.extra || usualExtra(draft)).packageCents, 'Both dates') : '') + '</div></div>' : ''),
+    'The CRM counts by itself. Somebody gets this price when two others of the same family account are already signed up for this tournament at the usual price, or are in the same payment before them. ' +
+      'It is never more than the usual price, an add-on stays as it is, and visiting schools never get it. ' +
+      'It is decided when somebody signs up and stays with them. When a brother or sister cancels or is refunded later, nobody is billed again and nobody gets money back by itself.');
+
     var fee = draft.fee;
     // A fee is for money LVLUP collects. The server adds none when families pay somewhere else.
     var away = draft.paidTo === 'host' || draft.paidTo === 'ata';
@@ -250,9 +266,15 @@
       '<p class="meta">' + (setup.event.signedUp ? 'Everybody who is signed up now keeps their spot and the price they agreed to.' : 'A change later never changes the price of somebody who already signed up.') + '</p>' +
       '<div class="event-actions"><button type="button" class="big primary" data-act="tn-save"' + (at.busy ? ' disabled' : '') + '>Save</button><button type="button" class="big" data-act="tn-back">Cancel</button></div></div>';
     if (setup.on && setup.can.turnOn) foot += '<div><button type="button" class="textbtn" data-act="tn-switch" data-on="">Turn off tournament sign-up for LVLUP</button><p class="meta">Families are told to call the school. Everybody who is signed up stays signed up.</p></div>';
-    return head + '<div class="tn-form">' + start + oneSchool + groups + extras + packHtml + feeHtml + events + belts + pay + foot + '</div>';
+    return head + '<div class="tn-form">' + start + oneSchool + groups + extras + familyHtml + packHtml + feeHtml + events + belts + pay + foot + '</div>';
   }
 
+  /** The lower one of what our own students pay for an extra event. A family price for it starts there. */
+  function usualExtra(draft) {
+    var a = draft.extraPrices.adp, m = draft.extraPrices.member;
+    return { oneCents: Math.min(a.oneCents, m.oneCents), packageCents: Math.min(a.packageCents, m.packageCents) };
+  }
+  function ordinal(n) { return n + (n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'); }
   function set(target, path, value) {
     var keys = path.split('.'), last = keys.pop();
     keys.forEach(function (key) { target = target[key]; });
@@ -276,6 +298,11 @@
     // and the school pays the ATA sign-up site for a guest too.
     if (path === 'fee') {
       draft.fee = on ? { name: 'ATA sign-up fee', cents: 500, who: Object.keys(at.setup.words.who), when: 'always', per: 'sign_up', keep: true } : null;
+      return true;
+    }
+    // A new family price starts at the usual prices, so nothing is lower until somebody types it.
+    if (path === 'family') {
+      draft.family = on ? { from: 3, extra: usualExtra(draft) } : null;
       return true;
     }
     // Drawn again, because the hint under Fee says what keeping the fee means for a second sign-up.
@@ -314,6 +341,10 @@
     if (el.getAttribute('data-money') != null) {
       at.typed[path] = value;
       var clean = value.replace(/[$,\s]/g, '');
+      // The family price of a group, or of an extra event, is made when its first amount is typed.
+      var mine = /^groups\.(\d+)\.family\./.exec(path);
+      if (mine && !draft.groups[Number(mine[1])].family) draft.groups[Number(mine[1])].family = { oneCents: draft.groups[Number(mine[1])].oneCents, packageCents: draft.groups[Number(mine[1])].packageCents };
+      if (/^family\.extra\./.test(path) && !draft.family.extra) draft.family.extra = usualExtra(draft);
       set(draft, path, /^\d{1,4}(\.\d{0,2})?$/.test(clean) ? Math.round(Number(clean) * 100) : /packageCents$/.test(path) && /^groups/.test(path) && clean === '' ? null : 'wrong');
       return false;
     }
@@ -418,7 +449,7 @@
     }).join('') + '</ul></details>' : '';
     return '<li class="tn-person' + (one.waitlisted ? ' is-waiting' : '') + '"><div class="tn-main"><strong>' + esc(one.name) + '</strong><span class="meta">' + esc(about) + '</span>' + (one.notActive ? '<span class="roster-flag">Not an active student now</span>' : '') +
       (one.maybeTwice ? '<span class="roster-flag">May be here twice: on the already paid list, and as a guest with the same name</span>' : '') +
-      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : one.prepaid ? '' : '<span class="roster-flag">No events picked yet</span>') + prepaidLine(one) +
+      (entry ? '<span class="tn-group">' + esc(entry.groupName) + (entry.package ? ' · Package' + (entry.otherDate ? (entry.otherDateOff ? '. ' + esc(entry.otherDate) + ' was canceled' : ', also ' + esc(entry.otherDate)) : '') + (entry.jerseySize ? ' · Jersey ' + esc(entry.jerseySize) : '') : '') + (entry.familyPrice ? ' · Family price' : '') + '</span><span class="tn-list">' + esc(entry.eventNames.join(', ')) + '</span>' : one.prepaid ? '' : '<span class="roster-flag">No events picked yet</span>') + prepaidLine(one) +
       (entry && entry.checkGroup && !one.prepaid ? '<span class="roster-flag">Check the group' + (entry.reason ? ': ' + esc(entry.reason) : '') + '</span>' : '') + history + '</div>' +
       '<div class="tn-end"><span class="' + (owes(one) || wentBack(one) ? 'roster-flag' : 'meta') + '">' + esc(payWords(one)) + '</span>' +
       (one.owedCents ? '<span class="roster-flag">' + esc(difference(one.owedCents)) + '</span><button type="button" class="textbtn" data-act="tn-handled" data-id="' + esc(one.id) + '" data-cents="' + one.owedCents + '">Mark as done</button>' : '') +
@@ -617,6 +648,8 @@
     var ready = p.view && p.group && p.events.length;
     var asks = subject();
     asks.plan = p.plan || p.had || undefined;
+    // Only when staff said so, or the person already has a price. Left out, the CRM counts the family.
+    if (typeof p.family === 'boolean') asks.familyPrice = p.family;
     if (ready) asks.entry = entryOf(p);
     ask(base() + '/quote', { method: 'POST', body: asks }, function (res) {
       if (late()) return;
@@ -625,14 +658,18 @@
       p.view = res.body.person;
       if (!p.had && !p.plan && p.view.who !== 'visiting') p.had = p.view.who;
       p.price = res.body.price; p.note = '';
+      p.fam = res.body.family || null;
+      if (p.fam && typeof p.hadFamily === 'boolean') p.fam.counted = p.hadFamily;
       if (first && !p.group) p.group = p.view.suggested || '';
       if (!p.id || !p.events.length) { p.loading = false; return; }
       // A change is priced with the rules this person signed up with, so only what changed makes a difference.
-      ask(base() + '/entries/' + encodeURIComponent(p.id), { method: 'POST', body: { entry: entryOf(p), plan: p.plan || undefined, guest: asks.guest, preview: true } }, function (seen) {
+      ask(base() + '/entries/' + encodeURIComponent(p.id), { method: 'POST', body: { entry: entryOf(p), plan: p.plan || undefined, guest: asks.guest, familyPrice: asks.familyPrice, preview: true } }, function (seen) {
         if (late()) return;
         p.loading = false;
         if (!seen.ok || !seen.body || !seen.body.after) { p.change = null; p.price = null; p.note = said(seen, 'The price did not load. Try again.'); return; }
         p.change = seen.body;
+        // What this sign-up has, not what a new one would get.
+        p.fam = seen.body.family || null;
         p.price = { lines: seen.body.after.lines, totalCents: seen.body.after.totalCents, paidTo: seen.body.after.paidTo };
       });
     });
@@ -648,6 +685,8 @@
     if (one.entry) {
       p.group = one.entry.groupKey; p.events = one.entry.events.slice(); p.package = one.entry.package; p.size = one.entry.jerseySize || '';
       if (one.entry.who !== 'visiting') p.had = one.entry.who;
+      // The price they signed up at stays, whoever of the family signed up or canceled since.
+      p.family = p.hadFamily = one.entry.familyPrice === true;
     }
     look();
   }
@@ -694,13 +733,24 @@
         return '<label class="checkline"><input type="checkbox" data-tn-event="' + esc(event.key) + '"' + (p.events.indexOf(event.key) >= 0 ? ' checked' : '') + '><span>' + esc(event.name) + '<span class="meta">' + (!extra ? (p.prepaid ? 'Already paid' : 'In the price') : p.prepaid ? 'Extra event' : group.addOn && group.addOn.events.indexOf(event.key) >= 0 ? 'Add-on, ' + money(p.package ? group.addOn.packageCents : group.addOn.oneCents) + ' for one or all' : '+' + money(p.package ? view.extraPackageCents : view.extraCents)) + '</span></span></label>';
       }).join('') + '</fieldset>' +
         (view.package && group.packageCents != null && !p.id ? '<label class="checkline"><input type="checkbox" data-tn-p="package"' + (p.package ? ' checked' : '') + '><span>' + esc(view.package.name) + ', ' + money(group.packageCents) + '<span class="meta">Also signs them up for ' + esc(view.package.otherDate.name) + (view.package.jersey ? '. Free jersey' : '') + '. No refund after the first tournament.</span></span></label>' : '') +
-        (p.package && p.id ? '<p class="meta">Part of a package. The events change on both dates.</p>' : '') +
+        (p.package && p.id ? '<p class="meta">Part of a package. The events change on both dates.</p>' : '') + familyHtml(p) +
         (p.package && view.package && view.package.jersey ? '<label>Jersey size<select data-tn-p="size"><option value="">Not picked yet</option>' + view.package.sizes.map(function (one) { return '<option' + (one === p.size ? ' selected' : '') + '>' + esc(one) + '</option>'; }).join('') + '</select></label>' : '');
     }
-    var other = view && ((p.group && view.suggested && p.group !== view.suggested) || (p.plan && p.plan !== p.had));
-    var why = view && (p.id || other) ? '<label>Reason<input id="tn-reason" data-tn-p="reason" maxlength="200" value="' + esc(p.reason) + '" placeholder="' + (p.id ? 'What the family asked for' : 'Why another group or plan') + '"></label>' : '';
+    var other = view && ((p.group && view.suggested && p.group !== view.suggested) || (p.plan && p.plan !== p.had) || (p.fam && p.fam.used !== p.fam.counted));
+    var why = view && (p.id || other) ? '<label>Reason<input id="tn-reason" data-tn-p="reason" maxlength="200" value="' + esc(p.reason) + '" placeholder="' + (p.id ? 'What the family asked for' : p.fam && p.fam.used !== p.fam.counted ? 'Why the family price, or why not' : 'Why another group or plan') + '"></label>' : '';
     return '<div class="card tn-person-form">' + top + body + why + totalHtml(p) +
       '<div class="event-actions"><button type="button" class="big primary" data-act="tn-person-save"' + (at.busy || p.loading || !p.price || (p.prepaid && p.price.totalCents) ? ' disabled' : '') + '>' + (p.id ? 'Save the change' : 'Sign up') + '</button><button type="button" class="big" data-act="tn-person-close">Cancel</button></div></div>';
+  }
+
+  /** The lower price for the third person of a family. The CRM counts, and staff can say otherwise with a reason. */
+  function familyHtml(p) {
+    var fam = p.fam;
+    if (!fam || p.prepaid) return '';
+    var counts = typeof p.hadFamily === 'boolean' ? (fam.counted ? 'They signed up at this price, and keep it.' : 'They signed up at the usual price, and keep it.')
+      : fam.counted ? 'Two others of this family are signed up at the usual price, so the CRM counts this one as the ' + fam.name.replace(/ price$/, '') + '.'
+        : 'The CRM does not count two others of this family signed up at the usual price.';
+    return '<label class="checkline"><input type="checkbox" data-tn-p="family"' + (fam.used ? ' checked' : '') + '><span>' + at.ctx.esc(fam.name.charAt(0).toUpperCase() + fam.name.slice(1)) +
+      '<span class="meta">' + at.ctx.esc(counts + (fam.used !== fam.counted ? ' You changed it, so write a reason.' : '')) + '</span></span></label>';
   }
 
   function totalHtml(p) {
@@ -728,6 +778,7 @@
     at.ctx.render();
     var body = subject();
     body.entry = entryOf(p); body.plan = p.plan && p.plan !== p.had ? p.plan : undefined; body.reason = p.reason.trim() || undefined;
+    if (typeof p.family === 'boolean') body.familyPrice = p.family;
     ask(base() + (p.id ? '/entries/' + encodeURIComponent(p.id) : '/sign-up'), { method: 'POST', body: body }, function (res) {
       at.busy = false;
       var answer = res.body || {};
@@ -954,6 +1005,7 @@
     } else if (event) p.events = toggle(p.events, event, el.checked === true);
     else if (field === 'reason') { p.reason = el.value; return true; }
     else if (field === 'package') p.package = el.checked === true;
+    else if (field === 'family') p.family = el.checked === true;
     else {
       p[field] = el.value;
       if (field === 'group') {

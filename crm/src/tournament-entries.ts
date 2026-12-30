@@ -11,7 +11,7 @@ import { loadPortalRanks, type PortalRank } from './member-portal-rank.ts';
 import { guessCategory } from './membership-category.ts';
 import type { Sql } from './query.ts';
 import {
-  BELT_NAMES, BELTS, eventNames, fromCents, groupsFor, levelFor, LEVEL_NAMES, priceEntry, rulesView, suggestGroup, WHO_NAMES,
+  BELT_NAMES, BELTS, eventNames, familyPriced, fromCents, groupsFor, levelFor, LEVEL_NAMES, priceEntry, rulesView, suggestGroup, WHO_NAMES, withFamilyPrice,
   type Belt, type Choice, type Level, type Line, type TournamentRules, type Who,
 } from './tournament-rules.ts';
 
@@ -162,10 +162,16 @@ export function choiceOf(value: unknown): Choice & { jerseySize: string | null }
   };
 }
 
-/** Price it and freeze it. `staff`: may use another group with a reason, and may leave the jersey size for later. */
-export function agree(rules: TournamentRules, facts: Facts, choice: ReturnType<typeof choiceOf>, more: {
-  partner: Partner | null; staff?: { reason: string | null }; visitingSchool?: string | null; birthDate?: string | null;
+/**
+ * Price it and freeze it. `staff`: may use another group with a reason, and may leave the jersey size for later.
+ * `family`: this person is, or is not, the third of their family (tournament-family.ts counts). It is kept in the
+ * rules saved with the sign-up. Left out, the rules are used as they came, which is how a change keeps the price
+ * somebody already has.
+ */
+export function agree(given: TournamentRules, facts: Facts, choice: ReturnType<typeof choiceOf>, more: {
+  partner: Partner | null; staff?: { reason: string | null }; visitingSchool?: string | null; birthDate?: string | null; family?: boolean;
 }): AgreedEntry {
+  const rules = more.family == null ? given : withFamilyPrice(given, more.family && facts.who !== 'visiting');
   if (facts.goNinja) throw new CrmError(409, 'lvlup_only', 'Tournaments are for LVLUP students. Nothing was booked.');
   if (rules.paidTo === 'ata') throw ataSite();
   const outside = !groupsFor(rules, facts).some(group => group.key === choice.group) && rules.groups.some(group => group.key === choice.group);
@@ -206,11 +212,11 @@ export function entryFrom(row: Record<string, any>): AgreedEntry {
 
 /** The part of an entry that is kept with a change, in the words staff see. */
 export const slimEntry = (entry: AgreedEntry | null) =>
-  entry && { group: entry.groupName, who: entry.who, events: entry.eventNames, jerseySize: entry.jerseySize, totalCents: entry.totalCents, keepCents: entry.keepCents };
+  entry && { group: entry.groupName, who: entry.who, events: entry.eventNames, jerseySize: entry.jerseySize, totalCents: entry.totalCents, keepCents: entry.keepCents, ...(familyPriced(entry.rules) ? { familyPrice: true } : {}) };
 
-/** For a page or a receipt. The rules stay here. */
-export function entryView({ rules: _, ...entry }: AgreedEntry) {
-  return entry;
+/** For a page or a receipt. The rules stay here. `familyPrice` is only there for somebody who has it. */
+export function entryView({ rules, ...entry }: AgreedEntry) {
+  return familyPriced(rules) ? { ...entry, familyPrice: true as const } : entry;
 }
 
 export async function saveEntry(db: Sql, registrationId: string, entry: AgreedEntry, more: { by: string | null; pays?: boolean; otherDate?: string | null; paidWith?: string }): Promise<void> {
