@@ -12,7 +12,7 @@ const allowed = (res: Response) => res.headers.get('access-control-allow-origin'
 const PARTY = '/v1/public/party-booking';
 
 test("Go Ninja's website can use the party paths from the browser", async () => {
-  for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
+  for (const origin of ['https://goninja.net', 'https://www.goninja.net', 'https://letsgoninja.com', 'https://www.letsgoninja.com']) {
     const before = await send('OPTIONS', `${PARTY}/pay`, origin);
     assert.ok(before.status < 300);
     assert.deepEqual([allowed(before), before.headers.get('access-control-allow-headers')], [origin, 'content-type']);
@@ -30,7 +30,7 @@ test("Go Ninja's website can use the party paths from the browser", async () => 
 
 test('the camp paths are open to the same website, and to no other', async () => {
   const CAMP = '/v1/public/camp-booking', none = { summer_week: false, no_school_day: false, parent_night_out: false, movement_academy: false };
-  for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
+  for (const origin of ['https://goninja.net', 'https://www.goninja.net', 'https://letsgoninja.com', 'https://www.letsgoninja.com']) {
     const before = await send('OPTIONS', `${CAMP}/pay`, origin);
     assert.deepEqual([before.status < 300, allowed(before)], [true, origin]);
     const switches = await send('GET', `${CAMP}/switches`, origin);
@@ -46,7 +46,7 @@ test('it can use nothing else, and no other website can use the party paths', as
   for (const path of ['/v1/staff/me', '/v1/public/shop', '/v1/parties/board', '/v1/public/party-bookings/x', '/v1/public/party-booking/../shop']) {
     for (const method of ['OPTIONS', 'GET']) assert.equal(allowed(await send(method, path, 'https://goninja.net')), null, `${method} ${path}`);
   }
-  for (const origin of ['http://goninja.net', 'https://goninja.net.example.com', 'https://evil-goninja.net', 'https://goninja.net:8443', 'null', 'https://shop.goninja.net']) {
+  for (const origin of ['http://goninja.net', 'https://goninja.net.example.com', 'https://evil-goninja.net', 'https://goninja.net:8443', 'null', 'https://shop.goninja.net', 'http://letsgoninja.com', 'https://letsgoninja.com.example.com', 'https://notletsgoninja.com']) {
     for (const [method, path] of [['OPTIONS', `${PARTY}/pay`], ['GET', `${PARTY}/open-times?locationId=goninjaW`]]) assert.equal(allowed(await send(method, path, origin)), null, `${origin} ${method}`);
   }
 });
@@ -62,7 +62,7 @@ test('the paths that could book a party without payment do nothing and say so', 
 
 test('the After School paths are open to the same website, and to no other', async () => {
   const PATH = '/v1/public/after-school';
-  for (const origin of ['https://goninja.net', 'https://www.goninja.net']) {
+  for (const origin of ['https://goninja.net', 'https://www.goninja.net', 'https://letsgoninja.com', 'https://www.letsgoninja.com']) {
     const before = await send('OPTIONS', `${PATH}/join`, origin);
     assert.deepEqual([before.status < 300, allowed(before)], [true, origin]);
     const status = await send('GET', `${PATH}/status`, origin);
