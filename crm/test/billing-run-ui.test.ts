@@ -330,6 +330,46 @@ test('Failed payments opened by link loads real rows once and repeats what the s
   assert.equal(page.count(FAILED), 2);
 });
 
+test('Payments to fix lets an owner charge a declined bill now, with the Billing run question and its request', async () => {
+  const offer = { totalCents: 10300, tuitionCents: 10000, creditCents: 0, feeCents: 300, methodLabel: 'Visa ending 2222' };
+  // A retry is already scheduled, so "Try again with the next run" is not offered. The charge still is.
+  const waits = payment({ canRetry: false, nextText: 'Next try Jan 5', reason: 'This transaction has been declined.', chargeNow: offer, gymdeskShows: null, gymdeskPaid: [] });
+  const theirs = payment({ id: 'i3', memberName: 'Lane Sample', familyId: 'f4', memberId: 'm4', chargeNow: offer, gymdeskShows: { rows: [{ ref: 'g1', status: 'pending', cents: 10000, on: '2027-01-02' }] }, gymdeskPaid: [] });
+  let list = [waits, theirs, payment({ id: 'i4', memberName: 'Noor Sample', familyId: 'f5', memberId: 'm5' })];
+  const page = desk('#failed-payments', {
+    [FAILED]: () => ({ status: 200, body: { payments: list, expired: [], chargingOn: true, unclearCount: 0 } }),
+    ['POST ' + B + 'items/i1/retry']: () => { list = list.slice(1); return { status: 200, body: { status: 'charged', message: 'The payment went through.' } }; },
+    ['POST ' + B + 'items/i3/retry']: refused('gymdesk_pending', 'GymDesk shows a payment for this bill. Nothing was charged.'),
+  });
+  await page.settle();
+  assert.match(page.html(), /class="big primary" data-act="fp-charge" data-id="i1"[^>]*>Charge \$103\.00 now</);
+  assert.match(page.html(), /class="big" data-act="fp-charge" data-id="i3"[^>]*>Charge it here, \$103\.00</);
+  assert.doesNotMatch(page.html(), /data-act="fp-charge" data-id="i4"/, 'no offer from the server, no button');
+  assert.doesNotMatch(page.html(), /data-act="fp-retry" data-id="i1"/);
+  assert.equal(page.sent.length, 0);
+
+  page.click('fp-charge', { 'data-id': 'i1' });
+  assert.match(page.text(), /Charge this bill now\?.*Charge \$103\.00 to Visa ending 2222\?.*\$100\.00 \+ \$3\.00 card fee/);
+  assert.equal(page.sent.length, 0, 'nothing is sent before the person says yes');
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop(), { path: B + 'items/i1/retry', body: { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: 'Visa ending 2222' } });
+  assert.match(page.text(), /The payment went through\./);
+  assert.doesNotMatch(page.html(), /data-act="br-go"/, 'no second press');
+  page.click('br-close');
+  await page.settle();
+  assert.equal(page.count(FAILED), 2, 'the list is asked for again');
+  assert.doesNotMatch(page.html(), /data-id="i1"/, 'the charged bill is gone');
+
+  // What GymDesk showed goes back with the charge, and a refusal is said as the server said it.
+  page.click('fp-charge', { 'data-id': 'i3' });
+  assert.match(page.text(), /If GymDesk collects it too, the family pays twice/);
+  page.click('br-go');
+  await page.settle();
+  assert.deepEqual(page.sent.pop()!.body.gymdeskSeen, [{ ref: 'g1', status: 'pending' }]);
+  assert.match(page.text(), /GymDesk shows a payment for this bill\. Nothing was charged\./);
+});
+
 test('a refused failed payments list asks once and shows no sample names', async () => {
   const page = desk('#failed-payments', { [FAILED]: refused('forbidden', 'Not allowed.', 403) });
   await page.settle();
