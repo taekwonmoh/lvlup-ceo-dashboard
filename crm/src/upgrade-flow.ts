@@ -101,6 +101,7 @@ export const WORDS = {
   promoPaidInFull: 'The tuition promotion is not used with paid in full.',
   promoPrepaid: 'This student is prepaid. The tuition promotion is not offered here.',
   promoKind: 'The tuition promotion is for a new ADP or Tiger Leaders upgrade.',
+  promoNotLower: 'The price this student pays now is not lower than the new price. The tuition promotion is not offered here.',
   promoHold: 'This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.',
   promoNoBill: 'The change was not made. The bills for the tuition promotion could not be found. The bill may be paused. Ask a manager.',
   promoConflict: (on: string) => `A one time price is already set for the bill on ${dayWords(on)}. Ask a manager before you add a promotion.`,
@@ -473,10 +474,13 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const promoKind = kind === 'adp' || kind === 'tiger_leaders';
   // A bill that is paused for a hold is not charged, so a one time price for it would be lost.
   const paused = !!now && (now.schedule_status !== 'active' || facts.status === 'hold');
-  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
-    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : '';
+  // The promotion keeps the old price for a bill or two. An old price that is not lower would cost the family more,
+  // which is what happens when a Standard 3x student moves to a program that costs less than 3x.
+  const oldPrice = now && firstBill ? linePays(now, firstBill) : null;
+  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' | 'not_lower' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
+    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : oldPrice != null && oldPrice >= newCents ? 'not_lower' : '';
   if (ask.keepOldBills > 0 && promoWhy) {
-    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold }[promoWhy];
+    const words = { split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold, not_lower: WORDS.promoNotLower }[promoWhy];
     return { stop: stopWith(409, 'promo_not_allowed', words) };
   }
   const keep = ask.keepOldBills;
@@ -488,7 +492,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     if (taken) return { stop: stopWith(409, 'promo_conflict', WORDS.promoConflict(taken)) };
   }
   const promo = {
-    offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: now && firstBill ? linePays(now, firstBill) : null, keptDates,
+    offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: oldPrice, keptDates,
     firstNewBillOn: keep === 0 ? firstBill : keep === 1 ? second : third,
   };
 

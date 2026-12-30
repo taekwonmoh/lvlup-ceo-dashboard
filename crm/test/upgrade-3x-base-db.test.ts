@@ -242,6 +242,46 @@ test('a 3x student with an ADP add-on bill: change to 2x first, and nothing is a
   stop(await change(manager, kid, { toPlanId: adp.waunakee, preview: true }), 'three_x_merge', THREE_X_WORDS.merge('Sam Sample'));
 });
 
+test('a grandfathered 3x plan the school no longer sells, billed at its own price: a manager types the price', async () => {
+  // The school sells a 2x monthly price today. The old 3x plan is not for sale, and its price was never next to that one.
+  await sell('waunakee', TWO, 23900, 'monthly');
+  const old = '3X/week Grandfathered Monthly Standard';
+  await w.plan('waunakee', old, 18900, 'monthly');
+  await group(old, 'standard', 3);
+  const kid = await w.kid({ planName: old, cents: 18900, planCents: 18900, dueOn: DUE });
+  stop(await change(manager, kid, { toPlanId: adp.waunakee, preview: true }), 'price_required', THREE_X_WORDS.agreed);
+  stop(await change(desk, kid, { toPlanId: adp.waunakee, preview: true }), 'price_required', THREE_X_WORDS.agreed);
+  const typed = ok(await change(manager, kid, { toPlanId: adp.waunakee, amountCents: 24900, preview: true })).upgrade.tuition;
+  assert.deepEqual([typed.rule, typed.newCents, typed.standardCents, typed.addCents, typed.threeX], ['typed', 24900, 18900, 6000, undefined]);
+});
+
+test('Tiger Leaders from 3x is saved at the lower price, and the old price is never kept as a promotion', async () => {
+  const kid = await kid3('waunakee');
+  const up = ok(await change(desk, kid, { toPlanId: tigers.waunakee, preview: true })).upgrade;
+  assert.deepEqual([up.promo.offered, up.promo.whyNot, up.promo.oldCents, up.tuition.newCents], [false, 'not_lower', 27900, 24900]);
+  // Two bills at the old $279.00 would cost the family $30.00 more each.
+  stop(await change(desk, kid, { toPlanId: tigers.waunakee, upgrade: { agreed: true, keepOldBills: 2 } }), 'promo_not_allowed', WORDS.promoNotLower);
+  assert.equal(Number((await bill(kid)).amount_cents), 27900);
+  ok(await change(desk, kid, { toPlanId: tigers.waunakee, expectedCents: 24900, upgrade: { agreed: true } }));
+  assert.equal(Number((await bill(kid)).amount_cents), 24900);
+  assert.equal(Number((await w.one(`select count(*)::int as n from scheduled_payment_overrides`)).n), 0);
+  // ADP from 3x at the list price is the same $279.00, so there is no old price to keep either.
+  const same = await kid3('waunakee');
+  assert.equal(ok(await change(desk, same, { toPlanId: adp.waunakee, preview: true })).upgrade.promo.whyNot, 'not_lower');
+  // With a discount the 3x bill is lower than the new price, and the promotion is offered as always. So is a 2x student's.
+  const less = await kid3('waunakee');
+  await w.pool.query(`update imported_billing_schedules set discount_bps = 3000 where id = $1`, [less.schedule]);
+  const promo = ok(await change(desk, less, { toPlanId: adp.waunakee, preview: true })).upgrade.promo;
+  assert.deepEqual([promo.offered, promo.oldCents], [true, 19530]);
+  assert.equal(ok(await change(desk, await kid2('waunakee'), { toPlanId: adp.waunakee, preview: true })).upgrade.promo.offered, true);
+  // A page from before this rule still shows the 3x price plus $55.00. Its save is refused and nothing changes.
+  const stale = await kid3('verona');
+  const out = await change(desk, stale, { toPlanId: adp.verona, expectedCents: 25900 + 5500, upgrade: { agreed: true } });
+  assert.notEqual(out.status, 200, JSON.stringify(out.body));
+  assert.equal(Number((await bill(stale)).amount_cents), 25900);
+  await noMoney();
+});
+
 // ---------------------------------------------------------------------------
 // Everything else is as it was
 // ---------------------------------------------------------------------------
@@ -308,7 +348,7 @@ test('the two reads on their own: only a Standard plan with 3 classes a week is 
   assert.equal(await threeXPlan(w.pool as any, 'not-an-id'), null);
   for (const school of SCHOOLS) {
     const three = await threeXPlan(w.pool as any, await id(school, THREE));
-    assert.deepEqual(three, { planName: THREE, listCents: PRICES[school][1], interval: 'every_4_weeks', program: 'taekwondo', locationId: school });
+    assert.deepEqual(three, { planName: THREE, listCents: PRICES[school][1], interval: 'every_4_weeks', program: 'taekwondo', locationId: school, listed: true });
     const bill = { toLocationId: school, rhythm: 'every_4_weeks', paysCents: PRICES[school][1], discountBps: 0 };
     assert.deepEqual(await twoXBase(w.pool as any, three!, bill), { cents: PRICES[school][0], listCents: PRICES[school][0], planName: TWO, why: '' });
     // Moving school with the upgrade, or a Mini-Tigers plan as the only 2 a week plan: no base.

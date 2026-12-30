@@ -5,7 +5,7 @@
  * Standard 2x: same school, same way of paying, same discount on the bill. It never goes on top of
  * the 3x price. So a 3x student and a 2x student pay the same after the upgrade.
  *
- * Nothing is guessed. A 3x bill that is not at the list price, a school with no 2x price for that
+ * Nothing is guessed. A 3x bill that is not at the list price, a 3x plan the school no longer sells, a school with no 2x price for that
  * way of paying, or two 2x prices to pick from: no base, and a manager types the agreed price.
  * A student on any other plan is never read here, so their upgrade is as it was.
  */
@@ -17,7 +17,11 @@ import { FRESH, isUuid, type Sql } from './query.ts';
 type Reader = Pick<Sql, 'query'>;
 
 /** The catalog plan a Standard 3x student is on. */
-export type ThreeXPlan = { planName: string; listCents: number; interval: string; program: string; locationId: string };
+export type ThreeXPlan = {
+  planName: string; listCents: number; interval: string; program: string; locationId: string;
+  /** The school sells this 3x plan now. A grandfathered 3x plan has its own old price, and no 2x price goes with it. */
+  listed: boolean;
+};
 export type TwoXBase =
   | { cents: number; listCents: number; planName: string; why: '' }
   | { cents: null; listCents: null; planName: null; why: string };
@@ -40,13 +44,13 @@ const sizeless = (name: string) => name.toLowerCase().replace(/\b3\s*x\b/g, ' ')
 export async function threeXPlan(db: Reader, planId: string | null | undefined): Promise<ThreeXPlan | null> {
   if (!planId || !isUuid(String(planId))) return null;
   const row = (await db.query(
-    `/* upgrade-3x */ select p.name, p.amount_cents, p.interval::text as interval, p.program::text as program, p.location_id
+    `/* upgrade-3x */ select p.name, p.amount_cents, p.interval::text as interval, p.program::text as program, p.location_id, ${ON_THE_LIST} as listed
        from plans p join class_access_plans c on c.name_key = public.class_name_key(p.name)
       where p.id = $1 and c.plan_group = 'standard' and c.per_week = 3 ${FRESH}`,
     [String(planId)],
   )).rows[0];
   if (!row) return null;
-  return { planName: String(row.name), listCents: Number(row.amount_cents), interval: String(row.interval), program: String(row.program || ''), locationId: String(row.location_id) };
+  return { planName: String(row.name), listCents: Number(row.amount_cents), interval: String(row.interval), program: String(row.program || ''), locationId: String(row.location_id), listed: row.listed === true };
 }
 
 /**
@@ -55,6 +59,8 @@ export async function threeXPlan(db: Reader, planId: string | null | undefined):
  */
 export async function twoXBase(db: Reader, three: ThreeXPlan, bill: { toLocationId: string; rhythm: string; paysCents: number; discountBps: number }): Promise<TwoXBase> {
   if (bill.toLocationId !== three.locationId) return noBase(THREE_X_WORDS.school);
+  // A 3x plan the school no longer sells is an old price. Today's 2x price was never the price next to it.
+  if (!three.listed) return noBase(THREE_X_WORDS.agreed);
   // The bill is the 3x list price with the discount saved on the bill, and nothing else. Any other amount was agreed by hand.
   if (three.interval !== bill.rhythm || !(three.listCents > 0) || bill.paysCents !== applyImportedDiscount(three.listCents, bill.discountBps)) return noBase(THREE_X_WORDS.agreed);
   const rows = (await db.query(

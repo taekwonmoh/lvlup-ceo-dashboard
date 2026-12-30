@@ -381,6 +381,7 @@
           : up.keep === 2 && kept.length >= 2 ? p('The bills on ' + day(kept[0]) + ' and ' + day(kept[1]) + ' stay ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.') : '');
     } else if (promo.whyNot === 'split') html += p('This bill is split between two payers. The tuition promotion is not offered here. Ask an owner.');
     else if (promo.whyNot === 'paid_in_full') html += p('The tuition promotion is not used with paid in full.');
+    else if (promo.whyNot === 'not_lower') html += p('The price this student pays now is not lower than the new price. The tuition promotion is not offered here.');
     else if (promo.whyNot === 'hold') html += p('This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.');
 
     if (year && year.offered) {
