@@ -366,7 +366,7 @@
   function youngWords(ctx) {
     var kid = sheet.kid || sheet.values;
     var s = sessionOf(ctx, sheet.id);
-    return kit().youngWords(String(kid.first || '').trim(), kid.birthDate, kid.age, s ? s.from : ctx.today, weekly(s) ? agesOf(s) : null);
+    return kit().youngWords(String(kid.first || '').trim(), kid.birthDate, kid.age, s ? s.from : ctx.today, weekly(s) ? agesOf(s) : null, s && s.kind === 'summer_week' ? 6 : 7);
   }
   function youngHtml(ctx) { return '<p class="gn-quiet" id="cd-young" aria-live="polite">' + esc(ctx, youngWords(ctx)) + '</p>'; }
   function addBody(ctx) {

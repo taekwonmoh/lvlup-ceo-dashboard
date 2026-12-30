@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import '../src/gn-sessions.ts'; // first: the party files behind it load each other in this order
 import { chicagoInstant } from '../src/dates.ts';
-import { inTime, MIN_AGE, owedBack, refundRules, refundText, refundWords, startsAt, type PaidFor, type RuleDate } from '../src/gn-prices.ts';
+import { checkAges } from '../src/gn-book.ts';
+import { agesOf, agesWords, inTime, MAX_AGE, MIN_AGE, owedBack, refundRules, refundText, refundWords, startsAt, type PaidFor, type RuleDate } from '../src/gn-prices.ts';
 
 const on = (kind: RuleDate['kind'], date: string, start: string | null = '18:00', status: RuleDate['status'] = 'on'): RuleDate => ({ kind, from: date, days: [{ on: date, start, end: null }], status });
 const card = (cents = 3602, over: Partial<PaidFor> = {}): PaidFor => ({ how: 'card', cents, wentBackCents: 0, usedMove: false, ...over });
@@ -72,11 +73,31 @@ test('what went back already is not owed again, and what the bank took back give
 });
 
 test('the words before paying: one line for each different rule', () => {
-  assert.deepEqual(MIN_AGE, { summer_week: 7, no_school_day: 7, parent_night_out: 7, movement_academy: 4 });
+  assert.deepEqual(MIN_AGE, { summer_week: 6, no_school_day: 7, parent_night_out: 7, movement_academy: 4 });
+  assert.equal(MAX_AGE, 17);
   const rules = refundRules(['summer_week', 'no_school_day', 'parent_night_out'], 14);
   assert.deepEqual(rules.map(rule => [rule.name, rule.kinds]), [['Summer Camp', ['summer_week']], ['No School Day Camp and Parent Night Out', ['no_school_day', 'parent_night_out']]]);
   assert.match(rules[0].words, /14 or more days before the first day and you get everything back/);
   assert.match(rules[1].words, /24 hours or more before the start time and you get everything back.*one free credit for a future date of the same program/);
   assert.equal(refundText(['parent_night_out'], 14), refundWords('parent_night_out', 14));
   assert.match(refundText(['summer_week', 'parent_night_out'], 14), /^Summer Camp: .* Parent Night Out: /);
+});
+
+test('Summer Camp books from age 6, a no-school day and a night stay at 7, and After School keeps 4 to 17', async () => {
+  const child = (birthDate: string) => [{ ref: 'a', first: 'Riley', last: 'Sample', birthDate, age: null, sessionIds: ['w1'], afterSchool: false, care: null, kidId: null, memberId: null, special: null }];
+  const date = (kind: 'summer_week' | 'no_school_day' | 'parent_night_out') => [{ id: 'w1', locationId: 'goninjaW', kind, name: 'Week 1', status: 'on', days: [{ on: '2027-06-14', start: '07:45', end: '16:30' }], from: '2027-06-14', to: '2027-06-14', minAge: null, maxAge: null }];
+  assert.deepEqual(agesOf({ kind: 'summer_week', minAge: null, maxAge: null }), { min: 6, max: null });
+  assert.equal(agesWords(agesOf({ kind: 'summer_week', minAge: null, maxAge: null })), 'ages 6 and up');
+  assert.doesNotThrow(() => checkAges(child('2021-06-14') as never, date('summer_week') as never), '6 on the first day');
+  assert.doesNotThrow(() => checkAges(child('2020-06-14') as never, date('summer_week') as never), '7 on the first day');
+  assert.throws(() => checkAges(child('2022-06-14') as never, date('summer_week') as never), (err: any) => err.code === 'bad_age' && /Summer Camp is for ages 6 and up\. Riley is 5 on that day\./.test(err.message));
+  for (const kind of ['no_school_day', 'parent_night_out'] as const) {
+    assert.deepEqual(agesOf({ kind, minAge: null, maxAge: null }), { min: 7, max: null });
+    assert.throws(() => checkAges(child('2021-06-14') as never, date(kind) as never), (err: any) => err.code === 'bad_age' && /is for ages 7 and up\. Riley is 6 on that day\./.test(err.message));
+    assert.doesNotThrow(() => checkAges(child('2020-06-14') as never, date(kind) as never));
+  }
+  const { readFileSync } = await import('node:fs');
+  for (const file of ['../src/after-school-public.ts', '../src/after-school-spots.ts']) {
+    assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /age < 4 \|\| age > 17/, file);
+  }
 });
