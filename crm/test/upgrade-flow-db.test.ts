@@ -281,10 +281,21 @@ test('Legacy is a manager\'s: $299.00 every 4 weeks in place of the tuition, a $
   await noMoney();
 });
 
-test('Legacy for a family who pays monthly takes a manager\'s typed price', async () => {
+test('Legacy for a family who pays monthly takes an owner\'s typed price, and nobody else is asked for one', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
-  stop(await change(manager, kid, { toPlanId: legacy, preview: true }), 'price_required', 'This family pays monthly. Legacy tuition is set for every 4 weeks. A manager types the agreed price.');
-  const seen = ok(await change(manager, kid, { toPlanId: legacy, amountCents: 32400, preview: true }));
+  const asked = await change(manager, kid, { toPlanId: legacy, preview: true });
+  stop(asked, 'price_required', 'This family pays monthly. Legacy tuition is set for every 4 weeks. An owner types the agreed price.');
+  assert.deepEqual([asked.body.askManager, asked.body.askOwner], [true, true]);
+  // A manager who types one anyway is stopped, on the look and on the save.
+  for (const body of [{ preview: true }, { upgrade: yes() }]) {
+    stop(await change(manager, kid, { toPlanId: legacy, amountCents: 32400, ...body }), 'legacy_owner_price',
+      'There is no set Legacy price for this bill. Only an owner types the agreed Legacy price. Nothing was saved.');
+  }
+  assert.equal(await upgradeOf(kid), undefined);
+  const mine = await change(owner, kid, { toPlanId: legacy, preview: true });
+  stop(mine, 'price_required', 'This family pays monthly. Legacy tuition is set for every 4 weeks. An owner types the agreed price.');
+  assert.equal(mine.body.askManager, false);
+  const seen = ok(await change(owner, kid, { toPlanId: legacy, amountCents: 32400, preview: true }));
   assert.deepEqual([seen.upgrade.tuition.rule, seen.upgrade.tuition.newCents, seen.upgrade.tuition.pays], ['typed', 32400, 'a month']);
 });
 

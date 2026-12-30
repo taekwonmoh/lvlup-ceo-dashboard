@@ -51,7 +51,7 @@ beforeEach(async () => {
   ids = {
     std: await add('waunakee', '2027 Standard (Black Belt Journey)', 20000, 'every_4_weeks', true),
     std6: await add('waunakee', '2027 Standard (Black Belt Journey) - 6 months prepaid', 110000, 'every_6_months', true),
-    tl: await add('waunakee', '2027 Tiger Leaders', 22000, 'every_4_weeks', true),
+    tl: await add('waunakee', '2027 Black Belt Club', 22000, 'every_4_weeks', true),
     mini: await add('waunakee', '2027 Mini-Tigers', 12000, 'monthly', true, 'mini_tigers'),
     old: await add('waunakee', 'Old Standard', 15000, 'monthly', false),
     old6: await add('waunakee', 'Old Half Year', 80000, 'every_6_months', false),
@@ -76,7 +76,7 @@ const edit = async (planId: string, changes: Record<string, unknown>, who = owne
 const marks = async (planId: string) => w.one('select active, offered, public_sale, amount_cents from plans where id = $1', [planId]);
 
 test('one membership is one group, whichever way it is paid', () => {
-  assert.equal(groupName('2027 Tiger Leaders - 6 months prepaid'), 'Tiger Leaders');
+  assert.equal(groupName('2027 Black Belt Club - 6 months prepaid'), 'Black Belt Club');
   assert.equal(groupName('2027 Mini-Tigers'), 'Mini-Tigers');
   assert.equal(groupName('2027 Standard (Black Belt Journey) - 6 months prepaid'), groupName('2027 Standard (Black Belt Journey)'));
   assert.equal(groupName('2027'), '2027');
@@ -107,7 +107,7 @@ test('staff see what is for sale with both ways to pay, and old prices only with
   const seen = await list(desk, 'locationId=waunakee');
   assert.deepEqual(seen.plans.map((p: any) => [p.group, p.pays, p.amountCents]), [
     ['Standard (Black Belt Journey)', 'every 4 weeks', 20000], ['Standard (Black Belt Journey)', 'every 6 months, paid up front', 110000],
-    ['Tiger Leaders', 'every 4 weeks', 22000], ['Mini-Tigers', 'a month', 12000],
+    ['Black Belt Club', 'every 4 weeks', 22000], ['Mini-Tigers', 'a month', 12000],
   ]);
   assert.deepEqual(seen.terms.map((t: any) => t.term), ['monthly'], 'no 12-month deal on the 2027 prices');
   assert.ok(seen.plans.every((p: any) => p.prepaid12moCents === null));
@@ -181,7 +181,7 @@ test('the page is for anyone who enrolls, and only the settings and money rights
 });
 
 test('a new price is for new people, and stopping a sale leaves the members alone', async () => {
-  const kid = await w.kid({ planName: '2027 Tiger Leaders', cents: 22000, cadence: 'every_4_weeks' });
+  const kid = await w.kid({ planName: '2027 Black Belt Club', cents: 22000, cadence: 'every_4_weeks' });
   await w.pool.query('update memberships set plan_id = $2 where id = $1', [kid.membership, ids.tl]);
   const changed = await edit(ids.tl, { priceCents: 23000, publicSale: true });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
@@ -193,7 +193,7 @@ test('a new price is for new people, and stopping a sale leaves the members alon
   const stopped = await edit(changed.body.plan.id, { offered: false });
   assert.equal(stopped.status, 200);
   assert.deepEqual(await marks(changed.body.plan.id), { active: false, offered: false, public_sale: false, amount_cents: 23000 });
-  assert.ok(!(await list(desk, 'locationId=waunakee')).plans.some((p: any) => p.group === 'Tiger Leaders'));
+  assert.ok(!(await list(desk, 'locationId=waunakee')).plans.some((p: any) => p.group === 'Black Belt Club'));
 });
 
 test('an old price put up for sale is a new row, even on a double tap, and the website needs it for sale first', async () => {
@@ -408,7 +408,7 @@ test('counts include people who owe or are leaving, and a $0 or grandfathered pr
   await w.pool.query('update plans set grandfathered = true where id = $1', [ids.tl]);
   assert.equal((await edit(ids.tl, { publicSale: true })).status, 200);
   const sold = (await w.call('', 'GET', '/v1/public/enroll/plans?locationId=waunakee')).body.plans || [];
-  assert.ok(JSON.stringify(sold).includes('Tiger Leaders'), 'marked for the website means it is on the website');
+  assert.ok(JSON.stringify(sold).includes('Black Belt Club'), 'marked for the website means it is on the website');
 });
 
 test('an open-ended hold on six paid months gives back the days when they return, from either screen', async () => {
@@ -504,7 +504,7 @@ test('a credit chosen for a payment that a hold moved goes along when the hold i
 test('a plan change says which later price it cancels, and only when it does', async () => {
   const kid = kidOf(await enroll(desk, ids.std));
   await w.pool.query('update imported_billing_schedules set rate_2027_cents = 23900, rate_effective_on = $2 where membership_id = $1', [kid.membershipId, plus(40)]);
-  // Tiger Leaders costs more than they pay today, so a manager enters the price.
+  // Black Belt Club costs more than they pay today, so a manager enters the price.
   const move = (body: object) => w.call(manager, 'POST', `/v1/memberships/${kid.membershipId}/transfer`, { toPlanId: ids.tl, amountCents: 22000, ...body });
   assert.deepEqual((await nextOf(kid.memberId)).later, { on: plus(40), cents: 23900 });
   assert.deepEqual((await move({ preview: true })).body.cancelsLater, { on: plus(40), cents: 23900 });

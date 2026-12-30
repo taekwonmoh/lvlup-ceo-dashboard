@@ -41,7 +41,8 @@
   function pull(ctx, old) {
     var mine = form;
     var lists = mine.lists = { school: mine.school, plans: null, old: null, canSeeOld: false, failed: false };
-    ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(mine.school) + (old ? '&old=1' : '')).then(function (res) {
+    // for=change: this list has ADP, Tiger Leaders and Legacy. The list for signing somebody up never does.
+    ctx.api('/v1/enroll/plans?for=change&locationId=' + encodeURIComponent(mine.school) + (old ? '&old=1' : '')).then(function (res) {
       if (form !== mine || mine.lists !== lists) return;
       if (res.ok && res.body && res.body.plans) { lists.plans = res.body.plans; lists.old = res.body.oldPlans || null; lists.canSeeOld = res.body.canSeeOld === true; }
       else lists.failed = true;
@@ -76,6 +77,19 @@
       '<div class="pipe-actions">' + button('pc-drop-yes', drop.busy ? 'Canceling…' : 'Yes, cancel the change', 'big primary') + button('pc-drop-no', 'Keep the change', 'big') + '</div>';
   }
 
+  /** The plan that is picked, from the lists. */
+  function pickedPlan() {
+    var lists = (form && form.lists) || {};
+    return (lists.plans || []).concat(lists.old || []).filter(function (p) { return p.planId === form.planId; })[0] || null;
+  }
+  /** The Legacy price is the owner's alone. Nobody else is offered a price box for a Legacy student or a Legacy plan. */
+  function mayType(desk) {
+    if (!desk || !desk.canSetPrice) return false;
+    var plan = pickedPlan();
+    var legacy = form.row.legacy === true || !!(plan && plan.legacy === true);
+    return !legacy || desk.canSetLegacyPrice === true;
+  }
+
   function formHtml(ctx, desk) {
     var esc = ctx.esc;
     var lists = form.lists;
@@ -90,7 +104,7 @@
       (lists.failed ? button('pc-lists', 'Load memberships again', 'big') : lists.canSeeOld && !lists.old ? button('pc-lists', 'Show old prices', 'big', ' data-old="1"') : '') +
       field('on', 'Starts on', form.on, ' type="date" min="' + esc(ctx.today) + '"') +
       '<p class="meta">The membership and the price both change on this day.</p>' +
-      (desk.canSetPrice ? field('price', 'Agreed price, in dollars' + (form.asked ? '' : ' (optional)'), form.price, ' inputmode="decimal" autocomplete="off" placeholder="List price"') : '') +
+      (mayType(desk) ? field('price', 'Agreed price, in dollars' + (form.asked ? '' : ' (optional)'), form.price, ' inputmode="decimal" autocomplete="off" placeholder="List price"') : '') +
       field('reason', 'Why? (optional)', form.reason, ' maxlength="300" autocomplete="off"') +
       problemHtml(ctx) + '<div class="pipe-actions">' + button('pc-next', form.busy ? 'Checking…' : 'Next', 'big primary') + button('pc-close', 'Cancel', 'big') + '</div></div>';
   }
@@ -329,7 +343,7 @@
     var money = function (cents) { return ctx.money(cents); };
     var p = function (text, cls) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(text) + '</p>'; };
     var ask = function (text) { return '<p><strong>' + esc(text) + '</strong></p>'; };
-    var priceBox = function (label) { return desk && desk.canSetPrice ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
+    var priceBox = function (label) { return desk && desk.canSetPrice && (u.kind !== 'legacy' || desk.canSetLegacyPrice === true) ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
     var html = '<div class="life-form card"><strong>Upgrade</strong>' + p(who + ' is moving to ' + program + '.');
 
     if (u.kind === 'legacy') html += p('Legacy is by invitation.');
@@ -340,6 +354,8 @@
     }
     if (pays) html += p('The family keeps paying ' + often(pays) + '. The bill day does not change.', 'meta');
     if (!pre) html += priceBox('Agreed price, if the family was promised a different one');
+    // A manager types other prices. The Legacy price is the owner's alone, so the box is not here for them.
+    if (u.kind === 'legacy' && desk && desk.canSetPrice && desk.canSetLegacyPrice !== true) html += p('Only an owner sets another Legacy price.', 'meta');
 
     html += upBox(ctx, 'on', 'New price starts', form.on, ' type="date" min="' + esc(ctx.today) + '"') + p('The first bill on or after this day is at the new price.', 'meta') +
       upBox(ctx, 'up-accessOn', 'Class access starts', up.accessOn || access.accessOn || form.on, ' type="date"' + (access.min ? ' min="' + esc(access.min) + '"' : '') + (access.max ? ' max="' + esc(access.max) + '"' : '')) +
@@ -493,7 +509,11 @@
     else if (PICKS[key]) ctx.render();
   }
 
+  var lastDesk = null;
+  function mayTypeNow() { return mayType(lastDesk); }
+
   function html(ctx, who, desk) {
+    lastDesk = desk || null;
     if (!desk) return '<p class="quiet">Loading the membership.</p>';
     var rows = desk.memberships || [];
     if (form && form.memberId !== who.id) form = null;
@@ -635,6 +655,12 @@
     if (el.type === 'checkbox') {
       if (key === 'end') form.ticks.end[el.getAttribute('data-id')] = el.checked === true;
       else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = el.checked === true;
+      return true;
+    }
+    if (key === 'planId') {
+      // A Legacy plan takes the price box away for everybody but an owner, so the form is drawn again and a typed price is dropped.
+      form.planId = el.value;
+      if (done) { if (!mayTypeNow()) form.price = ''; ctx.render(); }
       return true;
     }
     if (key !== 'school') { form[key] = el.value; return true; }

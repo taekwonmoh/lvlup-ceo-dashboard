@@ -34,6 +34,7 @@ import { canSeeStatements } from './family-scope.ts';
 import { attachPortalRanks } from './member-portal-rank.ts';
 import { profileTop } from './profile-alerts.ts';
 import { maySetPrice, membershipLifecycleEnabled, type MembershipLifecycleEnv } from './membership-lifecycle.ts';
+import { isLegacyPlan, isOwnerActor } from './upgrade-only.ts';
 import { upgradeViews } from './upgrade-flow.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -1164,9 +1165,13 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         ...(row.change_id && row.change_cents != null && money && canSeeLocation(forMoney(actor), String(row.location_id))
           ? { changeCents: num(row.change_cents), changePays: payWords(String(row.change_interval || '')) } : {}),
         split: splitNow.has(String(row.id)),
+        // A hint for the screen, by the name. The server decides by the class access plan list as well.
+        legacy: isLegacyPlan(row.plan_name, null),
         canChange: mayMove && canSeeLocation(actor, String(row.location_id)) && moneyReaches(actor, String(row.location_id)),
       })),
       canSetPrice: maySetPrice(actor, locationId),
+      /** The Legacy price is the owner's alone. Nobody else is shown a price box for Legacy. */
+      canSetLegacyPrice: isOwnerActor(actor),
       payments,
       attendance,
       family: {

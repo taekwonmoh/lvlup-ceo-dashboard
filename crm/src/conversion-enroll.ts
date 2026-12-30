@@ -69,6 +69,7 @@ import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from '.
 import { insertConvertedMember, leadToMemberName, type ConvertibleLead } from './members-pipeline.ts';
 import { merchantAccountFor } from './billing.ts';
 import { assertMaySell, inGroups, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
+import { assertNotUpgradeOnly, isUpgradeOnly, LEGACY_PLAN_SQL, UPGRADE_ONLY_SQL } from './upgrade-only.ts';
 import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
@@ -146,6 +147,9 @@ type PlanRow = {
   offered?: boolean;
   /** Staff see it without asking for old prices. */
   listed?: boolean;
+  /** ADP, Tiger Leaders or Legacy: an upgrade, never where somebody starts (upgrade-only.ts). */
+  upgrade_only?: boolean;
+  legacy?: boolean;
 };
 
 /** A recurring tuition interval (a plan a student is billed on). */
@@ -239,11 +243,13 @@ function planView(row: PlanRow) {
     offered: row.offered === true,
     interval: String(row.interval),
     brand: row.brand ? String(row.brand) : null,
+    // Only the list for Change membership has these. Legacy: only an owner types its price.
+    ...(isUpgradeOnly(row) ? { upgradeOnly: true, legacy: row.legacy === true || /\blegacy\b/i.test(String(row.name)) } : {}),
   };
 }
 
 /** The plans (alias `p`) a visitor to the website may see and pick. */
-export const PUBLIC_PLAN = `p.active and p.public_sale and not p.grandfathered and p.amount_cents > 0`;
+export const PUBLIC_PLAN = `p.active and p.public_sale and not p.grandfathered and p.amount_cents > 0 and not ${UPGRADE_ONLY_SQL}`;
 
 /**
  * listPlans — the plan options a converting trial can choose. Returns the
@@ -252,7 +258,7 @@ export const PUBLIC_PLAN = `p.active and p.public_sale and not p.grandfathered a
  */
 export async function listPlans(
   pool: SqlPool,
-  opts: { brand?: string; locationId?: string; publicOnly?: boolean; actor?: Actor; oldPrices?: boolean },
+  opts: { brand?: string; locationId?: string; publicOnly?: boolean; actor?: Actor; oldPrices?: boolean; /** The list is for Change membership, which is how a student is upgraded. */ forChange?: boolean },
 ): Promise<DispatchResult> {
   const brand = String(opts.brand || '').trim().toLowerCase();
   if (brand && brand !== 'lvlup' && brand !== 'goninja') {
@@ -264,7 +270,8 @@ export async function listPlans(
   }
 
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed,
+            ${UPGRADE_ONLY_SQL} as upgrade_only, ${LEGACY_PLAN_SQL} as legacy
      from plans p
      join locations l on l.id = p.location_id
      where p.active = true
@@ -273,7 +280,9 @@ export async function listPlans(
      order by l.brand, p.program, p.amount_cents, p.name`,
     [brand || null, locationId || null],
   );
-  const rows = r.rows as PlanRow[];
+  // Nobody signs up for ADP, Tiger Leaders or Legacy. Only the list for Change membership, which staff ask for, has them.
+  const withUpgrades = opts.forChange === true && !opts.publicOnly;
+  const rows = (r.rows as PlanRow[]).filter(row => withUpgrades || !isUpgradeOnly(row));
   const tuition = rows.filter(row => RECURRING_INTERVALS.has(String(row.interval)));
   const listed = tuition.filter(row => opts.publicOnly || row.listed !== false);
   const plans = inGroups(listed.map(planView));
@@ -389,7 +398,8 @@ function assertCanEnrollLead(actor: Actor, mode: EnrollActorMode, selfEmail: str
 async function loadPlan(pool: SqlPool, planId: string, locationId: string, actor: Actor, publicOnly: boolean): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, l.brand, p.offered, ${ON_THE_LIST} as listed,
+            ${UPGRADE_ONLY_SQL} as upgrade_only
      from plans p join locations l on l.id = p.location_id
      where p.id = $1 and p.active = true${publicOnly ? ` and ${PUBLIC_PLAN}` : ''}`,
     [id],
@@ -402,6 +412,8 @@ async function loadPlan(pool: SqlPool, planId: string, locationId: string, actor
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
+  // An upgraded program is never where somebody starts, whoever asks.
+  assertNotUpgradeOnly(plan, actor);
   if (!publicOnly) assertMaySell(actor, plan, locationId);
   return plan;
 }
@@ -678,6 +690,7 @@ export async function handleConversionEnroll(ctx: {
       publicOnly: ctx.actor.role !== 'staff' && ctx.actor.role !== 'admin',
       actor: ctx.actor,
       oldPrices: ctx.search.get('old') === '1',
+      forChange: ctx.search.get('for') === 'change',
     });
   }
 

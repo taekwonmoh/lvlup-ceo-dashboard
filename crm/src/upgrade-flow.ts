@@ -21,6 +21,7 @@ import type { Queryable } from './payment-link.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { FRESH, type Sql } from './query.ts';
 import { canEnroll, platformRoleOf } from './scope.ts';
+import { TIER_NAME } from './upgrade-only.ts';
 import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
@@ -58,8 +59,6 @@ export const oftenWords = (cadence: unknown) => {
 const ADD_ON_NAME = /add[ _-]?on([^a-z]|s([^a-z]|$)|$)/i;
 /** An add-on that is named for the Athlete Development Program, whatever the class access list says. */
 const ADP_NAME = /(^|[^a-z])adp([^a-z]|$)|athlete development/i;
-/** A membership named for ADP, Tiger Leaders or Legacy, the way Change membership reads a plan name (assertPlanModel). */
-const TIER_NAME = /tiger[-\s]?leader|\blegacy\b|\badp\b|accelerated|athlete development/i;
 const billedWords = (bill: { pays: string; on: string | null }) => (bill.on ? `billed ${bill.pays} and due on ${dayWords(bill.on)}` : `billed ${bill.pays} with no bill day on file`);
 
 export const stopWith = (status: number, code: string, message: string, more: Record<string, unknown> = {}): Result =>
@@ -89,7 +88,8 @@ export const WORDS = {
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
   priceRight: 'Ask a manager to set a special price.',
-  legacyOwnerPrice: (cents: number) => `Legacy tuition is ${dollars(cents)} every 4 weeks. Only an owner sets a lower Legacy price. Nothing was saved.`,
+  legacyOwnerPrice: (cents: number) => `Legacy tuition is ${dollars(cents)} every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.`,
+  legacyOwnerTypes: 'There is no set Legacy price for this bill. Only an owner types the agreed Legacy price. Nothing was saved.',
   badAmount: 'Enter the agreed price as dollars and cents.',
   badAccess: 'Class access cannot start after the new price starts. Pick the same day or an earlier one.',
   accessBeforeToday: 'Class access cannot start before today. Pick today or a later day.',
@@ -416,9 +416,11 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   else if (!prepaid && now && standardCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), standardCents);
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
-  // Only an owner discounts Legacy. A price typed below the set Legacy tuition is a discount, whoever may type other prices.
-  if (kind === 'legacy' && rule != null && c.typed != null && c.typed < rule && !isOwner(c.actor)) {
-    return { stop: stopWith(409, 'legacy_owner_price', WORDS.legacyOwnerPrice(rule)) };
+  // The Legacy price is the owner's alone. Any price typed that is not the set Legacy tuition, higher or lower, and any
+  // typed price where there is no set one (a monthly family), takes an owner, whoever may type other prices.
+  const ownerPrice = kind === 'legacy' && !isOwner(c.actor);
+  if (ownerPrice && c.typed != null && c.typed !== rule) {
+    return { stop: stopWith(409, 'legacy_owner_price', rule != null ? WORDS.legacyOwnerPrice(rule) : WORDS.legacyOwnerTypes, { askOwner: true, askManager: true }) };
   }
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice
@@ -427,7 +429,9 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
           : kind === 'legacy' && upgradeRhythm(cadence) === 'monthly' ? WORDS.legacyMonthly
             : WORDS.otherRhythm(oftenWords(cadence));
-    return { stop: stopWith(409, 'price_required', why, { currentAmountCents: standardCents, planAmountCents: null, askManager: !c.mayPrice }) };
+    // For Legacy the one who types is an owner, and nobody else is asked for a price.
+    const said = kind === 'legacy' ? why.replace('A manager types the agreed price.', 'An owner types the agreed price.') : why;
+    return { stop: stopWith(409, 'price_required', said, { currentAmountCents: standardCents, planAmountCents: null, askManager: ownerPrice || !c.mayPrice, ...(ownerPrice ? { askOwner: true } : {}) }) };
   }
   const newCents = c.typed ?? rule!;
   if (!Number.isInteger(newCents) || newCents <= 0) throw new CrmError(400, 'bad_amount', WORDS.badAmount);

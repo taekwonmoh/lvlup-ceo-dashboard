@@ -64,6 +64,7 @@ import {
 import { goNinjaVisitSql, isGoNinja } from './go-ninja.ts';
 import { dropIntroCredit } from './intro-credit.ts';
 import { assertMaySell, ON_THE_LIST, payWords } from './plan-offers.ts';
+import { assertNotUpgradeOnly, isLegacyMembership, isLegacyPlan, isOwnerActor, LEGACY_PLAN_SQL, LEGACY_PRICE_WORDS, legacyPriceNeedsOwner, UPGRADE_ONLY_SQL } from './upgrade-only.ts';
 import { assertUuid, FRESH, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { featureOn } from './feature-flags.ts';
 import {
@@ -244,6 +245,9 @@ type PlanRow = {
   tier: string | null;
   listed?: boolean;
   offered?: boolean | null;
+  /** ADP, Tiger Leaders or Legacy (upgrade-only.ts). */
+  upgrade_only?: boolean;
+  legacy?: boolean | null;
 };
 
 /**
@@ -254,7 +258,8 @@ async function loadTargetPlan(pool: SqlPool, actor: Actor, planId: string, locat
   const id = assertUuid(planId);
   const r = await pool.query(
     `select id, location_id, name, program::text as program, amount_cents, interval::text as interval,
-            membership_frequency, tier, ${ON_THE_LIST} as listed, p.offered
+            membership_frequency, tier, ${ON_THE_LIST} as listed, p.offered,
+            ${UPGRADE_ONLY_SQL} as upgrade_only, ${LEGACY_PLAN_SQL} as legacy
      from plans p where id = $1 and (active = true or id::text = $2)`,
     [id, fromPlanId],
   );
@@ -1848,6 +1853,8 @@ export async function transferMembership(
     throw new CrmError(400, 'bad_plan', `${plan.name} is an add-on and not a membership, so pick the full membership the student is moving to.`);
   }
   assertPlanModel(plan);
+  // A trial is somebody new. They start on a Standard membership, like everybody who signs up.
+  if (membership.status === 'trial' && String(plan.id) !== String(membership.plan_id)) assertNotUpgradeOnly(plan, actor);
 
   const fromPlanId = membership.plan_id;
   const fromLocationId = membership.location_id;
@@ -1905,6 +1912,15 @@ export async function transferMembership(
   // What they pay on the day of the change: the stored 2027 price once it has begun, not last year's.
   const pays = now ? paysOn(now, dueOn && dueOn > effectiveOn ? dueOn : effectiveOn) : 0;
   const nothingNew = samePlace && agreed == null;
+  // The Legacy price is the owner's alone: any Legacy tuition but the set one, and any change of what a Legacy student pays.
+  // Asked before the price questions below, so nobody is told to type a price that would then be refused.
+  const toLegacy = plan.legacy === true || (plan.legacy == null && isLegacyPlan(plan.name, null));
+  if (toLegacy && !nothingNew && !isOwnerActor(actor)) {
+    const wasLegacy = await isLegacyMembership(pool, membershipId);
+    if (legacyPriceNeedsOwner({ wasLegacy, newCents: amountCents, newCadence: billPays, nowCents: now ? pays : null, nowCadence: now?.billing_cadence ?? null })) {
+      return stopWith(409, 'legacy_owner_price', wasLegacy ? LEGACY_PRICE_WORDS.change : LEGACY_PRICE_WORDS.set, { askOwner: true, askManager: true });
+    }
+  }
   // Saving the same membership again would end the add-on and change nothing else, and the bill would keep a price nobody looked at.
   if (nothingNew && alsoEndIds.length) {
     return stopWith(409, 'price_required', 'They already have this membership, so to end the add-on a manager enters the price they pay from now on.',

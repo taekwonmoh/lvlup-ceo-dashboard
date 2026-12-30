@@ -15,6 +15,7 @@ import { isLocationId } from './automations.ts';
 import { ownsCards } from './payer-scope.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { posCategoryLabel } from './pos-charge.ts';
+import { assertLegacyPriceOwner } from './upgrade-only.ts';
 
 export type CardState = 'unknown' | 'ok' | 'expired' | 'soon';
 
@@ -288,6 +289,8 @@ export async function overrideUpcoming(db: Sql, actor: Actor | null, membershipI
   const staff = requireStaff(actor);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn)) throw new CrmError(400, 'bad_date', 'dueOn must be YYYY-MM-DD.');
   snapshotOf(body);
+  // A one time price on a bill of a Legacy membership is a Legacy price too. Only an owner sets it.
+  if (body.newAmountCents != null) await assertLegacyPriceOwner(db, staff, assertUuid(membershipId));
   const preview = await listUpcoming(db, staff, membershipId, '24');
   const payments = (preview.body as { payments: Array<{ originalDueOn: string; amountCents: number }> }).payments;
   const current = payments.find(row => row.originalDueOn === dueOn);

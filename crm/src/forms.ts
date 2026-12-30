@@ -19,6 +19,7 @@ import {
 } from './names.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
+import { assertNotUpgradeOnly, UPGRADE_ONLY_SQL } from './upgrade-only.ts';
 
 const KINDS = new Set(['trial', 'signup', 'event', 'party', 'contact']);
 const FIELD_TYPES = new Set(['text', 'select', 'checkbox', 'date', 'file']);
@@ -120,7 +121,7 @@ async function loadFormBundle(db: Sql, whereSql: string, param: string) {
     db.query(
       `select o.plan_id, o.sort_order, o.featured, p.name, p.amount_cents
        from form_plan_options o join plans p on p.id = o.plan_id
-       where o.form_id = $1
+       where o.form_id = $1 and not ${UPGRADE_ONLY_SQL}
        order by o.sort_order, o.featured desc, p.name`,
       [id],
     ),
@@ -424,10 +425,12 @@ export async function createForm(pool: SqlPool, actor: Actor | null, body: Recor
         );
       }
       for (const [index, planId] of planIds.entries()) {
-        const plan = await client.query(`select location_id from plans where id = $1`, [planId]);
+        const plan = await client.query(`select p.location_id, p.name, ${UPGRADE_ONLY_SQL} as upgrade_only from plans p where p.id = $1`, [planId]);
         if (!plan.rowCount || String(plan.rows[0].location_id) !== locationId) {
           throw new CrmError(400, 'bad_plan', 'Plans must belong to the form school.');
         }
+        // A sign-up form never offers an upgraded program.
+        assertNotUpgradeOnly(plan.rows[0], staff);
         await client.query(
           `insert into form_plan_options (form_id, plan_id, sort_order) values ($1, $2, $3)`,
           [formId, planId, index],
@@ -507,10 +510,12 @@ export async function createLeadInvite(db: Sql, actor: Actor | null, leadId: str
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startOn)) throw new CrmError(400, 'bad_date', 'Use a YYYY-MM-DD start date.');
   const planId = body.planId || body.plan_id ? assertUuid(String(body.planId || body.plan_id)) : null;
   if (planId) {
-    const plan = await db.query(`select location_id from plans where id = $1`, [planId]);
+    const plan = await db.query(`select p.location_id, p.name, ${UPGRADE_ONLY_SQL} as upgrade_only from plans p where p.id = $1`, [planId]);
     if (!plan.rowCount || String(plan.rows[0].location_id) !== String(lead.rows[0].location_id)) {
       throw new CrmError(400, 'bad_plan', 'That plan is not at this school.');
     }
+    // An invite to join never names an upgraded program.
+    assertNotUpgradeOnly(plan.rows[0], staff);
   }
   const token = randomBytes(32).toString('hex');
   const tokenHash = createHash('sha256').update(token).digest('hex');
