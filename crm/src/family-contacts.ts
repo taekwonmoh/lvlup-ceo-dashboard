@@ -347,6 +347,8 @@ export async function handleFamilyContacts(input: Input): Promise<{ status: numb
   }
   if (parts.length === 5 && !await familyLoginsOn(pool)) throw notThere();
   const row = await findContact(pool, actor.familyIds, parts[3]);
+  // An emergency contact or pickup person the family added is changed on its own page, which keeps the record of it (family-profile.ts).
+  if (row.added_by === 'family' && row.kind !== 'other') throw new CrmError(409, 'use_profile', 'Change this person under Emergency contacts and pickup.');
   if (row.added_by !== 'family') throw new CrmError(403, 'studio_contact', 'The studio added this contact. Ask the front desk to change it.');
   const scope = await payerOf(pool, actor, str(row.family_id));
   if (!isTheirs(row, scope)) throw new CrmError(403, 'not_yours', 'You did not add this contact. Ask the front desk to change it.');

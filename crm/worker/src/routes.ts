@@ -70,6 +70,7 @@ import { handleEventMessages, isEventMessagesPath } from '../../src/event-messag
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
+import { handleFamilyProfile, isFamilyProfilePath } from '../../src/family-profile.ts';
 import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
@@ -1500,6 +1501,11 @@ export async function dispatchCrm(input: {
         body: method === 'POST' || method === 'PATCH' || method === 'PUT' ? await readJson() : {},
         pool: pool as unknown as SqlPool,
       });
+    }
+    // A family changes its own details. Behind the database switch member_self_edit, which this
+    // route reads itself; off answers 404. It turns on nothing else.
+    if (isFamilyProfilePath(method, parts)) {
+      return await handleFamilyProfile({ method, parts, actor, body: method === 'POST' || method === 'PATCH' ? await readJson() : {}, pool: pool as unknown as SqlPool });
     }
     // A family asks for a relative who already trains here, and staff finish what touches money.
     if (isFamilyLinksPath(method, parts)) {

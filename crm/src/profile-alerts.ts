@@ -16,7 +16,7 @@ import type { SqlPool } from './query.ts';
 import { nextPaymentOf } from './tuition-credit-routes.ts';
 
 export type ProfileAlert = {
-  kind: 'declined' | 'card_expired' | 'card_expires' | 'money_unchecked' | 'hold' | 'last_day' | 'medical' | 'birthday' | 'not_seen';
+  kind: 'declined' | 'card_expired' | 'card_expires' | 'money_unchecked' | 'hold' | 'last_day' | 'medical' | 'birthday' | 'not_seen' | 'family_change';
   /** bad: act on it now. warn: know it before class. info: nice to know. */
   tone: 'bad' | 'warn' | 'info';
   title: string;
