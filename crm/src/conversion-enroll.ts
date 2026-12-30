@@ -57,6 +57,7 @@
  *   - `payment_profile_id` references an EXISTING vaulted CIM payment profile row by
  *     id. No card number is ever accepted here (defensive `findCardPayload` guard).
  */
+import { assertThreeXAge, isStandardThreeX } from './three-x-age.ts';
 import { assertStaff, canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
 import { isLocationId } from './automations.ts';
 import { ensureBillingSchedule } from './billing-schedule.ts';
@@ -510,6 +511,14 @@ export async function convertWithPlan(
   }
 
   const plan = await loadPlan(pool, String(input.planId ?? ''), String(lead.location_id), actor, input.mode === 'self_serve');
+  // The lead's birth date, or the age on the lead when there is no date. Neither: nobody can say the student is 8.
+  if (await isStandardThreeX(pool, String(plan.id))) {
+    const born = (await pool.query(`/* three-x-age */ select to_jsonb(l)->>'birth_date' as birth_date, to_jsonb(l)->>'child_age' as child_age from leads l where l.id = $1`, [String(lead.id)])).rows[0] || {};
+    await assertThreeXAge(pool, {
+      planId: String(plan.id), students: [{ name: leadToMemberName(lead).first, birthDate: born.birth_date || null, age: born.child_age || null }],
+      audience: input.mode === 'staff' ? 'staff' : 'family', noBirth: 'refuse',
+    });
+  }
   const teamAddonIds = await loadTeamAddons(pool, input.teamAddons, String(lead.location_id));
 
   const paymentProfileRef = input.paymentProfileRef == null || input.paymentProfileRef === ''

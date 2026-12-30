@@ -350,6 +350,33 @@ test('paid in full shows the year, the 15 percent off and the dates, and is neve
   assert.match(split.text(), /This bill is split between two payers\. Paid in full is not offered here\. Ask an owner\./);
 });
 
+test('a Standard 3x student: the step says the price starts from the 2x price, says when the bill goes down, and shows the Tiger Leaders refusal', async () => {
+  // Standard 3x 27900 every 4 weeks. The 2x price 22400 plus 5500 is 27900.
+  const how = 'This student is on Standard 3x. The upgrade price starts from the Standard 2x price, $224.00, so it is the same as for a 2x student.';
+  const three = await profile(body => ok(adp(body, { tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 5500, newCents: 27900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false,
+    threeX: { nowCents: 27900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } } }, { amountCents: 27900, pays: 'every 4 weeks', nowCents: 27900 })));
+  await toStep(three);
+  assert.match(three.text(), /New tuition is \$279\.00 every 4 weeks\. That is \$224\.00 plus \$55\.00\./);
+  assert.ok(three.text().includes(how));
+  // The server says when a bill goes down, and the page shows its words.
+  const lower = 'This bill goes down from $289.00 to $279.00. A Standard 3x student pays the same after the upgrade as a 2x student.';
+  const down = await profile(body => ok(adp(body, { warnings: [{ code: 'three_x_lower', message: lower }],
+    tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 5500, newCents: 27900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false, threeX: { nowCents: 28900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } } },
+    { amountCents: 27900, pays: 'every 4 weeks', nowCents: 28900 })));
+  await toStep(down);
+  assert.ok(down.text().includes(how) && down.text().includes(lower));
+  // Tiger Leaders from 3x is refused by the server. The page shows the words and offers no save.
+  const no = 'Standard 3x is not offered at the Tiger Leaders level. A Standard 3x student cannot be upgraded to Tiger Leaders. Nothing was saved.';
+  const refused = await profile(() => stop('three_x_no_tigers', no));
+  await toStep(refused);
+  assert.ok(refused.text().includes(no));
+  assert.doesNotMatch(refused.html(), /data-act="pc-save"/);
+  // A 2x student is told nothing about sizes.
+  const two = await profile(body => ok(adp(body)));
+  await toStep(two);
+  assert.doesNotMatch(two.text(), /Standard 3x/);
+});
+
 test('Tiger Leaders adds $30 a month or $25 every 4 weeks, and a Tiger Leader who moves to ADP pays no second fee', async () => {
   // Standard 18900 a month plus 3000 is 21900.
   const month = await profile(body => ok(adp(body, { kind: 'tiger_leaders', programName: 'Tiger Leaders', tuition: { rule: 'standard_plus', standardCents: 18900, addCents: 3000, newCents: 21900, pays: 'a month', cadence: 'monthly', agreed: false }, fee: feeOf(34900, body.upgrade, 0) }, { amountCents: 21900 })));

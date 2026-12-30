@@ -10,6 +10,7 @@
  * Read-only: it reflects whatever plans the admin has activated in the catalog — it does NOT
  * define or hardcode prices. The signup below only saves a request for the front desk.
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { codeToKeep } from './family-referrals.ts';
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
@@ -122,6 +123,8 @@ export async function handlePublicEnroll(input: {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Please enter a valid email.');
 
   const plan = await loadActivePlan(db, school, planId);
+  // This saves a request that staff finish, and that enrollment needs the birthday. A birthday or an age typed here is used now.
+  await assertThreeXAge(db, { planId, students: [{ name: '', birthDate: birthDay(input.body.birthDate) || null, age: str(input.body.childAge, 3) || null }], audience: 'family', noBirth: 'allow' });
   const term = input.body.term === 'prepaid_12mo' && hasTwelveMonthTerm(plan) ? 'prepaid_12mo' : 'monthly';
   const quote = enrollQuote(plan, term);
   if (!publicEnrollEnabled(input.env)) {

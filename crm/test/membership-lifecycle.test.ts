@@ -176,6 +176,8 @@ function makeMock(seed: { memberships?: Row[]; plans?: Row[]; holds?: Row[]; fre
     if (q.startsWith('insert into audit_log')) return { rows: [], rowCount: 1 };
     if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
 
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected SQL in membership-lifecycle test: ' + sql);
   };
 
