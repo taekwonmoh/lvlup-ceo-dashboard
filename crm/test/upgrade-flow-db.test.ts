@@ -190,13 +190,43 @@ test('a rhythm the owner set no price for takes a manager\'s typed price', async
   assert.deepEqual([(await line(kid.schedule)).amount_cents, (await line(kid.schedule)).billing_cadence], [12900, 'every_2_weeks']);
 });
 
-test('a manager may type another price for a monthly family, and the front desk may not', async () => {
+test('only an owner types another price where the upgrade has a set one', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   stop(await change(desk, kid, { toPlanId: adp, amountCents: 24900, preview: true }), 'price_right', undefined, 403);
   // The rule price typed back by the screen is not a special price.
   assert.equal(ok(await change(desk, kid, { toPlanId: adp, amountCents: 25900, preview: true })).upgrade.tuition.rule, 'standard_plus');
-  const seen = ok(await change(manager, kid, { toPlanId: adp, amountCents: 24900, preview: true }));
+  assert.equal(ok(await change(manager, kid, { toPlanId: adp, amountCents: 25900, preview: true })).upgrade.tuition.rule, 'standard_plus');
+  // Dec 29 2026: "Owners should be able to change the monthly price, and only owners." Lower or higher, on the look and on the save.
+  const words = 'The upgrade price is $259.00 monthly. Only an owner sets another price for an upgrade. Nothing was saved.';
+  for (const cents of [24900, 26900]) {
+    const out = await change(manager, kid, { toPlanId: adp, amountCents: cents, preview: true });
+    stop(out, 'upgrade_owner_price', words);
+    assert.deepEqual([out.body.askOwner, out.body.askManager], [true, true]);
+  }
+  stop(await change(manager, kid, { toPlanId: adp, amountCents: 24900, upgrade: { agreed: true, expectedFeeCents: 34900 } }), 'upgrade_owner_price', words);
+  stop(await change(manager, kid, { toPlanId: tigers, amountCents: 21900, preview: true }), 'upgrade_owner_price', 'The upgrade price is $229.00 monthly. Only an owner sets another price for an upgrade. Nothing was saved.');
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_upgrades`)).n), 0);
+  const seen = ok(await change(owner, kid, { toPlanId: adp, amountCents: 24900, preview: true }));
   assert.deepEqual([seen.upgrade.tuition.rule, seen.upgrade.tuition.newCents, seen.upgrade.tuition.addCents, seen.upgrade.tuition.agreed], ['typed', 24900, 5000, true]);
+});
+
+test('a plan that is not Standard does not move up as a plain change with no fee', async () => {
+  // A way around "start on Standard": a plan of another group, then Change membership to ADP, which no upgrade rule covers.
+  const kid = await w.kid({ cents: 15900, dueOn: DUE });
+  const mini = (await w.one(`select p.name from memberships ms join plans p on p.id = ms.plan_id where ms.id = $1`, [kid.membership])).name as string;
+  for (const other of ['other', 'fitboxing', 'fee']) {
+    await w.pool.query(`update class_access_plans set plan_group = $2 where name_key = public.class_name_key($1)`, [mini, other]);
+    for (const [who, to] of [[desk, adp], [manager, tigers], [owner, legacy]] as const) {
+      const out = await change(who, kid, { toPlanId: to, amountCents: who === desk ? undefined : 25900, preview: true });
+      stop(out, 'upgrade_not_from_here');
+      assert.match(out.body.error.message, /is not a Standard membership, so the price and the fee of an upgrade to .+ cannot be worked out\. Move the student to a Standard membership first, or ask an owner\. Nothing was saved\.$/);
+    }
+    stop(await change(manager, kid, { toPlanId: adp, amountCents: 25900, upgrade: { agreed: true } }), 'upgrade_not_from_here');
+  }
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_transfers`)).n), 0);
+  // Marked Standard again, it is the upgrade with its fee.
+  await w.pool.query(`update class_access_plans set plan_group = 'standard' where name_key = public.class_name_key($1)`, [mini]);
+  assert.equal(ok(await change(desk, kid, { toPlanId: adp, preview: true })).upgrade.fee.listCents, 34900);
 });
 
 test('a 2027 price that has not begun by the first bill stops for a manager\'s typed price', async () => {

@@ -58,7 +58,7 @@ const saved = (due: Record<string, unknown> | null = { dueOn: TODAY, canTake: tr
     dues: due ? [{ dueId: 'd1', upgradeId: 'u1', kind: 'fee', label: 'Upgrade fee', seq: 1, of: 1, amountCents: 34900, state: 'due', late: false, ...due }] : [] },
 });
 
-async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', row: object = {}, canSetPrice = true) {
+async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', row: object = {}, canSetPrice = true, desk: Record<string, unknown> = {}) {
   const sent: any[] = [];
   const page = bootDesk('#members', (path, body, method = 'GET') => {
     if (path === '/v1/enroll/plans') return ok(LISTS);
@@ -69,7 +69,7 @@ async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', r
       return reply;
     }
     const reply = full(path) as { status: number; body: any };
-    return path === '/v1/desk/members/' + ANA ? ok({ ...reply.body, memberships: [{ ...ROW, ...row }], canSetPrice }) : reply;
+    return path === '/v1/desk/members/' + ANA ? ok({ ...reply.body, memberships: [{ ...ROW, ...row }], canSetPrice, ...desk }) : reply;
   }, 1280);
   await page.settle();
   const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
@@ -772,4 +772,31 @@ test('an owner-only fee says by hand when promotions are listed, and a fee that 
   await lead.set('up-promo', 'pr3');
   assert.match(lead.text(), /Fee after the promotion is \$150\.00\./);
   assert.doesNotMatch(lead.text(), /Only an owner can take money off this fee/);
+});
+
+test('only an owner is offered the price box where the upgrade has a set price', async () => {
+  const told = 'Only an owner sets another price for an upgrade.';
+  const box = /data-key="price"/;
+  // A manager: the server says this login is not an owner.
+  const manager = await profile(body => ok(adp(body)), {}, true, { canSetLegacyPrice: false });
+  await toStep(manager);
+  assert.match(manager.text(), /New tuition is \$259\.00 a month\. That is \$199\.00 plus \$60\.00\./);
+  assert.doesNotMatch(manager.card(), box);
+  assert.ok(manager.text().includes(told));
+  // The front desk never had the box, and is not told about it.
+  const desk = await profile(body => ok(adp(body)), {}, false, { canSetLegacyPrice: false });
+  await toStep(desk);
+  assert.doesNotMatch(desk.card(), box);
+  assert.equal(desk.text().includes(told), false);
+  // An owner, and a server from before the rule, which does not say who is an owner.
+  for (const more of [{ canSetLegacyPrice: true }, {}]) {
+    const page = await profile(body => ok(adp(body)), {}, true, more);
+    await toStep(page);
+    assert.match(page.card(), box);
+    assert.equal(page.text().includes(told), false);
+  }
+  // Where a manager typed the price because there was no set one, the box stays so the price can still be changed.
+  const typed = await profile(body => ok(adp({ ...body, amountCents: 24900 })), {}, true, { canSetLegacyPrice: false });
+  await toStep(typed);
+  assert.match(typed.card(), box);
 });

@@ -116,6 +116,8 @@ export const WORDS = {
   mergeCannotEnd: 'The ADP add-on cannot be ended with this change. Ask an owner.',
   mergeAskManager: (student: string) => `${student} already has an ADP add-on bill. This is not a new upgrade. Ask a manager to put the two bills on one.`,
   mergeTick: 'Tick the box to put the two bills on one. Nothing was saved.',
+  notFromHere: (from: string, to: string) => `${from} is not a Standard membership, so the price and the fee of an upgrade to ${to} cannot be worked out. Move the student to a Standard membership first, or ask an owner. Nothing was saved.`,
+  ownerPrice: (cents: number, pays: string) => `The upgrade price is ${dollars(cents)} ${pays}. Only an owner sets another price for an upgrade. Nothing was saved.`,
   planGroupMissing: (plan: string) => `${plan} is not on the class access plan list. The upgrade price and the fee cannot be worked out. Ask an owner to add it. Nothing was saved.`,
   prepaidTooMany: (fits: number, on: string) => (fits > 0
     ? `Only ${fits} whole pay ${fits === 1 ? 'period fits' : 'periods fit'} before ${dayWords(on)}. Type ${fits} or fewer.`
@@ -367,6 +369,12 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (!c.samePlace && !toGroup && TIER_NAME.test(c.plan.name) && facts.planName !== c.plan.name) {
     return { stop: stopWith(409, 'plan_group_missing', WORDS.planGroupMissing(c.plan.name)) };
   }
+  // The plan the student is on is on the list, but not as a standard membership or an upgraded program (Mini-Tigers, fit boxing,
+  // an add-on, a fee). No upgrade rule covers that move. Without this stop it would be saved as a plain change with no fee step,
+  // and that would be a way to start somebody outside Standard and move them up for free.
+  if (!c.samePlace && !base && fromGroup && !['standard', 'adp', 'tigers', 'legacy'].includes(fromGroup) && ['adp', 'tigers', 'legacy'].includes(String(toGroup || ''))) {
+    return { stop: stopWith(409, 'upgrade_not_from_here', WORDS.notFromHere(facts.planName || 'The membership this student has now', c.plan.name), { askOwner: true }) };
+  }
   // A student with an ADP add-on bill is in ADP already. That is the clean-up of two bills onto one,
   // for a manager. It is never a new upgrade with a fee and a higher price.
   const addOns = base === 'adp' ? await adpAddOns(db, c, active, groups) : { inside: [], outside: [] };
@@ -436,6 +444,12 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const ownerPrice = kind === 'legacy' && !isOwner(c.actor);
   if (ownerPrice && c.typed != null && c.typed !== rule) {
     return { stop: stopWith(409, 'legacy_owner_price', rule != null ? WORDS.legacyOwnerPrice(rule) : WORDS.legacyOwnerTypes, { askOwner: true, askManager: true }) };
+  }
+  // "Owners should be able to change the monthly price, and only owners." Where the upgrade has a set price (the student's own
+  // standard price plus the set amount), any other price takes an owner, whoever may type other prices. Where there is no set
+  // price (a prepaid student, no bill, another rhythm), a manager still types the agreed one, as before.
+  if (kind !== 'legacy' && kind !== 'merge' && rule != null && c.typed != null && c.typed !== rule && !isOwner(c.actor)) {
+    return { stop: stopWith(409, 'upgrade_owner_price', WORDS.ownerPrice(rule, oftenWords(cadence)), { askOwner: true, askManager: true }) };
   }
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice

@@ -36,7 +36,7 @@ async function form(answer: (path: string, body: any) => Res | undefined, leadId
       if (options?.method === 'POST') sent.push({ path, body: options.body });
       return answer(path, options?.body) ?? (path.startsWith('/v1/enroll/plans') ? ok(PLANS) : path === '/v1/enroll/quote' ? quote(110000) : ok({ requests: [] }));
     },
-  }, 'waunakee', leadId);
+  }, String(extra.school || 'waunakee'), leadId);
   await settle();
   return {
     sent, opened, focused, questions, says, isOpen: () => there, escape: () => onPage.keydown?.({ key: 'Escape' }),
@@ -303,4 +303,14 @@ test('the offer moved while the form was open: the new answer is shown before an
   assert.match(text(f.html()), /changed since you looked/);
   assert.match(text(f.html()), /First payment \$1,100\.00/);
   assert.doesNotMatch(f.html(), /is enrolled/);
+});
+
+test('the form says where ADP, Tiger Leaders and Legacy went, at a LVLUP school only', async () => {
+  const lvlup = await form(() => undefined);
+  const words = 'ADP, Tiger Leaders and Legacy are upgrades, so they are not on this list. Start a Standard membership. Then open the student’s profile and upgrade them with Change membership.';
+  assert.equal(lvlup.html().split(words).length - 1, 1);
+  await lvlup.click('student-add');
+  assert.equal(lvlup.html().split(words).length - 1, 1, 'said once, however many students');
+  const ninja = await form(() => undefined, undefined, { schools: [{ id: 'goninjaW', name: 'Go Ninja Waunakee' }], school: 'goninjaW' });
+  assert.equal(ninja.html().includes('are upgrades'), false);
 });

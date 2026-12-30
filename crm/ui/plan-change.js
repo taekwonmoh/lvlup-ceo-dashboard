@@ -354,7 +354,10 @@
     var money = function (cents) { return ctx.money(cents); };
     var p = function (text, cls) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(text) + '</p>'; };
     var ask = function (text) { return '<p><strong>' + esc(text) + '</strong></p>'; };
-    var priceBox = function (label) { return desk && desk.canSetPrice && (u.kind !== 'legacy' || desk.canSetLegacyPrice === true) ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
+    // Only an owner changes the price of an upgrade that has a set one. canSetLegacyPrice is how the server says "this login is an owner".
+    // A server from before that rule does not send it, and then the box is where it was.
+    var setPrice = u.kind !== 'legacy' && u.kind !== 'merge' && t.rule !== 'typed' && !!desk && desk.canSetLegacyPrice === false;
+    var priceBox = function (label) { return desk && desk.canSetPrice && !setPrice && (u.kind !== 'legacy' || desk.canSetLegacyPrice === true) ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
     var html = '<div class="life-form card"><strong>Upgrade</strong>' + p(who + ' is moving to ' + program + '.');
 
     if (u.kind === 'legacy') html += p('Legacy is by invitation.');
@@ -367,6 +370,7 @@
     if (!pre) html += priceBox('Agreed price, if the family was promised a different one');
     // A manager types other prices. The Legacy price is the owner's alone, so the box is not here for them.
     if (u.kind === 'legacy' && desk && desk.canSetPrice && desk.canSetLegacyPrice !== true) html += p('Only an owner sets another Legacy price.', 'meta');
+    if (setPrice && desk.canSetPrice && !pre) html += p('Only an owner sets another price for an upgrade.', 'meta');
 
     html += upBox(ctx, 'on', 'New price starts', form.on, ' type="date" min="' + esc(ctx.today) + '"') + p('The first bill on or after this day is at the new price.', 'meta') +
       upBox(ctx, 'up-accessOn', 'Class access starts', up.accessOn || access.accessOn || form.on, ' type="date"' + (access.min ? ' min="' + esc(access.min) + '"' : '') + (access.max ? ' max="' + esc(access.max) + '"' : '')) +
