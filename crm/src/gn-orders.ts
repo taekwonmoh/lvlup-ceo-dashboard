@@ -535,11 +535,13 @@ async function childOnFile(client: Sql, order: CampOrder, child: Record<string, 
     kid = (await client.query(`${KID} where k.id = $1`, [id])).rows[0] as KidRow;
     await audit(client, { by: order.recordedBy, action: 'gn_kid_added', entity: 'gn_kid', id: String(id), locationId: order.locationId, text: 'Added this child with a booking.', more: { orderId: order.id } });
   } else if (!kid.member_id) {
-    // A child already on file keeps staff edits. Empty parent contact is filled from this booking.
-    const fill: string[] = [], values: unknown[] = [kid.id];
-    if (!String(kid.parent_name ?? '').trim() && order.buyer.name) { values.push(order.buyer.name); fill.push(`parent_name = $${values.length}`); }
-    if (!String(kid.parent_phone ?? '').trim() && order.buyer.phone) { values.push(order.buyer.phone); fill.push(`parent_phone = $${values.length}`); }
-    if (!String(kid.parent_email ?? '').trim() && isPerson(order.buyer.email)) { values.push(order.buyer.email); fill.push(`parent_email = $${values.length}`); }
+    // A child already on file keeps staff edits. An empty parent contact is filled only when staff typed the booking with the
+    // caller on the phone. Online, anybody can type a child's name and a parent's phone number: that person's name or email
+    // never becomes the parent on file by itself (gn-told.ts). The payment keeps who paid, and staff see it there.
+    const fill: string[] = [], values: unknown[] = [kid.id], desk = order.channel === 'desk';
+    if (desk && !String(kid.parent_name ?? '').trim() && order.buyer.name) { values.push(order.buyer.name); fill.push(`parent_name = $${values.length}`); }
+    if (desk && !String(kid.parent_phone ?? '').trim() && order.buyer.phone) { values.push(order.buyer.phone); fill.push(`parent_phone = $${values.length}`); }
+    if (desk && !String(kid.parent_email ?? '').trim() && isPerson(order.buyer.email)) { values.push(order.buyer.email); fill.push(`parent_email = $${values.length}`); }
     if (!kid.birth_date && child.birth_date) { values.push(child.birth_date); fill.push(`birth_date = $${values.length}`); }
     if (fill.length) {
       await client.query(`update gn_kids set ${fill.join(', ')}, parent_by = coalesce(parent_by, $${values.length + 1}), parent_at = coalesce(parent_at, clock_timestamp()), updated_at = clock_timestamp() where id = $1`, [...values, order.recordedBy]);

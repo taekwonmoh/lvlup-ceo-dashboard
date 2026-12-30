@@ -329,7 +329,7 @@ test('the paper has every allergy, pickup and "may not" in words', async () => {
   assert.match(paper, /ALLERGY: Tree nuts/);
   assert.match(paper, /May NOT pick up: Kai Reed/);
   assert.match(paper, /Nothing on file/);
-  assert.match(paper, /6 kids\./);
+  assert.match(paper, /6 kids on this list\./);
   const css = readFileSync(new URL('../ui/goninja-pages.css', import.meta.url), 'utf8');
   assert.match(css, /\.gn-print \{ display: none; \}/);
 });
@@ -781,6 +781,102 @@ test('Print reads the list again first. When the CRM does not answer, it says ho
   assert.match(page.text(), /The CRM did not answer\. The list on this screen is from \d+:\d\d [AP]M\. A child added after that is not on it\./);
   await page.press('cd-print-old');
   assert.equal(printed, 2);
+});
+
+/** What the CRM says about one day of the week, when a day is asked for by itself. Without a day the answer is the usual one. */
+function byDay(page: Page, change: (reply: any, on: string) => any): void {
+  const path = '/v1/goninja/sessions/' + WEEK;
+  const mine = (_body: any, query: URLSearchParams) => {
+    const on = query.get('on');
+    if (!on) return undefined;
+    delete page.S.replies[path];
+    const reply = page.S.answer(path, {}, 'GET', query);
+    page.S.calls.pop();
+    page.S.replies[path] = mine;
+    return change(reply, on);
+  };
+  page.S.replies[path] = mine;
+}
+
+test('the paper keeps "Getting here", "In" and "Out, with whom", with the parent contact, the birth date and the medical notes on it', async () => {
+  const page = await boot('#camps/' + WEEK);
+  const rows = page.S.sessions.find((row: any) => row.base.id === WEEK).kids;
+  Object.assign(rows[0].kid, { medicalNotes: 'Dairy-free lunch. Inhaler in the bag.', allergies: [], noAllergiesOn: null });
+  rows[0].arrives = 'Dropped off by Grandpa';
+  let paper = '';
+  page.desk.context.print = () => { paper = page.html().split('class="gn-print"')[1]; };
+  await page.press('cd-print', { 'data-id': WEEK });
+  const heads = [...paper.matchAll(/<th>([^<]*)<\/th>/g)].map(found => found[1]);
+  assert.deepEqual(heads, ['Child', 'Allergies and medical', 'Who else can pick up', 'Parent and emergency phone', 'Getting here', 'In', 'Out, with whom']);
+  const first = /<tbody><tr>([\s\S]*?)<\/tr>/.exec(paper)![1], cells = [...first.matchAll(/<td>([\s\S]*?)<\/td>/g)].map(found => page.text(found[1]).trim());
+  assert.equal(cells.length, 7);
+  assert.match(cells[0], /Born May 2, 2019 Age 7/);
+  assert.match(cells[1], /^Allergies: Nothing on file MEDICAL: Dairy-free lunch\. Inhaler in the bag\.$/, 'medical notes are not an answer about allergies');
+  assert.match(cells[3], /^Robin \w+ \(parent\) \(555\).010.01\d+ robin@example\.test Lee \w+ \(Grandparent\) \(555\).010.0199$/);
+  assert.equal(cells[4], 'Dropped off by Grandpa');
+  assert.deepEqual([cells[5], cells[6]], ['', ''], 'staff write the time in and who took the child by hand');
+  // Seven columns fit on the paper: the widths add up to the page.
+  const css = readFileSync(new URL('../ui/goninja-pages.css', import.meta.url), 'utf8');
+  const widths = [...css.matchAll(/\.gn-print th:nth-child\((\d)\) \{ width: (\d+)%; \}/g)].map(found => Number(found[2]));
+  assert.deepEqual([widths.length, widths.reduce((sum, one) => sum + one, 0)], [7, 100]);
+  assert.match(css, /@page gn-list \{ size: landscape;/);
+});
+
+test('a child with medical notes and no answer about allergies still says "Allergies: nothing on file", on the list and on the child', async () => {
+  const page = await boot('#camps/' + WEEK);
+  Object.assign(page.S.sessions.find((row: any) => row.base.id === WEEK).kids[0].kid, { medicalNotes: 'Dairy-free lunch.', allergies: [], noAllergiesOn: null });
+  page.wait(61000);
+  await page.press('cd-more', { 'data-id': 'x' });
+  await page.desk.settle();
+  const screen = page.html().split('class="gn-print"')[0];
+  assert.match(screen, /<span class="gn-missing">Allergies: Nothing on file<\/span><span class="gn-allergy">[\s\S]*?<span>Medical: Dairy-free lunch\.<\/span>/);
+});
+
+test('Print the whole week asks for every day and prints the list of each day, never one list five times', async () => {
+  const page = await boot('#camps/' + WEEK);
+  const row = page.S.sessions.find((one: any) => one.base.id === WEEK), days = row.base.days.map((day: any) => day.on) as string[];
+  assert.equal(days.length, 5);
+  // Each day has its own children: the first day all of them, then one fewer a day, and another way of getting here.
+  byDay(page, (reply, on) => { const at = days.indexOf(on); return { ...reply, body: { ...reply.body, kids: reply.body.kids.slice(at).map((one: any) => ({ ...one, arrives: 'Day ' + (at + 1) + ' ride' })) } }; });
+  const pages: string[] = [];
+  let printed = 0;
+  page.desk.context.print = () => { printed += 1; pages.push(...page.html().split('class="gn-print"')[1].split('class="gn-print-page"').slice(1)); };
+  const before = page.S.calls.length;
+  await page.press('cd-print-week', { 'data-id': WEEK });
+  assert.equal(printed, 1);
+  assert.deepEqual(page.S.calls.slice(before).filter((call: any) => call.path === '/v1/goninja/sessions/' + WEEK).map((call: any) => call.query).sort(), days.map(on => 'on=' + on).sort(), 'one question for each day');
+  assert.equal(pages.length, 5);
+  const names = (paper: string) => [...paper.matchAll(/<tr><td><strong>([^<]*)<\/strong>/g)].map(found => found[1]);
+  const whole = row.kids.map((one: any) => one.kid.first + ' ' + one.kid.last);
+  pages.forEach((paper, at) => {
+    assert.match(page.text(paper), new RegExp('List for ' + new Date(days[at] + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })), 'the day is in the heading');
+    assert.deepEqual(names(paper), whole.slice(at), 'day ' + (at + 1) + ' has its own children');
+    assert.match(page.text(paper), new RegExp('\\. ' + (whole.length - at) + ' kids on this list\\.'), 'and its own number of children');
+    assert.equal((paper.match(/Day \d ride/g) || []).every(words => words === 'Day ' + (at + 1) + ' ride'), true, 'and its own way of getting here');
+    assert.match(paper, /<th>In<\/th><th>Out, with whom<\/th>/);
+  });
+  // The next thing pressed puts the day on screen on the paper again.
+  await page.press('cd-more', { 'data-id': 'x' });
+  assert.equal(page.html().split('class="gn-print"')[1].split('class="gn-print-page"').length - 1, 1);
+});
+
+test('Print the whole week prints nothing when one day does not come back, or comes back as another day', async () => {
+  for (const wrong of ['no answer', 'another day', 'refused']) {
+    const page = await boot('#camps/' + WEEK);
+    const row = page.S.sessions.find((one: any) => one.base.id === WEEK), days = row.base.days.map((day: any) => day.on) as string[];
+    byDay(page, (reply, on) => (on !== days[3] ? reply : wrong === 'no answer' ? { status: 0, body: null } : wrong === 'refused' ? no(400, 'bad_date', 'This camp is not on that day.') : { ...reply, body: { ...reply.body, on: days[0] } }));
+    let printed = 0;
+    page.desk.context.print = () => { printed += 1; };
+    await page.press('cd-print-week', { 'data-id': WEEK });
+    assert.equal(printed, 0, wrong);
+    page.has('Nothing was printed. The CRM did not give the list of every day');
+    assert.equal(page.html().split('class="gn-print"')[1].split('class="gn-print-page"').length - 1, 1, 'the paper is still only the day on screen');
+    assert.match(page.html(), /id="cd-print-week"(?![^>]*disabled)/, 'and it can be tried again');
+    // One day alone still prints.
+    await page.press('cd-print', { 'data-id': WEEK });
+    assert.equal(printed, 1);
+    assert.equal(page.text().includes('Nothing was printed.'), false);
+  }
 });
 
 test('the name and the time of a date are changed on the date, and two people at once lose nothing', async () => {

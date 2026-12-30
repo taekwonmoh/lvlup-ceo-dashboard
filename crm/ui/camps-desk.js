@@ -29,7 +29,8 @@
   var opener = '';
   var timer = 0;
   var printing = ''; // the date whose list is read again before it is printed
-  var printWeek = ''; // the date whose whole week is on the paper
+  var weekPages = null; // { id, read, days }: the list of each day of one week, read just now for the paper
+  var weekBad = '';  // the date whose week could not be read, so nothing was printed
   var past = false;  // the dates that are over, open or not
   var oldPrint = ''; // the date whose list could not be read again
 
@@ -309,9 +310,10 @@
     return '<section class="gn-card gn-roster" aria-labelledby="cd-title">' + back + '<div class="gn-roster-head"><div><h2 id="cd-title" tabindex="-1">' + (night ? k.dayText(s.from, { weekday: 'long', month: 'long', day: 'numeric' }) : esc(ctx, s.name) + ' · ' + dates(s, true)) + '</h2>' +
       '<p class="gn-quiet">' + (weekly(s) ? esc(ctx, classLine(s)) : times(s)) + ' · ' + ctx.side.name(s.locationId) + (s.here ? ' · ' + s.here.in + ' here now · ' + s.here.pickedUp + ' picked up' : s.late ? ' · ' + k.plural(s.late, 'kid is', 'kids are') + ' still here' : '') + '</p>' +
       (timeSet(s) ? '' : editDate) + '</div>' +
-      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Export / Print roster (PDF)', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (body.kids.length && days.length > 1 ? k.button(ctx, 'cd-print-week', printing === s.id + ':week' ? 'Getting the list' : 'Print the whole week', { id: 'cd-print-week', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
+      '<div class="gn-head-acts">' + (body.kids.length ? k.button(ctx, 'cd-print', printing === s.id ? 'Getting the list' : 'Export / Print roster (PDF)', { id: 'cd-print', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (days.length > 1 ? k.button(ctx, 'cd-print-week', printing === s.id + ':week' ? 'Getting every day' : 'Print the whole week', { id: 'cd-print-week', 'data-id': s.id, disabled: !!printing }, 'big') : '') + (add ? k.button(ctx, 'cd-add', 'Add a child', { id: 'cd-add', disabled: s.signUp !== 'open' }, caller(ctx) ? 'big' : 'big primary') : '') + (add && chosen && caller(ctx) ? k.button(ctx, 'gc-open', 'Book for a family', { id: 'gc-open-r', 'data-id': s.id }, 'big primary gn-narrow') : '') + '</div></div>' +
       (row.message ? '<p class="gn-old" role="status">' + esc(ctx, row.message) + '</p>' : '') +
-      (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') + site(ctx, s) + (booking(ctx) ? desk().dateActsHtml(ctx, s, body.may) : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
+      (oldPrint === s.id ? '<div class="gn-old" role="alert" id="cd-old" tabindex="-1"><p>The CRM did not answer. The list on this screen is from ' + k.clockOf(new Date(row.read).toISOString()) + '. A child added after that is not on it.</p>' + k.button(ctx, 'cd-print-old', 'Print it anyway', {}, 'big') + '</div>' : '') +
+      (weekBad === s.id ? '<div class="gn-old" role="alert" id="cd-week-bad" tabindex="-1"><p>Nothing was printed. The CRM did not give the list of every day, and a week with a wrong day is worse than no paper. Try again, or print one day.</p></div>' : '') + site(ctx, s) + (booking(ctx) ? desk().dateActsHtml(ctx, s, body.may) : '') + spotsHtml(ctx, s, 'r') + missingHtml(ctx, s) +
       (days.length > 1 ? '<div class="gn-seg days" role="group" aria-label="Day">' + days.map(function (day) {
         var pressed = day.on === body.on;
         return '<button type="button" id="cd-day-' + day.on + '" data-act="cd-day" data-id="' + s.id + '" data-on="' + day.on + '" class="' + (pressed ? 'on' : '') + '" aria-pressed="' + pressed + '">' + (weekly(s) ? k.dayText(day.on, { month: 'short', day: 'numeric' }) : k.dayText(day.on, { weekday: 'short' }) + ' ' + Number(day.on.slice(8))) + (day.on === ctx.today ? '<span class="gn-sr"> today</span>' : '') + '</button>';
@@ -319,7 +321,7 @@
       (body.kids.length ? (night ? kidsRows(ctx, body) : kidsTable(ctx, body)) + (!body.canCheckIn && !canceled && body.on > ctx.today ? '<p class="gn-quiet">Check in opens on the day.</p>' : '') : '<div class="gn-empty"><p><strong>Nobody is signed up yet.</strong></p></div>') +
       (body.off && body.off.length ? '<div class="gn-more">' + k.button(ctx, 'cd-more', '<span aria-hidden="true">' + (more['off-' + s.id] ? '−' : '+') + '</span> Taken off the list (' + body.off.length + ')', { id: 'cd-off-list', 'data-id': 'off-' + s.id, 'aria-expanded': more['off-' + s.id] ? 'true' : 'false' }, 'gn-more-btn') + '<ul class="gn-offs"' + (more['off-' + s.id] ? '' : ' hidden') + '>' + body.off.map(function (one) { return '<li>' + esc(ctx, one.name) + ': ' + esc(ctx, one.reason) + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + (one.refund && !one.credit ? '. ' + backWords(ctx, one.refund) : '') + (booking(ctx) && desk().creditWords ? desk().creditWords(one) : '') + '.' + (booking(ctx) && desk().backButtons ? desk().backButtons(ctx, one, s) : '') + '</li>'; }).join('') + '</ul></div>' : '') +
       (body.changes && body.changes.length ? '<details class="gn-more"><summary>Changes to the number (' + body.changes.length + ')</summary><ul>' + body.changes.map(function (one) { return '<li>From ' + one.from + ' to ' + one.to + '. ' + esc(ctx, one.by) + ', ' + k.dayText(k.dayOf(one.at)) + ' ' + k.clockOf(one.at) + '</li>'; }).join('') + '</ul></details>' : '') +
-      (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', weekly(s) ? 'Cancel this class' : 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read, printing === s.id + ':week' || printWeek === s.id);
+      (timeSet(s) ? editDate : '') + (body.may.cancelDate && !canceled && !s.taken && s.to >= ctx.today ? k.button(ctx, 'cd-stop', weekly(s) ? 'Cancel this class' : 'Cancel this date', { id: 'cd-stop' }, 'textbtn') : '') + '</section>' + printHtml(ctx, body, row.read, weekPages && weekPages.id === s.id ? weekPages : null);
   }
 
   /** What happened to the money of a child who was taken off. */
@@ -328,37 +330,37 @@
     return [refund.wentBackCents > 0 ? ctx.money(refund.wentBackCents) + ' was given back' : '', left > 0 ? ctx.money(left) + ' still goes back. See Needs a look' : ''].filter(Boolean).join('. ') || 'No money went back';
   }
 
-  /** Paper. Every allergy and every missing fact is a word, so it reads the same in black and white. */
+  /**
+   * Paper. Every allergy and every missing fact is a word, so it reads the same in black and white.
+   * "In" and "Out, with whom" are empty: staff write them by hand at the door. `week` has the list
+   * of each day as the CRM gave it for that day, one page a day. Without it this is the day on screen.
+   */
   function printHtml(ctx, body, read, week) {
     var k = kit();
-    var s = body.session;
     var plain = function (list, word) { return (list || []).filter(function (p) { return p.name; }).map(function (p) { return [p.name + (word || p.relation ? ' (' + (word || p.relation) + ')' : '') + (p.barred ? ', may NOT pick up' : p.toldNot ? ', named online as may NOT pick up' : p.askId ? ', look at a photo ID' : ''), String(p.phone || '').replace(/ /g, '\u00a0').replace(/-/g, '\u2011')].filter(Boolean).join(' '); }); };
     var lines = function (list) { return list.map(function (one) { return esc(ctx, one); }).join('<br>'); };
-    var parentLines = function (kid) {
-      var rows = k.sureParents(kid).map(function (p) { return [p.name + (p.barred ? ' (parent), may NOT pick up' : ''), p.phone, p.email].filter(Boolean).join(' · '); }).filter(Boolean);
-      return rows.length ? lines(rows) : k.NOTHING;
-    };
-    var sheet = function (dayBody, heading) {
-      return '<section class="gn-print-page"><h1>Go Ninja ' + ctx.side.name(s.locationId) + ': ' + esc(ctx, s.name) + '</h1><p>' + heading + '. ' + times(s) + '. ' + k.plural(s.taken, 'kid') + '. This list was read ' + (read ? k.dayText(k.dayOf(new Date(read).toISOString())) + ' at ' + k.clockOf(new Date(read).toISOString()) : 'before') + '.</p>' +
-        '<table><thead><tr><th>Child, date of birth, age</th><th>Parent or guardian</th><th>Allergies and medical</th><th>Pickup and emergency</th></tr></thead><tbody>' + dayBody.kids.map(function (row) {
+    // A parent has a name, a phone and an email. The email is a line of its own, so the phone stays easy to find.
+    var parents = function (kid) { return [].concat.apply([], k.sureParents(kid).filter(function (p) { return p.name; }).map(function (p) { return plain([p], 'parent').concat(p.email ? [p.email] : []); })); };
+    var page = function (one, readAt) {
+      var s = one.session;
+      return '<section class="gn-print-page"><h1>Go Ninja ' + ctx.side.name(s.locationId) + ': ' + esc(ctx, s.name) + '</h1><p>' + (days(s) > 1 ? dates(s, true) + '. List for ' : '') + k.dayText(one.on, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) + '. ' + times(s) + '. ' + k.plural(one.kids.length, 'kid') + ' on this list. This list was read ' + (readAt ? k.dayText(k.dayOf(new Date(readAt).toISOString())) + ' at ' + k.clockOf(new Date(readAt).toISOString()) : 'before') + '.</p>' +
+        (one.kids.length ? '<table><thead><tr><th>Child</th><th>Allergies and medical</th><th>Who else can pick up</th><th>Parent and emergency phone</th><th>Getting here</th><th>In</th><th>Out, with whom</th></tr></thead><tbody>' + one.kids.map(function (row) {
           var kid = row.kid;
           var pain = (kid.allergies || []).map(function (a) { return a.text; }).filter(Boolean).join('. ');
-          var medical = kid.medicalNotes ? '<br><strong>MEDICAL: ' + esc(ctx, kid.medicalNotes) + '</strong>' : '';
           var who = plain((kid.pickup || []).filter(function (p) { return !p.barred; }));
           var no = k.notNames(kid);
           var more = k.alsoSaid(kid);
           var twins = more.allergies.length || more.mayNot.length ? '<br><strong>CHECK: ' + esc(ctx, k.otherName(kid).replace(/^Another/, 'another').replace(/,$/, '')) + (more.allergies.length ? '. ALLERGY: ' + esc(ctx, more.allergies.join('. ')) : '') + (more.mayNot.length ? '. May NOT be picked up by ' + esc(ctx, more.mayNot.join(', ')) : '') + '. Ask if it is the same child.</strong>' : '';
-          var born = kid.birthDate ? k.dayText(kid.birthDate, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Date of birth: ' + k.NOTHING;
-          return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong><br>' + esc(ctx, born) + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '<br>Age: ' + k.NOTHING) + [kid.note, row.note].filter(Boolean).map(function (words) { return '<br>Note: ' + esc(ctx, words).replace(/\n+/g, '<br>'); }).join('') + '</td><td>' + parentLines(kid) + '</td><td>' + (pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : k.NOTHING) + medical + twins + '</td><td>' +
-            (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + '<br>Emergency: ' + (lines(plain(kid.emergency)) || k.NOTHING) + (kid.told || []).map(function (one) { var words = k.toldWords(one, true); return words ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, words) + ((one.mayNot || []).length ? '. Ask a manager first.' : '. Call the parent on file first.') : ''; }).join('') + (k.twinNot(kid).length ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, k.twinWords(kid)) : '') + '</td></tr>';
-        }).join('') + '</tbody></table></section>';
+          var typed = k.toldMedical(kid);
+          var medical = (kid.medicalNotes ? '<br><strong>MEDICAL: ' + esc(ctx, kid.medicalNotes) + '</strong>' : '') + typed.map(function (words) { return '<br>NOT CONFIRMED, typed online. MEDICAL: ' + esc(ctx, words) + '. Call the parent on file first.'; }).join('');
+          // Medical notes are not an answer about allergies, so "nothing on file" stays next to them.
+          var allergy = pain ? '<strong>ALLERGY: ' + esc(ctx, pain) + '</strong>' : kid.noAllergiesOn ? 'No allergies. A parent told us on ' + k.dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.' : (medical ? 'Allergies: ' : '') + k.NOTHING;
+          var born = kid.birthDate ? '<br>Born ' + k.dayText(kid.birthDate, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+          return '<tr><td><strong>' + esc(ctx, k.fullName(kid)) + '</strong>' + born + (kid.age != null ? '<br>Age ' + esc(ctx, kid.age) : '') + [kid.note, row.note].filter(Boolean).map(function (words) { return '<br>Note: ' + esc(ctx, words).replace(/\n+/g, '<br>'); }).join('') + '</td><td>' + allergy + medical + twins + '</td><td>' +
+            (who.length ? lines(who) : k.NOTHING) + (no.length ? '<br><strong>May NOT pick up: ' + esc(ctx, no.join(', ')) + '</strong>' : '') + (kid.told || []).map(function (told) { var words = k.toldWords(told, true); return words ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, words) + ((told.mayNot || []).length ? '. Ask a manager first.' : '. Call the parent on file first.') : ''; }).join('') + (k.twinNot(kid).length ? '<br>NOT CONFIRMED, typed online: ' + esc(ctx, k.twinWords(kid)) : '') + '</td><td>' + (lines(parents(kid).concat(plain(kid.emergency))) || k.NOTHING) + '</td><td>' + (esc(ctx, row.arrives || kid.arrives || '') || 'Not set yet') + '</td><td></td><td></td></tr>';
+        }).join('') + '</tbody></table>' : '<p><strong>Nobody is signed up for this day.</strong></p>') + '</section>';
     };
-    if (week && (s.days || []).length > 1) {
-      return '<section class="gn-print" aria-hidden="true">' + (s.days || []).map(function (day) {
-        return sheet(body, dates(s, true) + '. List for ' + k.dayText(day.on, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
-      }).join('') + '</section>';
-    }
-    return '<section class="gn-print" aria-hidden="true">' + sheet(body, (days(s) > 1 ? dates(s, true) + '. List for ' : '') + k.dayText(body.on, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })) + '</section>';
+    return '<section class="gn-print" aria-hidden="true">' + (week ? week.days.map(function (one) { return page(one, week.read); }).join('') : page(body, read)) + '</section>';
   }
   function days(s) { return (s.days || []).length; }
 
@@ -406,7 +408,7 @@
     return wrongHtml(ctx, sheet.bad) + same +
       (fresh ? '<section class="gn-part"><h3>Child and parent</h3><div class="gn-two">' + box(ctx, 'first', 'First name', v.first, ' maxlength="80"') + box(ctx, 'last', 'Last name', v.last, ' maxlength="80"') + '</div><div class="gn-two">' + box(ctx, 'birthDate', 'Birthday', v.birthDate, ' type="date"') + box(ctx, 'age', 'Or age', v.age, ' type="text" inputmode="numeric" maxlength="2"') + '</div>' + youngHtml(ctx) +
         box(ctx, 'parentName', 'Parent’s name', v.parentName, ' maxlength="120"') + '<div class="gn-two">' + box(ctx, 'parentPhone', 'Parent’s phone', v.parentPhone, ' type="tel" inputmode="tel" maxlength="40"') + box(ctx, 'parentEmail', 'Parent’s email', v.parentEmail, ' type="email" inputmode="email" maxlength="200"') + '</div></section>' +
-        '<section class="gn-part"><h3>Allergies and medical</h3><label for="cd-f-allergies">What must we know?<textarea id="cd-f-allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(ctx, v.allergies) + '</textarea></label><label class="gn-tick"><input type="checkbox" id="cd-f-noAllergies" data-fresh' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label><label for="cd-f-medicalNotes">Allergies, dietary restrictions, medications, or medical notes (optional)<textarea id="cd-f-medicalNotes" data-fresh rows="2" maxlength="1000">' + esc(ctx, v.medicalNotes || '') + '</textarea></label></section>' +
+        '<section class="gn-part"><h3>Allergies and medical</h3><label for="cd-f-allergies">What must we know?<textarea id="cd-f-allergies" data-fresh rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(ctx, v.allergies) + '</textarea></label><label class="gn-tick"><input type="checkbox" id="cd-f-noAllergies" data-fresh' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label><label for="cd-f-medicalNotes">Dietary restrictions, medications, or other medical notes (optional)<textarea id="cd-f-medicalNotes" data-fresh rows="2" maxlength="1000">' + esc(ctx, v.medicalNotes || '') + '</textarea></label></section>' +
         '<section class="gn-part"><h3>Who else can pick up?</h3><div class="gn-two">' + box(ctx, 'who', 'Name', v.who || '', ' maxlength="120"') + box(ctx, 'whoPhone', 'Phone', v.whoPhone || '', ' type="tel" inputmode="tel" maxlength="40"') + '</div><p class="gn-quiet">More people can be added later with Edit.</p></section>' : '') +
       (fresh ? '' : youngHtml(ctx)) + '<section class="gn-part"><h3>This sign-up</h3>' + box(ctx, 'arrives', 'Getting here', v.arrives, ' maxlength="120" placeholder="Dropped off, bus"') + (sheet.may.paid === false ? '' : paidFields(ctx, v, sheet.may.paidOther)) + box(ctx, 'note', 'Note', v.note) + '</section>' + foot(ctx, 'cd-add-save', 'Add ' + (fresh ? 'this child' : esc(ctx, sheet.kid.first)), true);
   }
@@ -681,10 +683,11 @@
     });
   }
   /** Reads the list again first, so the paper is never from before the last child was added. */
-  function printList(ctx, id, week) {
+  function printList(ctx, id) {
     if (printing) return;
-    printing = week ? id + ':week' : id;
-    oldPrint = '';
+    printing = id;
+    oldPrint = weekBad = '';
+    weekPages = null;
     ctx.render();
     kit().again(ctx, rosterKey(id)).then(function (said) {
       printing = '';
@@ -692,6 +695,32 @@
       ctx.render();
       root.print();
     });
+  }
+  /**
+   * The whole week: the list of every day is asked for by itself, because who comes, how they get
+   * here and the notes differ by day. One day that does not come back, or is not the day that was
+   * asked for, and nothing is printed: no page ever has the list of another day.
+   */
+  function printWeek(ctx, id) {
+    var row = roster(ctx, id);
+    var asked = row.body ? (row.body.session.days || []).map(function (day) { return day.on; }) : [];
+    if (printing || asked.length < 2) return;
+    var failed = function () { printing = ''; weekPages = null; weekBad = id; ctx.side.focusOn('cd-week-bad', 'show'); ctx.render(); };
+    printing = id + ':week';
+    oldPrint = weekBad = '';
+    weekPages = null;
+    ctx.render();
+    Promise.all(asked.map(function (on) { return ctx.api('/v1/goninja/sessions/' + encodeURIComponent(id) + '?on=' + on); })).then(function (all) {
+      var good = all.every(function (res, n) { return res && res.ok && res.body && Array.isArray(res.body.kids) && res.body.on === asked[n] && res.body.session && res.body.session.id === id; });
+      if (!good) { failed(); return; }
+      printing = '';
+      weekPages = { id: id, read: Date.now(), days: all.map(function (res) { return res.body; }) };
+      ctx.render();
+      // Once it is printed, the paper is the day on screen again: a later Print from the browser menu is never an older week.
+      var done = function () { root.removeEventListener('afterprint', done); if (weekPages && weekPages.id === id) { weekPages = null; ctx.render(); } };
+      if (root.addEventListener && root.removeEventListener) root.addEventListener('afterprint', done);
+      root.print();
+    }, failed);
   }
   /** Who was taken off this date before gets everything back too. */
   function canceledWords(body) {
@@ -749,6 +778,7 @@
 
   function handle(act, el, ctx) {
     if (String(act || '').indexOf('cd-') !== 0) return false;
+    if (act !== 'cd-print-week') { weekPages = null; weekBad = ''; }
     var key = el.getAttribute('data-key');
     var id = el.getAttribute('data-id');
     var body;
@@ -768,8 +798,8 @@
     else if (act === 'cd-more') more[id] = !more[id];
     else if (act === 'cd-day') onDay[id] = el.getAttribute('data-on');
     else if (act === 'cd-member') ctx.openMember(id);
-    else if (act === 'cd-print') { printWeek = ''; printList(ctx, id); return true; }
-    else if (act === 'cd-print-week') { printWeek = id; printList(ctx, id, true); return true; }
+    else if (act === 'cd-print') { printList(ctx, id); return true; }
+    else if (act === 'cd-print-week') { printWeek(ctx, id); return true; }
     else if (act === 'cd-print-old') { oldPrint = ''; ctx.render(); root.print(); return true; }
     else if (act === 'cd-facts') {
       body = opened(ctx);
@@ -873,7 +903,7 @@
   }
   /** True while something is typed that was not saved. */
   function dirty() { return !!(sheet && sheet.touched && sheet.step !== 'find') || Object.keys(boxes).some(function (key) { return boxes[key].open && boxes[key].text !== String(boxes[key].was); }); }
-  function reset() { past = false; boxes = {}; onDay = {}; printing = oldPrint = printWeek = ''; sheet = null; opener = ''; if (root.clearTimeout) root.clearTimeout(timer); }
+  function reset() { past = false; boxes = {}; onDay = {}; printing = oldPrint = weekBad = ''; weekPages = null; sheet = null; opener = ''; if (root.clearTimeout) root.clearTimeout(timer); }
 
   /** Enter saves the number, Escape puts the old one back. */
   if (root.document && root.document.addEventListener) root.document.addEventListener('keydown', function (event) {

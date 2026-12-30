@@ -10,7 +10,6 @@
  *   GET  /v1/public/camp-booking/family/:code            the private page of one booking
  *   POST /v1/public/camp-booking/family/:code/children/:id, /waiver, /move
  *   POST /v1/public/camp-booking/family/:code/credits/:id   a free credit pays for another date
- *   GET  /v1/public/camp-booking/prefill                 a signed-in family's parent contact and children
  *
  * docs/crm/GN-CAMP-BOOKING.md is the agreement with the pages. The browser names dates, people,
  * and a card token. Prices, spots, the fee, and who is in After School are read here. No answer
@@ -45,8 +44,6 @@ import { PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT, partyPlace } from './party-words.
 import { assertCaptcha, assertRateLimit } from './public-guard.ts';
 import { isUuid, withTx, type SqlPool } from './query.ts';
 import { readOpaqueData } from './staff-payment-vault.ts';
-import type { Actor } from './auth.ts';
-import { lookupParentByEmail } from './parent-identity.ts';
 
 export const CAMP_BASE = 'camp-booking';
 const MOST_CHILDREN = 6;
@@ -153,42 +150,8 @@ export async function campAnswers(run: () => Promise<Answer>): Promise<Answer> {
 // What can be booked.
 // ---------------------------------------------------------------------------
 
-type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; clientIp?: string; deps?: PartyDeps; verifySession?: () => Promise<Actor> };
+type Input = { method: string; parts: string[]; search: URLSearchParams; body: Record<string, unknown>; pool: SqlPool; env: PartyEnv; clientIp?: string; deps?: PartyDeps };
 type Ctx = Input & { today: string; now: Date; deps: PartyDeps; ip: string };
-
-/** A signed-in family. Nobody else. Medical notes never leave this answer for an unsigned visitor. */
-async function prefill(ctx: Ctx): Promise<Answer> {
-  if (!ctx.verifySession) return { status: 200, body: { signedIn: false } };
-  let actor: Actor;
-  try { actor = await ctx.verifySession(); } catch { return { status: 200, body: { signedIn: false } }; }
-  if (actor.role !== 'guardian' && actor.role !== 'member') return { status: 200, body: { signedIn: false } };
-  const match = await lookupParentByEmail(ctx.pool as unknown as { query: SqlPool['query'] }, actor.email);
-  const familyId = match?.familyIds.find(id => actor.familyIds.includes(id)) || actor.familyIds[0] || '';
-  if (!familyId) return { status: 200, body: { signedIn: false } };
-  const guardian = (await ctx.pool.query(
-    `select g.first_name, g.last_name, g.email, g.phone from guardian_families gf join guardians g on g.id = gf.guardian_id
-      where gf.family_id = $1 order by (gf.role = 'payer') desc, g.first_name, g.id limit 1`, [familyId])).rows[0];
-  const members = (await ctx.pool.query(
-    `select m.first_name, m.last_name, m.birth_date::text as birth_date, k.medical_notes
-       from members m left join gn_kids k on k.member_id = m.id and k.joined_to is null
-      where m.family_id = $1 and m.location_id in ('goninjaW', 'goninjaV') and m.status::text not in ('cancelled', 'inactive')
-      order by m.first_name, m.last_name, m.id`, [familyId])).rows;
-  const campKids = (await ctx.pool.query(
-    `select first_name, last_name, birth_date::text as birth_date, medical_notes, parent_name, parent_phone, parent_email
-       from gn_kids where joined_to is null and member_id is null
-        and (lower(coalesce(parent_email, '')) = lower($1) or ($2 <> '' and regexp_replace(coalesce(parent_phone, ''), '\\D', '', 'g') like '%' || $2))
-      order by first_name, last_name, id`,
-    [actor.email, String(guardian?.phone ?? '').replace(/\D/g, '').slice(-10)])).rows;
-  const children = [...members, ...campKids].map(row => ({
-    first: String(row.first_name || ''), last: String(row.last_name || ''), birthDate: row.birth_date || null, medicalNotes: row.medical_notes ? String(row.medical_notes) : '',
-  })).filter((row, i, all) => row.first && all.findIndex(one => one.first === row.first && one.last === row.last && one.birthDate === row.birthDate) === i);
-  const parent = {
-    name: guardian ? `${guardian.first_name} ${guardian.last_name}`.trim() : '',
-    email: String(guardian?.email || actor.email || ''),
-    phone: String(guardian?.phone || campKids[0]?.parent_phone || ''),
-  };
-  return { status: 200, body: { signedIn: true, parent, children } };
-}
 
 async function switches({ pool, env, today, now }: Ctx): Promise<Answer> {
   const programs: Record<string, Record<Kind, boolean>> = {};
@@ -538,7 +501,6 @@ export async function handleCampBook(input: Input, now = new Date()): Promise<An
   if (path.length === 1) {
     if (route === 'GET switches') return switches(ctx);
     if (route === 'GET open') return plainly(() => open(ctx));
-    if (route === 'GET prefill') return plainly(() => prefill(ctx));
     if (route === 'POST quote') return campAnswers(() => quote(ctx));
     if (route === 'POST pay') return withTags(pool, 'gn_orders', ctx.body, body => campAnswers(() => pay({ ...ctx, body })));
     if (route === 'GET pay-config') {

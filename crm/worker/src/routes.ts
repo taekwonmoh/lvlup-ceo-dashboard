@@ -1195,7 +1195,6 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
         clientIp: input.clientIp,
         deps: { followUp: followUpDepsFromEnv(env, pool as unknown as Queryable) },
-        verifySession: input.authorization ? signIn : undefined,
       });
     }
     // Booking a Go Ninja birthday party: open times, paying, and the guest and host pages. No

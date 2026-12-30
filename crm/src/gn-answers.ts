@@ -67,7 +67,11 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
     care.allergies = said;
     care.noAllergies = body.noAllergies === true;
   }
-  if (has('medicalNotes')) care.medicalNotes = tidy(readWords(body.medicalNotes, 1000, 'Medical notes')) || null;
+  if (has('medicalNotes')) {
+    // Optional. "None" or "n/a" is the same as an empty box: it says nothing, and it never takes anything off the child.
+    const notes = tidy(readWords(body.medicalNotes, 1000, 'Medical notes'));
+    care.medicalNotes = notes && saysSomething(notes) ? notes : null;
+  }
   if (has('emergencyName')) care.emergencyName = tidy(readWords(body.emergencyName, 80, 'The emergency contact')) || null;
   if (has('emergencyPhone')) care.emergencyPhone = phoneOf(body.emergencyPhone, about, 'The emergency phone number');
   if (has('pickup')) {
@@ -152,7 +156,7 @@ const has = (list: Array<{ name: string }>, name: string) => list.some(one => sa
 const without = <T extends { name: string }>(list: T[], names: Array<{ name: string }>) => list.filter(person => !has(names, person.name));
 
 const around = (text: string | null) => `. ${lower(text).replace(/\.+$/, '')}. `;
-const hasAnswer = (text: string | null, answer: string) => around(text).includes(around(answer));
+export const hasAnswer = (text: string | null, answer: string) => around(text).includes(around(answer));
 /** The words without one answer in them, or null when nothing else is there. */
 function withoutAnswer(text: string | null, answer: string | null): string | null {
   if (!text || !answer || !hasAnswer(text, answer)) return text;
@@ -186,10 +190,14 @@ export function takenOffAfter(kid: KidRow, change: { pickup?: { before: Person[]
   return json === JSON.stringify(Object.fromEntries(Object.entries(now).filter(([, names]) => names.length))) ? null : json;
 }
 
+/** The most letters staff can save as medical notes of one child. A family types up to 1000 with each booking, and they add up. */
+export const MEDICAL_MOST = 4000;
 type Keep = {
   answers: Care; before: Care | null; by: string; from: string | null; studentSays: string | null; waivers: Signature[];
   /** Allergies another booking of this child still says. They stay when this family takes its own answer back. */
   alsoSaid?: string[];
+  /** Medical notes another booking of this child still says. They stay when this family changes its own words. */
+  alsoSaidMedical?: string[];
   /** What somebody who is not confirmed typed about a name that is on the “may NOT pick up” list already. It goes in the note of the child, with who typed it, and never next to the name. */
   aboutNot?: MayNot[];
 };
@@ -229,14 +237,17 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
       }
     }
   }
-  // Medical notes are optional. A blank box on a later booking does not wipe what is on file.
-  // A family that sends new words replaces its own earlier words. Staff can still edit the child.
-  if (answers.medicalNotes && answers.medicalNotes !== (before?.medicalNotes ?? null) && answers.medicalNotes !== tidy(kid.medical_notes)) {
-    set.medical_notes = answers.medicalNotes;
-    words.push('medical notes');
-  } else if (before && answers.medicalNotes !== before.medicalNotes && !answers.medicalNotes && before.medicalNotes && tidy(kid.medical_notes) === before.medicalNotes) {
-    set.medical_notes = null;
-    words.push('medical notes');
+  // Medical notes are kept like allergies: new words are added to what is on file. Only the earlier words of
+  // this same family make room for its correction, and not when another booking of the child says them too.
+  // An empty box, or "none", takes nothing off: only staff take medical notes off a child.
+  const notes = answers.medicalNotes, notesOnFile = tidy(kid.medical_notes) || null;
+  if (notes && notes !== (before?.medicalNotes ?? null)) {
+    const own = before?.medicalNotes ?? null, kept = own && (said.alsoSaidMedical ?? []).some(text => hasAnswer(text, own)) ? notesOnFile : withoutAnswer(notesOnFile, own);
+    const next = bothWords(kept, notes);
+    if (next !== notesOnFile) {
+      set.medical_notes = next;
+      words.push('medical notes');
+    }
   }
   const contact = (care: Pick<Care, 'emergencyName' | 'emergencyPhone'> | null) => `${lower(care?.emergencyName)}|${care?.emergencyPhone ?? ''}`;
   if (answers.emergencyPhone && contact(answers) !== contact(before) && contact(answers) !== `${lower(kid.emergency_name)}|${kid.emergency_phone ?? ''}`) {

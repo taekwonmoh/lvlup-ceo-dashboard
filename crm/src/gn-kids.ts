@@ -23,7 +23,7 @@ import {
   audit, GnRefusal, isDesk, needDesk, needManager, notFound, notOn, readPhone, readText, refuse, refuseCards, staffNames, versionSql, type Answer, type Ctx, type Db,
 } from './gn-access.ts';
 import { AFTER_SCHOOL_AT, ageOn, closeTo, isDay, isGnLocation, maybeOneName, nameLettersSql, nameWords, fullNameKind, phoneWords, sameName, saysSomething, tidy, WEEKDAYS, type GnLocation } from './gn-words.ts';
-import { takenOffAfter, waiversOf } from './gn-answers.ts';
+import { MEDICAL_MOST, takenOffAfter, waiversOf } from './gn-answers.ts';
 import { loadTold, releaseHeld, waitingNames, type Told } from './gn-told.ts';
 import { loadMoneyTaken } from './money-back.ts';
 import { escapeLike } from './member-search.ts';
@@ -360,7 +360,7 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
     facts.set(WAIVER_AT, body.waiverAt);
   }
   text('note', 'note', 4000, 'The note');
-  if (has('medicalNotes')) facts.set('medical_notes', readText(body.medicalNotes, 1000, 'Medical notes'));
+  if (has('medicalNotes')) facts.set('medical_notes', readText(body.medicalNotes, MEDICAL_MOST, 'Medical notes'));
   if (WHO.some(has)) {
     needDesk(actor, 'change a child’s name or parent');
     for (const [key, column, label] of [['first', 'first_name', 'first name'], ['last', 'last_name', 'last name']] as const) {
@@ -448,7 +448,8 @@ export async function saveFacts(client: Sql, actor: Actor, row: KidRow, version:
   const said = [...new Set(changed.map(([column]) => LABELS[column]))];
   await audit(client, {
     by: actor.email, action: 'gn_kid_changed', entity: 'gn_kid', id: String(row.id), locationId: String(row.location_id), text: `Changed ${said.join(', ')}.`,
-    more: { changes: Object.fromEntries(changed.map(([column, value]) => [column, { from: row[column] ?? null, to: value ?? null }])) },
+    // That medical notes changed is in the words above. What they say stays on the child, and is not copied here.
+    more: { changes: Object.fromEntries(changed.filter(([column]) => column !== 'medical_notes').map(([column, value]) => [column, { from: row[column] ?? null, to: value ?? null }])) },
   });
   return true;
 }

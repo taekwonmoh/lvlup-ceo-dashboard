@@ -8,6 +8,9 @@
  * as "told us online, not confirmed" on the child, at the door, and under Needs a look. A new allergy
  * goes on the child at once, because it can only make somebody more careful. The same holds for a new
  * line with the name of another child: until staff say it is somebody else, it could be that child.
+ * Medical notes are not like that: "give two tablets at lunch" is something staff would do. So the
+ * medical notes of somebody who is not confirmed wait too, shown as not confirmed, and are added to
+ * what is on file only after the call. They never take the place of what is there.
  * The signature of somebody who is not a parent on file waits too, and the waiver is missing until then.
  *
  * All of it is about a day the child comes, except a "may NOT pick up" name: that one waits for an
@@ -28,7 +31,7 @@ import { createHash } from 'node:crypto';
 import { afterSchoolStudents } from './after-school.ts';
 import { chicagoToday } from './dates.ts';
 import { audit, needAfterSchool, needCamps, needDesk, notFound, readText, refuse, type Answer, type Ctx, type Db } from './gn-access.ts';
-import { careOf, keepAnswers, signaturesOf, studentAllergies, takenOffOf, waiversOf, wasTakenOff, type Care, type Signature } from './gn-answers.ts';
+import { careOf, hasAnswer, keepAnswers, signaturesOf, studentAllergies, takenOffOf, waiversOf, wasTakenOff, type Care, type Signature } from './gn-answers.ts';
 import { loadKid, loadKids, lockLiveKid, type KidRow, type KidView, type MayNot, type Person } from './gn-kids.ts';
 import { AFTER_SCHOOL_AT, sameName, tidy } from './gn-words.ts';
 import { PARTY_TEXT, partyPlace } from './party-words.ts';
@@ -46,6 +49,8 @@ export type Told = {
   emergency: { name: string; phone: string } | null;
   /** The family said "no allergies", and nothing is on file. */
   noAllergies: boolean;
+  /** Medical notes that are not on the child yet. They are added to what is there, and take nothing off. */
+  medical: string | null;
   /** Who paid, when that is not a parent on file. Then this name is not in `pickup` again. */
   payer: { name: string; phone: string; relation: string } | null;
   /** Of `pickup`: staff took this person off the list earlier. */
@@ -55,12 +60,12 @@ export type Told = {
   /** The date is over, or the child was taken off. Then only the "may NOT pick up" names wait. */
   over: boolean;
 };
-export const TOLD_PARTS = ['pickup', 'may_not', 'emergency', 'no_allergies', 'payer', 'waiver'] as const;
+export const TOLD_PARTS = ['pickup', 'may_not', 'emergency', 'no_allergies', 'medical', 'payer', 'waiver'] as const;
 
 const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
 const has = (list: Array<{ name: string }>, name: string) => list.some(one => sameName(one.name, name));
 /** What of one booking waits for a parent on file, before looking at what is on the child. */
-type Waits = { pickup?: string[]; mayNot?: string[]; emergency?: boolean; noAllergies?: boolean; payer?: boolean; waiver?: boolean };
+type Waits = { pickup?: string[]; mayNot?: string[]; emergency?: boolean; noAllergies?: boolean; medical?: boolean; payer?: boolean; waiver?: boolean };
 const waitsOf = (row: Record<string, any>): Waits => row.waits ?? {};
 /** Only what is there, and null when nothing is. */
 const saveWaits = (waits: Waits): string | null => {
@@ -68,7 +73,7 @@ const saveWaits = (waits: Waits): string | null => {
   return kept.length ? JSON.stringify(Object.fromEntries(kept)) : null;
 };
 const named = (names: string[] | undefined, name: string) => (names ?? []).some(one => sameName(one, name));
-const saidOf = (care: Care, signer: unknown) => createHash('sha256').update(JSON.stringify([care.pickup.map(p => [p.name, p.phone, p.relation]), care.mayNot.map(p => [p.name, p.note]), care.emergencyName, care.emergencyPhone, care.noAllergies, signer ?? null])).digest('hex').slice(0, 12);
+const saidOf = (care: Care, signer: unknown) => createHash('sha256').update(JSON.stringify([care.pickup.map(p => [p.name, p.phone, p.relation]), care.mayNot.map(p => [p.name, p.note]), care.emergencyName, care.emergencyPhone, care.noAllergies, signer ?? null, ...(care.medicalNotes ? [care.medicalNotes] : [])])).digest('hex').slice(0, 12);
 /** Who signed for which location. */
 const signersOf = (row: Record<string, any>): unknown => { const signed = signaturesOf(row, String(row.location_id)); return signed.length ? signed.map(one => [one.at, one.signer]) : null; };
 const versionOf = (row: Record<string, any>) => createHash('sha256').update(saidOf(careOf(row), signersOf(row)) + saveWaits(waitsOf(row))).digest('hex').slice(0, 12);
@@ -86,12 +91,13 @@ function toldOf(row: Record<string, any>, kid: KidView): Told | null {
   const known = [...kid.emergency, ...parents];
   const emergency = !over && waits.emergency && care.emergencyPhone && !known.some(person => digits(person.phone) === digits(care.emergencyPhone)) ? { name: care.emergencyName || '', phone: care.emergencyPhone } : null;
   const noAllergies = !over && waits.noAllergies === true && care.noAllergies && !kid.allergies.length && !kid.noAllergiesOn;
+  const medical = !over && waits.medical === true && care.medicalNotes && !hasAnswer(kid.medicalNotes, care.medicalNotes) ? care.medicalNotes : null;
   const payer = !over && waits.payer === true && (own ? kid.twins.length > 0 : !has(parents, row.buyer_name) && !has(kid.pickup, row.buyer_name));
   const signed = over || !waits.waiver ? [] : newSignatures(row, kid);
-  if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !payer && !signed.length) return null;
+  if (!pickup.length && !mayNot.length && !emergency && !noAllergies && !medical && !payer && !signed.length) return null;
   return {
     own, source: row.source === 'after_school' ? 'after_school' : 'camp', orderKidId: String(row.id), version: versionOf(row), at: new Date(row.created_at).toISOString(), buyerName: String(row.buyer_name), buyerPhone: String(row.buyer_phone),
-    pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies,
+    pickup: payer ? pickup.filter(person => !sameName(person.name, row.buyer_name)) : pickup, mayNot, emergency, noAllergies, medical,
     payer: payer ? { name: String(row.buyer_name), phone: String(row.buyer_phone), relation: care.pickup.find(person => sameName(person.name, row.buyer_name))?.relation || '' } : null,
     tookOff: pickup.filter(person => wasTakenOff(row.taken_off?.pickup ?? [], person.name)).map(person => person.name),
     waiver: signed.length ? { signer: [...new Set(signed.map(one => one.signer))].join(' and '), on: chicagoToday(signed[0].on), where: signed.map(one => partyPlace(one.at).school).join(' and ') } : null, over,
@@ -205,6 +211,10 @@ const contactOf = (care: Care) => `${tidy(care.emergencyName).toLowerCase()}|${d
 const alsoSaid = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<string[]> => (await client.query(
   `select c.allergies from gn_order_kids c join gn_kids k on k.id = c.kid_id where coalesce(k.joined_to, k.id) = $1 and c.id <> $2 and c.allergies is not null`, [kid.id, orderKidId])).rows.map(row => String(row.allergies));
 
+/** The same for medical notes. */
+const alsoSaidMedical = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<string[]> => (await client.query(
+  `select c.medical_notes from gn_order_kids c join gn_kids k on k.id = c.kid_id where coalesce(k.joined_to, k.id) = $1 and c.id <> $2 and c.medical_notes is not null`, [kid.id, orderKidId])).rows.map(row => String(row.medical_notes));
+
 /**
  * Saves the answers of one booked child on the child of the lists, who is locked, or holds them.
  * `row` is the row of gn_order_kids, or of gn_after_school_requests with `source` in it, before the change, `before` what it said earlier. `desk`: staff
@@ -223,17 +233,19 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
   const filed = waiversOf(kid), unsigned = said.waivers.filter(one => !filed[one.at]?.on), parents = unsigned.length && !own ? await parentNames(client, kid) : [];
   const signs = unsigned.filter(one => parents.some(name => sameName(name, one.signer)));
   await keepAnswers(client, kid, {
-    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [], medicalNotes: care.medicalNotes }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [], medicalNotes: before?.medicalNotes ?? null } : null, aboutNot: care.mayNot,
+    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [] } : null, aboutNot: care.mayNot,
     by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waivers: signs,
   });
   // Only what is new is asked about, and what waited already. The rest was answered, or it counted.
   const now = waitsOf(row), fresh = {
     pickup: care.pickup.filter(person => !before || !has(before.pickup, person.name)).map(person => person.name), mayNot: care.mayNot.filter(person => !before || !has(before.mayNot, person.name)).map(person => person.name),
     emergency: !!care.emergencyPhone && (!before || contactOf(before) !== contactOf(care)), noAllergies: care.noAllergies && !before?.noAllergies, payer: !row.held, waiver: unsigned.length > signs.length,
+    // Medical notes of somebody who is not confirmed never go on the child by themselves. Words that are on file already ask nothing.
+    medical: !!care.medicalNotes && care.medicalNotes !== (before?.medicalNotes ?? null) && !hasAnswer(tidy(kid.medical_notes) || null, care.medicalNotes),
   };
   const waits: Waits = {
     pickup: [...care.pickup.filter(person => named(now.pickup, person.name)).map(person => person.name), ...fresh.pickup], mayNot: [...(now.mayNot ?? []), ...fresh.mayNot],
-    emergency: now.emergency || fresh.emergency, noAllergies: (now.noAllergies || fresh.noAllergies) && care.noAllergies, payer: now.payer || fresh.payer, waiver: now.waiver || fresh.waiver,
+    emergency: now.emergency || fresh.emergency, noAllergies: (now.noAllergies || fresh.noAllergies) && care.noAllergies, medical: (now.medical || fresh.medical) && !!care.medicalNotes, payer: now.payer || fresh.payer, waiver: now.waiver || fresh.waiver,
   };
   await client.query(
     `update ${tableOf(row)} set held = true, told_answer = case when $2 then null else told_answer end, applied = $3::jsonb, waits = $4::jsonb where id = $1`,
@@ -253,8 +265,9 @@ async function letCount(client: Sql, kid: KidRow, row: Row, said: { care: Care; 
   await keepAnswers(client, kid, {
     answers: { ...care, pickup: care.pickup.filter(person => !named(ask, person.name)) }, before, by: said.by, from: own ? null : said.buyerName,
     studentSays: await studentAllergies(client, kid.member_id), waivers: said.waivers, alsoSaid: before?.allergies ? await alsoSaid(client, kid, row.id) : [],
+    alsoSaidMedical: before?.medicalNotes ? await alsoSaidMedical(client, kid, row.id) : [],
   });
-  const waits = saveWaits({ ...now, pickup: ask, emergency: now.emergency && !!before && contactOf(before) === contactOf(care) });
+  const waits = saveWaits({ ...now, pickup: ask, emergency: now.emergency && !!before && contactOf(before) === contactOf(care), medical: false });
   await client.query(`update ${tableOf(row)} set waits = $2::jsonb, told_answer = case when $3 then null else told_answer end where id = $1`, [row.id, waits, ask.some(name => !named(now.pickup, name))]);
 }
 
@@ -361,6 +374,7 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     const care: Care = {
       ...NOBODY, pickup: people, mayNot: used('may_not') ? told.mayNot.map(({ name, note }) => ({ name, note })) : [], noAllergies: used('no_allergies') && told.noAllergies,
       emergencyName: used('emergency') ? told.emergency?.name || null : null, emergencyPhone: used('emergency') ? told.emergency?.phone ?? null : null,
+      medicalNotes: used('medical') ? told.medical : null,
     };
     const both = care.pickup.find(person => has([...care.mayNot, ...view.mayNot], person.name));
     if (both) throw refuse(409, 'bad_people', `${both.name} would be on both lists. Choose one. Nothing was saved.`);
@@ -375,7 +389,7 @@ export async function answerTold(ctx: Ctx, id: string): Promise<Answer> {
     for (const one of [row, ...twins]) if (one.source === 'after_school') await forgetCare(client, one.id);
     await audit(client, {
       by: actor.email, action: use.length ? 'gn_told_used' : 'gn_told_not_used', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id),
-      text: use.length ? `Asked a parent on file about what ${told.buyerName} typed on the website, and used it.` : `Did not use what ${told.buyerName} typed on the website.${checked ? ` Checked: ${checked.what}, with ${checked.with}.` : ''}`, more: { orderKidId: id, use, told, checked },
+      text: use.length ? `Asked a parent on file about what ${told.buyerName} typed on the website, and used it.` : `Did not use what ${told.buyerName} typed on the website.${checked ? ` Checked: ${checked.what}, with ${checked.with}.` : ''}`, more: { orderKidId: id, use, told: { ...told, medical: told.medical ? true : null }, checked },
     });
     return String(kid.id);
   });

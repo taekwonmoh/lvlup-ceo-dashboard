@@ -50,44 +50,11 @@
   function readDraft() {
     const saved = stored(DRAFT).form;
     if (saved && Array.isArray(saved.kids) && saved.kids.length && saved.buyer) {
-      saved.kids.forEach(kid => { kid.care = Object.assign(C.emptyCare(), kid.care || {}, { medicalNotes: (kid.care && kid.care.medicalNotes) || '' }); });
-      saved.confirmed = saved.confirmed === true;
+      // A form that was kept before this page had the medical notes box.
+      saved.kids.forEach(kid => { if (kid.care && typeof kid.care.medicalNotes !== 'string') kid.care.medicalNotes = ''; });
       return saved;
     }
-    return { signer: '', signed: false, confirmed: false, buyer: { name: '', email: '', phone: '' }, kids: [newKid()] };
-  }
-  const familyToken = () => {
-    try { return sessionStorage.getItem('lvlupCrmApiToken') || localStorage.getItem('gnFamilyToken') || window.GN_FAMILY_TOKEN || ''; } catch (err) { return ''; }
-  };
-  function askPrefill() {
-    const token = familyToken();
-    if (!token) return Promise.resolve(null);
-    const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
-    const api = (local ? 'http://127.0.0.1:8791' : 'https://lvlup-crm-api-prod.mike-moh.workers.dev') + '/v1/public/camp-booking/prefill';
-    return fetch(api, { headers: { authorization: 'Bearer ' + token }, credentials: 'omit', cache: 'no-store' })
-      .then(res => res.json().then(body => (res.status === 200 && body && body.signedIn ? body : null)))
-      .catch(() => null);
-  }
-  function applyPrefill(data) {
-    if (!data || !form) return;
-    if (data.parent) {
-      if (!form.buyer.name && data.parent.name) form.buyer.name = data.parent.name;
-      if (!form.buyer.email && data.parent.email) form.buyer.email = data.parent.email;
-      if (!form.buyer.phone && data.parent.phone) form.buyer.phone = data.parent.phone;
-    }
-    (data.children || []).forEach((child, n) => {
-      if (!form.kids[n]) form.kids.push(newKid(child.last || ''));
-      const kid = form.kids[n];
-      if (!kid.first && child.first) kid.first = child.first;
-      if (!kid.last && child.last) kid.last = child.last;
-      if (!kid.birth && child.birthDate) {
-        const iso = String(child.birthDate).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        kid.birth = iso ? Number(iso[2]) + '/' + Number(iso[3]) + '/' + iso[1] : child.birthDate;
-      }
-      if (!kid.care.medicalNotes && child.medicalNotes) kid.care.medicalNotes = child.medicalNotes;
-    });
-    form.prefilled = true;
-    form.confirmed = false;
+    return { signer: '', signed: false, buyer: { name: '', email: '', phone: '' }, kids: [newKid()] };
   }
 
   const bookAddress = () => location.pathname + '?location=' + st.locationId + '&program=' + st.kind;
@@ -248,8 +215,7 @@
       return '<div class="gc-kid" role="group" aria-label="' + (form.kids.length > 1 ? 'Child ' + (n + 1) : 'Your child') + '">' +
         (form.kids.length > 1 ? '<div class="gc-kid__head"><h3>Child ' + (n + 1) + '</h3><button type="button" class="gp-link" data-drop="' + n + '" aria-label="Remove child ' + (n + 1) + '">Remove</button></div>' : '') +
         '<div class="gp-row gc-row--kid">' + C.field('First name', path + '.first', kid.first, 'autocomplete="off" maxlength="40"') + C.field('Last name', path + '.last', kid.last, 'autocomplete="off" maxlength="40"') +
-        C.field('Date of birth', path + '.birth', kid.birth, 'inputmode="numeric" autocomplete="bday" maxlength="10" placeholder="MM/DD/YYYY"') + '</div>' +
-        '<p class="gc-help">Date of birth is required. Summer Camp is for ages 7 and up.</p>' +
+        C.field('Birth date', path + '.birth', kid.birth, 'inputmode="numeric" autocomplete="off" maxlength="10" placeholder="MM/DD/YYYY"') + '</div>' +
         (asks || kid.afterSchool ? C.check('This child is in our After School program', path + '.afterSchool', kid.afterSchool) : '') + '</div>';
     }).join('') + (form.kids.length < MOST_CHILDREN ? '<button type="button" class="gc-add" data-kid-more>Add another child</button>' : '');
   }
@@ -276,7 +242,7 @@
       '<p class="gp-meta">' + words.name + ' at Go Ninja ' + schoolName(st.locationId) + (weekly ? '. Each class has its own ages' : displayMinOf(program, st.kind) ? '. Ages ' + displayMinOf(program, st.kind) + ' and up' : '') + '.' + (days || time ? '<br>' + [days, time].filter(Boolean).join(', ') + '.' : '') + '</p>' +
       (early.length ? '<p class="gc-early"><strong>' + esc(early[0].words) + '</strong><span>' + early.slice(1).map(step => 'Then ' + esc(step.words) + '.').join(' ') + (early.length > 1 ? ' After that, full price.' : 'After that, full price.') + '</span></p>' : '') +
       '<p class="gp-meta">Prices are for one child' + (words.one === 'week' ? ', for the whole week' : weekly ? ', for every class of the session' : '') + '. The card fee is added to the total.' + (school ? ' ' + money(Number(school), true) + ' for a child in our After School program.' : '') + '</p><p class="gp-meta">Booked before? Choose only new ' + (weekly ? 'classes. The classes' : 'dates. The dates') + ' you have are on your private page.</p>' +
-      (rows.length ? '<ul class="gc-list">' + rows.map(s => row(s, days, time, year)).join('') + '</ul>' : '<p class="gp-empty">' + (weekly ? 'No classes are open right now.' : 'No dates are open right now.') + ' Email <a href="mailto:contact@letsgoninja.com">contact@letsgoninja.com</a>.</p>');
+      (rows.length ? '<ul class="gc-list">' + rows.map(s => row(s, days, time, year)).join('') + '</ul>' : '<p class="gp-empty">' + (weekly ? 'No classes are open right now.' : 'No dates are open right now.') + ' Call ' + P.CALL + ' or text ' + P.TEXT + '.</p>');
     markRows();
   }
 
@@ -346,7 +312,7 @@
   }
   function youngWords(kid, n, s) {
     const ages = agesOf(s);
-    return (s.weekly ? s.name : KINDS[s.kind].name) + ' is for ' + C.agesWords(ages.shownMin, ages.max).replace(/^A/, 'a') + '. ' + kidName(kid, n) + ' is ' + ageOn(goodBirth(kid), s.from) + ' on ' + P.sayDate(s.from, { weekday: undefined, year: undefined }) + ', so we took that off. Email contact@letsgoninja.com and we will look at it with you.';
+    return (s.weekly ? s.name : KINDS[s.kind].name) + ' is for ' + C.agesWords(ages.shownMin, ages.max).replace(/^A/, 'a') + '. ' + kidName(kid, n) + ' is ' + ageOn(goodBirth(kid), s.from) + ' on ' + P.sayDate(s.from, { weekday: undefined, year: undefined }) + ', so we took that off. Call (608) 602-4300 or text (608) 200-5253, and we will look at it with you.';
   }
 
   function checkKids() {
@@ -436,7 +402,7 @@
     const names = (q.afterSchoolNotFound || []).map(ref => form.kids.find(kid => kid.ref === ref)).filter(Boolean).map(kid => esc(kidName(kid, form.kids.indexOf(kid))));
     if (!names.length) return '';
     return '<p class="gp-note gp-note--ok gc-note">' + (C.emailOk(form.buyer.email) || C.phoneOk(form.buyer.phone)
-      ? 'We could not find ' + C.list(names) + ' in After School with this birth date and this email or phone. Check them, or email contact@letsgoninja.com.'
+      ? 'We could not find ' + C.list(names) + ' in After School with this birth date and this email or phone. Check them, or call us at ' + P.CALL + '.'
       : 'The After School price is added once you type your email and phone on the next step.') + '</p>';
   }
 
@@ -483,10 +449,10 @@
     const sharing = form.kids.filter((kid, n) => !n || kid.same);
     el('gcCare').innerHTML = form.kids.map((kid, n) => {
       const path = 'kids.' + n + '.care', name = kidName(kid, n), own = !n || !kid.same;
-      return '<section class="gp-card" aria-labelledby="gcCare' + n + '"><h2 id="gcCare' + n + '">About ' + esc(name) + '</h2>' +
-        (goodBirth(kid) ? '<p class="gp-meta">Date of birth: ' + esc(kid.birth) + '</p>' : '') + C.allergyHtml(path, kid.care, name) +
-        '<label for="' + C.idOf(path + '.medicalNotes') + '"><span>Allergies, dietary restrictions, medications, or medical notes <small>(optional)</small></span><textarea id="' + C.idOf(path + '.medicalNotes') + '" data-bind="' + path + '.medicalNotes" maxlength="1000" rows="2">' + esc(kid.care.medicalNotes || '') + '</textarea></label>' +
-        '<p class="gc-help">Tell us anything staff should know while ' + esc(name) + ' is here. Leave this blank if there is nothing to add. You can change it later on your private page.</p>' +
+      return '<section class="gp-card" aria-labelledby="gcCare' + n + '"><h2 id="gcCare' + n + '">About ' + esc(name) + '</h2>' + C.allergyHtml(path, kid.care, name) +
+        // Optional, and one for each child: brothers and sisters share contacts, never medical notes.
+        '<label for="' + C.idOf(path + '.medicalNotes') + '"><span>Dietary restrictions, medications, or other medical notes <small>(optional)</small></span><textarea id="' + C.idOf(path + '.medicalNotes') + '" data-bind="' + path + '.medicalNotes" maxlength="1000" rows="2">' + esc(kid.care.medicalNotes || '') + '</textarea></label>' +
+        '<p class="gp-meta">Only our staff see this. Leave it empty if there is nothing to add.</p>' +
         (n ? C.check('Same emergency contact and pickup people as ' + esc(kidName(form.kids[0], 0)), 'kids.' + n + '.same', kid.same) : '') +
         (own ? C.peopleHtml(path, kid.care, n ? name : allNames(sharing)) : '<div id="gcAlso' + n + '" data-rows="' + alsoRows(kid) + '">' + alsoOf(kid, n) + '</div>') + '</section>';
     }).join('');
@@ -505,12 +471,8 @@
   function renderStep2() {
     el('gcChosen').innerHTML = '<p class="gp-when">' + placesWords() + '</p><p>Go Ninja ' + schoolName(st.locationId) + '</p><button type="button" class="gp-link" data-act="back">Change ' + (forClasses() ? 'classes' : 'dates') + ' or children</button>';
     el('gcChosen').setAttribute('aria-label', forClasses() ? 'Your classes' : 'Your dates');
-    el('gcBuyer').innerHTML = '<h2 id="gcBuyerTitle">Parent or guardian</h2>' +
-      (form.prefilled ? '<p class="gp-note gc-note">We filled this from your family account. Check it, then confirm below.</p>' : '') +
-      C.field('Full name', 'buyer.name', form.buyer.name, 'autocomplete="name" maxlength="80"') +
-      '<div class="gp-row gp-row--wide">' + C.field('Email', 'buyer.email', form.buyer.email, 'type="email" autocomplete="email" maxlength="120"') + C.field('Mobile phone', 'buyer.phone', form.buyer.phone, 'type="tel" autocomplete="tel" maxlength="24"') + '</div>' +
-      '<p class="gc-help">Full name, email, and mobile phone are required so staff can reach you.</p>' +
-      (form.prefilled ? C.check('These parent details are right', 'confirmed', form.confirmed) : '');
+    el('gcBuyer').innerHTML = '<h2 id="gcBuyerTitle">Your details</h2>' + C.field('Your name', 'buyer.name', form.buyer.name, 'autocomplete="name" maxlength="80"') +
+      '<div class="gp-row gp-row--wide">' + C.field('Email', 'buyer.email', form.buyer.email, 'type="email" autocomplete="email" maxlength="120"') + C.field('Phone', 'buyer.phone', form.buyer.phone, 'type="tel" autocomplete="tel" maxlength="24"') + '</div>';
     renderCare();
     renderWaiver();
     el('gcRefund').innerHTML = C.rulesHtml(here().refund, chosenKinds());
@@ -644,10 +606,9 @@
   }
 
   function checkDetails() {
-    if (form.buyer.name.trim().length < 2) wrong(el(idOf('buyer.name')), 'Enter the parent or guardian’s full name.');
+    if (form.buyer.name.trim().length < 2) wrong(el(idOf('buyer.name')), 'Enter your name.');
     if (!C.emailOk(form.buyer.email)) wrong(el(idOf('buyer.email')), 'Enter your email address.');
-    if (!C.phoneOk(form.buyer.phone)) wrong(el(idOf('buyer.phone')), 'Enter your mobile phone number with the area code.');
-    if (form.prefilled && !form.confirmed) wrong(el(idOf('confirmed')), 'Confirm the parent details we filled in.');
+    if (!C.phoneOk(form.buyer.phone)) wrong(el(idOf('buyer.phone')), 'Enter your phone number with the area code.');
     form.kids.forEach((kid, n) => {
       const path = 'kids.' + n + '.care';
       C.checkAllergies(path, kid.care, kidName(kid, n));
@@ -735,7 +696,7 @@
     });
   }
 
-  const HELP = '<p>Email <a href="mailto:contact@letsgoninja.com">contact@letsgoninja.com</a>.</p>';
+  const HELP = '<p>Call ' + P.CALL + ' or text ' + P.TEXT + '.</p>';
   function earlier(words) {
     page('earlier', '<h1>An earlier payment is being checked</h1><div class="gp-card"><p class="gp-note" role="alert">' + esc(words) + '</p>' + HELP + '</div>', 'Payment being checked');
   }
@@ -745,7 +706,7 @@
     const over = st.polls >= 12;
     page('checking', '<h1>Your payment is being checked</h1><div class="gp-card"><p class="gp-note" role="status">' + esc(body ? body.message || 'Your payment is being checked. Do not pay again.' : REACH) + '</p>' +
       (body && body.invoiceNumber ? '<p>Payment number ' + esc(body.invoiceNumber) + '</p>' : '') +
-      '<p>' + (over ? 'Keep this page or email contact@letsgoninja.com. Do not pay again.' : 'This page looks again by itself.') + '</p>' +
+      '<p>' + (over ? 'Keep this page or call us at ' + P.CALL + '. Do not pay again.' : 'This page looks again by itself.') + '</p>' +
       '<button type="button" class="gp-btn" data-act="look" style="margin-top: 1rem;">Check again</button></div>', 'Payment being checked');
     if (!over) {
       st.polls += 1;
@@ -801,14 +762,14 @@
           if (p.start && p.end) lines.push('DTSTART:' + day + 'T' + clock(p.start), 'DTEND:' + day + 'T' + clock(p.end));
           else lines.push('DTSTART;VALUE=DATE:' + day, 'DTEND;VALUE=DATE:' + next.toISOString().slice(0, 10).replace(/-/g, ''), 'TRANSP:TRANSPARENT');
           lines.push('SUMMARY:' + text('Go Ninja ' + p.name + ', ' + C.list(names) + ' (class ' + (n + 1) + ' of ' + p.classDates.length + ')'), 'LOCATION:' + text('Go Ninja, ' + String(c.address || c.school)),
-            'DESCRIPTION:' + text((c.goodToKnow || []).join('\n') + '\nEmail contact@letsgoninja.com.'), 'END:VEVENT');
+            'DESCRIPTION:' + text((c.goodToKnow || []).join('\n') + '\nCall (608) 602-4300 or text (608) 200-5253.'), 'END:VEVENT');
         });
         return;
       }
       lines.push('BEGIN:VEVENT', 'UID:' + id + '-' + text(c.invoiceNumber) + '@goninja.net', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
         'DTSTART;VALUE=DATE:' + p.from.replace(/-/g, ''), 'DTEND;VALUE=DATE:' + end.toISOString().slice(0, 10).replace(/-/g, ''), 'TRANSP:TRANSPARENT',
         'SUMMARY:' + text('Go Ninja ' + p.name + ', ' + C.list(names) + ', ' + C.span(p.start, p.end)), 'LOCATION:' + text('Go Ninja, ' + String(c.address || c.school)),
-        'DESCRIPTION:' + text((c.goodToKnow || []).join('\n') + '\nEmail contact@letsgoninja.com.'), 'END:VEVENT');
+        'DESCRIPTION:' + text((c.goodToKnow || []).join('\n') + '\nCall (608) 602-4300 or text (608) 200-5253.'), 'END:VEVENT');
     });
     return lines.concat('END:VCALENDAR').map(fold).join('\r\n') + '\r\n';
   }
@@ -941,11 +902,8 @@
       showForm();
       history.replaceState(null, '', bookAddress());
       st.pushed = false;
-      return askPrefill().then(data => {
-        applyPrefill(data);
-        goStep(1, true);
-        top([message, lost].filter(Boolean).join(' '));
-      });
+      goStep(1, true);
+      top([message, lost].filter(Boolean).join(' '));
     });
   }
 
@@ -959,7 +917,7 @@
       if (!res || res.status >= 500 || res.status === 429) { checking(null); return; }
       if (res.status === 404) {
         forget();
-        page('none', '<h1>We cannot find that booking</h1><div class="gp-card"><p>Nothing was charged. Check that you opened the whole address, or email contact@letsgoninja.com.</p><a class="gp-btn" style="margin-top: 1rem;" href="/book-camp">See open dates</a></div>');
+        page('none', '<h1>We cannot find that booking</h1><div class="gp-card"><p>Nothing was charged. Check that you opened the whole address, or call ' + P.CALL + '.</p><a class="gp-btn" style="margin-top: 1rem;" href="/book-camp">See open dates</a></div>');
         return;
       }
       answered(res);

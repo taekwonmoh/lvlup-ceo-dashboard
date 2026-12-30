@@ -211,11 +211,17 @@
   }
   function ownAllergyHtml(ctx, kid, cell) {
     var list = (kid.allergies || []).map(function (row) { return row.text; }).filter(Boolean);
-    var medical = kid.medicalNotes ? '<span class="gn-allergy">' + ctx.icon('alert') + '<span>' + (cell ? '<span class="gn-sr">Medical: </span>' : 'Medical: ') + ctx.esc(kid.medicalNotes) + '</span></span>' : '';
+    // "Medical:" is always written out. In a table the column is "Allergies and medical", and these words are not an allergy.
+    var medical = kid.medicalNotes ? '<span class="gn-allergy">' + ctx.icon('alert') + '<span>Medical: ' + ctx.esc(kid.medicalNotes) + '</span></span>' : '';
+    // Medical notes typed online by somebody who is not confirmed. Staff see them, and they are not on file until a parent was called.
+    medical += toldMedical(kid).map(function (words) { return '<span class="gn-told">' + (cell ? '' : ctx.icon('alert')) + '<span><strong>' + (cell ? 'Not confirmed' : 'Typed online, not confirmed:') + '</strong> Medical: ' + ctx.esc(words) + '</span></span>'; }).join('');
     if (list.length) return '<span class="gn-allergy">' + ctx.icon('alert') + '<span>' + (cell ? '<span class="gn-sr">Allergy: </span>' : 'Allergy: ') + ctx.esc(list.join('. ')) + '</span></span>' + medical;
     if (kid.noAllergiesOn) return '<span class="gn-quiet">No allergies. A parent told us on ' + dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.</span>' + medical;
-    return (medical || '<span class="gn-missing">' + (cell ? '' : 'Allergies: ') + NOTHING + '</span>');
+    // Medical notes are not an answer about allergies. The question stays open until a parent answers it.
+    return '<span class="gn-missing">' + (cell && !medical ? '' : 'Allergies: ') + NOTHING + '</span>' + medical;
   }
+  /** Medical notes that wait for a call, each text once. */
+  function toldMedical(kid) { return (kid.told || []).map(function (one) { return one.medical; }).filter(function (words, at, all) { return words && all.indexOf(words) === at; }); }
   function parentContactHtml(ctx, kid) {
     var rows = sureParents(kid).filter(function (who) { return who && (who.name || who.phone || who.email); });
     if (!rows.length) return '<span class="gn-missing">Parent: ' + NOTHING + '</span>';
@@ -242,7 +248,7 @@
     var who = function (list) { return list.map(function (person) { return person.name + (person.relation ? ' (' + person.relation + ')' : ''); }).join(', '); };
     var can = (one.pickup || []).slice();
     if (one.payer) can.unshift(one.payer);
-    return [can.length ? who(can) + ' can pick up' : '', (one.tookOff || []).length ? 'Our staff took ' + one.tookOff.join(' and ') + ' off the list earlier' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
+    return [can.length ? who(can) + ' can pick up' : '', (one.tookOff || []).length ? 'Our staff took ' + one.tookOff.join(' and ') + ' off the list earlier' : '', (one.mayNot || []).length ? notWords(one.mayNot) : '', one.emergency ? 'Emergency contact ' + [one.emergency.name, one.emergency.phone].filter(Boolean).join(' ') : '', one.medical && !people ? 'Medical notes: “' + one.medical + '”' : '', one.waiver && !people ? 'Waiver signed by ' + one.waiver.signer + ', not a parent on file' : ''].filter(Boolean).join('. ');
   }
   function twinWords(kid) { return notWords(twinNot(kid)) + '. That was about another ' + fullName(kid) + ' on file. Ask if it is the same child.'; }
   /** In a table column there is only room for who may and who may not. */
@@ -669,8 +675,8 @@
       '<label for="gk-f-allergies">What Go Ninja must know<textarea id="gk-f-allergies" rows="2" maxlength="500"' + (v.noAllergies ? ' disabled' : '') + '>' + esc(v.allergies) + '</textarea></label>' +
       (kid.noAllergiesOn && !v.noAllergies ? '<p class="gn-quiet">No allergies. A parent told us on ' + dayText(String(kid.noAllergiesOn).slice(0, 10)) + '.</p>' : '') +
       (fromPage.length ? '' : '<label class="gn-tick"><input type="checkbox" id="gk-f-noAllergies"' + (v.noAllergies ? ' checked' : '') + '> No allergies. A parent told us today.</label>') +
-      '<label for="gk-f-medicalNotes">Allergies, dietary restrictions, medications, or medical notes <small>(optional)</small><textarea id="gk-f-medicalNotes" rows="2" maxlength="1000">' + esc(v.medicalNotes) + '</textarea></label>' +
-      '<p class="gn-quiet">Shown only to staff. Leave blank if there is nothing else we need to know.</p></section>' +
+      '<label for="gk-f-medicalNotes">Dietary restrictions, medications, or other medical notes <small>(optional)</small><textarea id="gk-f-medicalNotes" rows="2" maxlength="4000">' + esc(v.medicalNotes) + '</textarea></label>' +
+      '<p class="gn-quiet">Shown only to staff. Allergies go in the box above.</p></section>' +
       '<section class="gn-part"><h3>Who can pick up</h3><p class="gn-quiet">' + (people(kid.parents).length || !barred.length ? 'Parents can always pick up' + (people(kid.parents).length ? ': ' + esc(people(kid.parents).join(', ')) : '') + '. ' : '') + (mayName ? 'Add anybody else.' + (some ? ' Type the first and last name. “Dad” or “Grandpa” needs a photo ID every time.' : '') : '') + '</p>' + toldHtml(ctx, kid) +
       (people(pagePickup).length ? '<p class="gn-quiet">On the student’s page: ' + esc(people(pagePickup).join(', ')) + '. Change it there.</p>' : '') +
       (barred.length ? '<p class="gn-no">' + ctx.icon('x') + '<span>' + esc(barred.join(', ')) + ' may NOT pick up. The name is on the list below.</span></p>' : '') + peopleRows(ctx, v.pickup, 'pickup', true, mayName) + '</section>' +
@@ -833,6 +839,6 @@
     // shared by the other Go Ninja pages
     notNames: notNames,
     DAYS: DAYS, NOTHING: NOTHING, UNSURE: UNSURE, said: said, codeOf: codeOf, silent: silent, dayText: dayText, clock: clock, clockOf: clockOf, dayOf: dayOf, plural: plural, newKey: newKey, fullName: fullName, titled: titled,
-    youngWords: youngWords, agesWords: agesWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
+    youngWords: youngWords, agesWords: agesWords, ask: ask, forget: forget, stale: stale, each: each, kept: kept, refresh: refresh, again: again, send: send, seek: seek, foundId: foundId, steady: steady, fresh: fresh, dirty: dirty, sameButton: sameButton, alsoSaid: alsoSaid, toldWords: toldWords, toldMedical: toldMedical, twinWords: twinWords, twinNot: twinNot, waiverTold: waiverTold, sureParents: sureParents, halfName: halfName, halfNameWords: halfNameWords, otherName: otherName, noteHtml: noteHtml, askPair: askPair, people: people, errorHtml: errorHtml, button: button, sheetHtml: sheetHtml, leaveHtml: leaveHtml, keepTyping: keepTyping, factsHtml: factsHtml, field: field,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
