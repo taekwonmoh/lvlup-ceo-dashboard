@@ -1,0 +1,57 @@
+/* The staff price sheet. White page, blue only for accents, the system font. One column on a phone,
+   two on an iPad, three for the upgrades when there is room. */
+.ps-page { max-width: 1080px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif; color: var(--fg, #111827); }
+.ps-head h1 { margin: 0 0 2px; }
+.ps-sub { margin: 0 0 4px; color: var(--muted, #6b7280); }
+.ps-schools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.ps-schools .chip { min-height: 44px; }
+body[data-app="staff"] .ps-page > h2, .ps-page > h2 { margin: 30px 0 10px; font-size: 1.05rem; font-weight: 700; letter-spacing: -.01em; }
+.ps-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+body[data-app="staff"] .ps-page .ps-card, .ps-card { margin: 0; padding: 16px; background: #fff; border: 1px solid var(--line, #e5e7eb); border-radius: 14px; box-shadow: none; }
+.ps-card h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 700; }
+.ps-card p { margin: 0 0 6px; }
+.ps-card p:last-child { margin-bottom: 0; }
+.ps-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line, #e5e7eb); }
+.ps-card h3 + .ps-row, .ps-label + .ps-row, .ps-promo + .ps-row { border-top: 0; padding-top: 2px; }
+.ps-what { min-width: 0; overflow-wrap: anywhere; }
+.ps-amt { flex: none; max-width: 62%; text-align: right; font-variant-numeric: tabular-nums; }
+.ps-amt strong, .ps-price { font-size: 1.12rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ps-fine { display: block; color: var(--muted, #6b7280); font-size: .84rem; font-weight: 400; line-height: 1.35; }
+.ps-off { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft, #eef3ff); color: var(--accent, #0058f8); font-size: .8rem; font-weight: 650; white-space: nowrap; vertical-align: 2px; }
+.ps-label { margin: 12px 0 2px !important; color: var(--muted, #6b7280); font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+.ps-fee { border-top: 0; padding-top: 0; }
+.ps-incl { margin: 10px 0 8px; padding: 0 0 0 18px; color: var(--fg, #111827); font-size: .92rem; line-height: 1.5; }
+.ps-new { margin-top: 8px !important; color: var(--fg, #111827); }
+.ps-new strong { font-weight: 650; }
+.ps-promo { margin: 8px 0 !important; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft, #eef3ff); font-size: .92rem; }
+.ps-tag { color: var(--accent, #0058f8); font-size: .76rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.ps-under { margin: 10px 2px 0; color: var(--muted, #6b7280); font-size: .9rem; }
+.ps-foot { margin: 12px 0 0 !important; color: var(--muted, #6b7280); font-size: .9rem; }
+.ps-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ps-scroll { overflow-x: auto; }
+.ps-grid { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ps-grid th, .ps-grid td { padding: 12px 8px; text-align: left; vertical-align: top; border-top: 1px solid var(--line, #e5e7eb); }
+.ps-grid thead th { padding-top: 0; border-top: 0; font-size: .95rem; font-weight: 700; color: var(--accent, #0058f8); }
+.ps-grid tbody th { width: 34%; font-weight: 500; }
+.ps-grid .ps-off { margin-left: 0; margin-top: 4px; }
+.ps-grid td .ps-price { display: block; font-size: 1.25rem; }
+.ps-none { color: var(--muted, #6b7280); }
+.ps-checks { margin-top: 28px !important; background: var(--warn-bg, #fff8eb) !important; border-color: var(--warn-line, #f3e0b5) !important; }
+.ps-checks ul { margin: 0; padding-left: 18px; font-size: .92rem; line-height: 1.5; }
+.ps-checks li + li { margin-top: 6px; }
+@media (min-width: 768px) {
+  .ps-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .ps-wide { grid-column: 1 / -1; }
+  .ps-card { padding: 20px; }
+  .ps-grid th, .ps-grid td { padding: 14px 12px; }
+  .ps-grid td .ps-price { display: inline; font-size: 1.3rem; }
+  .ps-grid .ps-off { margin-left: 8px; margin-top: 0; }
+  .ps-grid td .ps-fine { display: inline; margin-left: 8px; }
+}
+@media (min-width: 1000px) {
+  .ps-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media print {
+  .ps-schools { display: none; }
+  .ps-card { break-inside: avoid; }
+}

@@ -72,7 +72,7 @@ test('a plan named for ADP that is not on the class access plan list is never sa
   assert.deepEqual([seen.body.upgrade.kind, seen.body.upgrade.fee.dueCents, seen.body.upgrade.tuition.newCents], ['adp', 34900, 25900]);
 });
 
-test('only an owner types a Legacy tuition below the set $299.00 every 4 weeks', async () => {
+test('only an owner types a Legacy tuition below the set $289.00 every 4 weeks', async () => {
   const legacy = await w.plan('waunakee', 'Legacy Training Team', 29900, 'every_4_weeks');
   await group('Legacy Training Team', 'legacy');
   const kid = await w.kid({ cents: 19900, dueOn: DUE, cadence: 'every_4_weeks' });
@@ -80,7 +80,7 @@ test('only an owner types a Legacy tuition below the set $299.00 every 4 weeks',
     const out = await change(manager, kid, { toPlanId: legacy, amountCents: 24900, ...body });
     assert.equal(out.status, 409, JSON.stringify(out.body));
     assert.equal(out.body.error.code, 'legacy_owner_price');
-    assert.equal(out.body.error.message, 'Legacy tuition is $299.00 every 4 weeks. Only an owner sets a lower Legacy price. Nothing was saved.');
+    assert.equal(out.body.error.message, 'Legacy tuition is $289.00 every 4 weeks. Only an owner sets a lower Legacy price. Nothing was saved.');
     assert.equal(out.body.charged, false);
   }
   assert.equal(Number((await w.one(`select count(*)::int as n from membership_upgrades`)).n), 0);
@@ -88,7 +88,7 @@ test('only an owner types a Legacy tuition below the set $299.00 every 4 weeks',
   // The set price, and a higher one, are a manager's as before. An owner may type less.
   const set = await change(manager, kid, { toPlanId: legacy, preview: true });
   assert.equal(set.status, 200, JSON.stringify(set.body));
-  assert.equal(set.body.upgrade.tuition.newCents, 29900);
+  assert.equal(set.body.upgrade.tuition.newCents, 28900);
   assert.equal((await change(manager, kid, { toPlanId: legacy, amountCents: 30900, preview: true })).status, 200);
   const less = await change(owner, kid, { toPlanId: legacy, amountCents: 24900, preview: true });
   assert.equal(less.status, 200, JSON.stringify(less.body));
