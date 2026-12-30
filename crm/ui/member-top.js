@@ -26,7 +26,7 @@
     var belt = profile.rank || (who.belt && who.belt !== 'Member' ? who.belt : '');
     var words = [profile.age != null ? 'Age ' + profile.age : '', belt, who.school ? ctx.school(who.school).name : ''].filter(Boolean);
     var badge = STATUS[status] ? '<span class="badge' + (status === 'hold' || status === 'past_due' ? ' warn' : '') + '">' + STATUS[status] + '</span>' : status ? '<span class="badge ok">Active</span>' : '';
-    return '<div class="mt-head"><span class="avatar belt-gold">' + ctx.face(who) + '</span><div class="mt-who"><div class="mt-name"><h1>' + esc(who.name) + '</h1>' + badge + '</div><p class="mt-about">' + esc(words.join(' · ')) + '</p></div>' +
+    return '<div class="mt-head"><span class="avatar ' + (ctx.beltFrame ? ctx.beltFrame(who) : 'belt-gold') + '">' + ctx.face(who) + '</span><div class="mt-who"><div class="mt-name"><h1>' + esc(who.name) + '</h1>' + badge + '</div><p class="mt-about">' + esc(words.join(' · ')) + '</p></div>' +
       (who.school && !LEFT[status] ? '<div class="mt-in">' + root.CrmCheckIn.buttonHtml(esc, { id: who.id, name: who.name, school: who.school }, { cls: 'big primary' }) + '</div>' : '') + '</div>';
   }
 

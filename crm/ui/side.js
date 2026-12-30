@@ -18,14 +18,14 @@
     { id: 'afterschool', group: 'Programs', title: 'After School', icon: 'kids', tab: 'afterschool', hash: '#afterschool', where: 'rbf', need: 'afterSchool', hint: 'Check in, and picked up by whom' },
     { id: 'camps', group: 'Programs', title: 'Camps', icon: 'tent', tab: 'camps', hash: '#camps', where: 'rmf', need: 'camps', hint: 'Camp weeks and no-school days, with the number of spots' },
     { id: 'nights', group: 'Programs', title: 'Parent Night Out', short: 'Night Out', icon: 'moon', tab: 'nights', hash: '#nights', where: 'rmf', need: 'camps', hint: 'The next nights, with the number of spots' },
-    { id: 'academy', group: 'Programs', title: 'Movement Academy', short: 'Academy', icon: 'star', tab: 'academy', hash: '#academy', where: 'rmf', need: 'camps', hint: 'The weekly classes, with the number of spots' },
+    { id: 'academy', group: 'Programs', title: 'Movement Academy', short: 'Academy', icon: 'lessons', tab: 'academy', hash: '#academy', where: 'rmf', need: 'camps', hint: 'The weekly classes, with the number of spots' },
     { id: 'inbox', group: 'Families and money', title: 'Messages', icon: 'message', tab: 'inbox', hash: '#messages', where: 'rbf', hint: 'Every text and email, in and out' },
     { id: 'pos', group: 'Families and money', title: 'Shop', icon: 'bag', tab: 'pos', hash: '#pos', where: 'rmf', hint: 'Sell an item or another charge' },
-    { id: 'money', group: 'Families and money', title: 'Billing', icon: 'chart', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
+    { id: 'money', group: 'Families and money', title: 'Billing', icon: 'billing', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
     // Only while its switch is on (tabAllowed in staff.js).
-    { id: 'prices', group: 'Families and money', title: 'Price sheet', short: 'Prices', icon: 'card', tab: 'prices', hash: '#prices', where: 'rmf', hint: 'What everything costs' },
+    { id: 'prices', group: 'Families and money', title: 'Price sheet', short: 'Prices', icon: 'tag', tab: 'prices', hash: '#prices', where: 'rmf', hint: 'What everything costs' },
     { id: 'floor', group: 'Families and money', title: 'Failed payments', short: 'Failed', icon: 'alert', act: 'cmd-go', tab: 'floor', hash: '#failed-payments', floor: '#failed-payments', right: 'billing', where: 'rmf', hint: 'Declined payments' },
-    { id: 'leads', group: 'More', title: 'Leads', icon: 'star', act: 'member-stage', hash: '#leads', where: 'mf', hint: 'New families who asked about a program' },
+    { id: 'leads', group: 'More', title: 'Leads', icon: 'leads', act: 'member-stage', hash: '#leads', where: 'mf', hint: 'New families who asked about a program' },
     { id: 'waivers', group: 'More', title: 'Waivers', icon: 'check', tab: 'waivers', hash: '#waivers', where: 'mf', hint: 'Who signed, and who did not' },
     { id: 'settings', group: 'More', title: 'Settings', icon: 'grid', act: 'people-view', hash: '#settings', where: 'mf', hint: 'Staff access and the locations' },
     // Not in a menu, but Find opens them: a student's page needs the first, a new event needs the second.

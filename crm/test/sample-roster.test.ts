@@ -102,7 +102,7 @@ test('program filters include both-program members on each side and page the lis
   assert.equal(page.pages, 23);
   // Filters collapse into a panel; open it so the school/program buttons render.
   const html = api.membersHtml({ rosterSchool: 'waunakee', program: 'both', rosterPage: 1, query: '', filtersOpen: true });
-  assert.match(html, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(html, /Sample names. Counts are from Nov 30, 2026./);
   assert.match(html, /data-act="program" data-id="tkd" data-count="338"/);
   assert.match(html, /data-act="program" data-id="fitboxing" data-count="46"/);
   assert.match(html, /data-act="program" data-id="both" data-count="21"/);
@@ -169,7 +169,7 @@ test('camp unique campers are computed from bookings', () => {
   assert.equal(pending.count, null);
   assert.equal(pending.approx, false);
   const html = api.campHtml({ campSchool: 'all' });
-  assert.match(html, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(html, /Sample names. Counts are from Nov 30, 2026./);
   assert.match(html, /class="approx"/);
   assert.match(html, />460</);
   assert.match(html, /226/);
@@ -235,7 +235,7 @@ test('staff desk wires the snapshot without turning flags on or rewriting tasks'
   assert.match(html, /sample-roster\.js/);
   assert.match(staff, /CrmSampleRoster/);
   assert.match(staff, /Daily, Weekly, Monthly, and Cycle/);
-  assert.match(home, /Sample names, real counts as of Nov 30, 2026/);
+  assert.match(home, /Sample names. Counts are from Nov 30, 2026./);
   assert.match(home, /lvlup-logo\.png/);
   assert.match(home, /goninja-logo\.png/);
   assert.equal(home.includes('lvlup-logo-white'), false);

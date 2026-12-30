@@ -52,7 +52,7 @@
 
   --radius: 16px;
   --tap: 48px;
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
   --body: var(--sans);
   color-scheme: light;
   font-family: var(--body);
@@ -272,6 +272,10 @@ h3 { margin: 0 0 4px; font-size: 20px; font-weight: 650; letter-spacing: -0.025e
 .belt-green { background: linear-gradient(145deg, #bbf7d0, #16a34a 60%, #166534); }
 .belt-parent { background: linear-gradient(145deg, #f8fafc, #94a3b8 55%, #334155); }
 .belt-gold { background: linear-gradient(145deg, #f8fafc, #cbd5e1 50%, #64748b); }
+.belt-black { background: #111111; }
+.belt-black .stripe { background: #111111; }
+.avatar.belt-black { background: #111111; }
+.belt-rank-gold { background: linear-gradient(145deg, #fde68a, #d4a017 55%, #a16207); }
 
 .ico { width: 22px; height: 22px; display: block; }
 .face .ico { width: 18px; height: 18px; }
@@ -837,7 +841,7 @@ body[data-app="staff"] .rail > * { flex-shrink: 0; }
 
 /* Staff desk uses the shared system sans. Density stays compact enough for a shift. */
 body[data-app="staff"] {
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
   --body: var(--sans);
   font-family: var(--body);
   font-size: 15px;
@@ -4797,44 +4801,45 @@ body[data-app="staff"] .ci-who { display: flex; flex-direction: column; justify-
 .price-note p { margin: 0; }
 
 /* ---- the side menu ----
-   The look of the families' sidebar: near black, with a glow in the top left corner.
-   LVLUP and Both are blue, and so is a page with no side at all. For Go Ninja, side.css changes the --rail colors and nothing else.
+   A light rail: white, a hairline on the right, dark gray labels, and a soft blue pill on the open page.
+   LVLUP and Both use blue. For Go Ninja, side.css changes the --rail colors and nothing else.
    party-page.css leaves the menu out on paper. */
 /* --rail-top is where the menu sticks on a computer, and it is as tall as what is left. The live desk has a lower
    title row, and puts the menu at 97px (above). On an iPad, ipad.css places and sizes the menu itself. */
 body[data-app="staff"] { --rail-top: 105px; }
 @media (min-width: 1181px) { body[data-app="staff"] .desk-title ~ .desk { --rail-top: 97px; } }
 body[data-app="staff"] .rail {
-  --rail-bg: #0a0a0a;
-  --rail-glow: rgba(37, 99, 235, 0.45);
-  --rail-line: #2563eb;
-  --rail-box: rgba(37, 99, 235, 0.16);
+  --rail-bg: #ffffff;
+  --rail-glow: transparent;
+  --rail-line: #0058f8;
+  --rail-box: #eef3ff;
   border: 0;
-  color: #c0c0c0;
-  background: radial-gradient(80% 40% at 20% 0%, var(--rail-glow), transparent 60%), var(--rail-bg);
+  border-right: 1px solid rgba(0, 0, 0, 0.08);
+  color: #3a3a3c;
+  background: var(--rail-bg);
 }
-body[data-app="staff"] .rail .rail-wordmark { background-color: #fff; }
-body[data-app="staff"] .rail .rail-logo .go-mark { content: url(../../images/goninja-logo-white.png); }
-body[data-app="staff"] .rail .rail-label { color: #c0c0c0; }
+body[data-app="staff"] .rail .rail-wordmark { background-color: #0058f8; }
+body[data-app="staff"] .rail .rail-logo .go-mark { content: url(../../images/goninja-logo.png); }
+body[data-app="staff"] .rail .rail-label { color: #6e6e73; }
 body[data-app="staff"] .rail .railbtn,
 body[data-app="staff"] .rail .navbtn,
 body[data-app="staff"] .rail .rail-toggle {
   border: 0 solid transparent;
-  border-width: 0 3px;
-  border-radius: 10px;
-  color: rgba(255, 255, 255, 0.78);
-  font-weight: 700;
+  border-width: 0;
+  border-radius: 12px;
+  color: #3a3a3c;
+  font-weight: 550;
 }
 body[data-app="staff"] .rail .railbtn:hover,
 body[data-app="staff"] .rail .navbtn:hover,
-body[data-app="staff"] .rail .rail-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+body[data-app="staff"] .rail .rail-toggle:hover { background: #f5f5f7; }
 body[data-app="staff"] .rail .railbtn.on,
 body[data-app="staff"] .rail .navbtn.on {
-  border-left-color: var(--rail-line);
+  border-left-color: transparent;
   background: var(--rail-box);
-  color: #fff;
+  color: var(--rail-line);
 }
 body[data-app="staff"] .rail .navbtn.on::after { content: none; }
-body[data-app="staff"] .rail :is(.railbtn, .navbtn, .rail-toggle):focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+body[data-app="staff"] .rail :is(.railbtn, .navbtn, .rail-toggle):focus-visible { outline: 3px solid #0058f8; outline-offset: -3px; }
 body[data-app="staff"] .rail .nav-badge,
-body[data-app="staff"] .rail .nav-ico .nav-badge { background: #fff; color: #0a0a0a; box-shadow: none; }
+body[data-app="staff"] .rail .nav-ico .nav-badge { background: #0058f8; color: #fff; box-shadow: none; }
