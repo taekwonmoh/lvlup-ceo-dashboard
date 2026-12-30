@@ -27,6 +27,7 @@ import { schoolsTakingPayment, type CheckoutEnv } from './event-checkout.ts';
 import { listFailedPayments } from './failed-payments.ts';
 import { contactView, loadFamilyContacts } from './family-contacts.ts';
 import { accessOfContacts, isLead } from './family-logins.ts';
+import { familyChangeAlerts, familyChangesFor } from './family-profile.ts';
 import { featureMap } from './feature-flags.ts';
 import { wantingReceipts } from './tuition-receipts.ts';
 import { familyHoldsNowSql } from './family-hold-now.ts';
@@ -1105,6 +1106,8 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
     [memberId, chicagoToday()],
   ))[0] || {};
   const [ranked] = await attachPortalRanks(pool, [{ id: memberId }]);
+  // What the family changed itself in the members app. A database that cannot answer shows none.
+  const familyChanges = familyId ? await familyChangesFor(pool as unknown as Sql, { memberId, familyId: String(familyId) }).catch(() => []) : [];
   // A hold the family placed leaves the student's status on Active, so the profile says it from the hold.
   const away = String(members[0].status) !== 'active' ? undefined : (await safeQuery(
     pool,
@@ -1196,7 +1199,10 @@ export async function deskMemberProfile(pool: SqlPool, actor: Actor | null, memb
         })),
       },
       profile: profileView(person, facts, ranked),
-      top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money }),
+      top: await profileTop(pool, actor, env as RecurringBillingEnv, { person, lastClassOn: String(facts.last_class_on || ''), money })
+        .then(top => ({ ...top, alerts: [...top.alerts, ...familyChangeAlerts(familyChanges, chicagoToday())] })),
+      // Left out until a family has changed something, so the page is what it was before.
+      ...(familyChanges.length ? { familyChanges } : {}),
       contacts: contacts.map(row => (access ? { ...contactView(row), access: access.get(String(row.id)) ?? null } : contactView(row))),
       ...(access || switches.family_links ? { familyAccounts: { logins: !!access, links: switches.family_links, canChange: isLead(actor) } } : {}),
       // The upgrades of this student and what is still to pay for them. The key is absent while the switch is off.
