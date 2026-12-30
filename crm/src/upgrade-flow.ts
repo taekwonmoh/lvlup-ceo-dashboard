@@ -25,6 +25,7 @@ import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
+import { THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
 
 export { IN_FORCE_SQL };
 
@@ -363,6 +364,11 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (kind === 'legacy' && !c.mayPrice) return { stop: stopWith(409, 'upgrade_manager_only', WORDS.managerOnly) };
   // One membership for one student. A membership more than one student is on is not decided: Change membership as it was.
   if (c.students.length !== 1) return note;
+  // Standard 3x: the upgrade price starts from the Standard 2x price (upgrade-3x-base.ts). Null for every other plan.
+  const threeX = kind === 'adp' || kind === 'tiger_leaders' || kind === 'merge' ? await threeXPlan(db, c.fromPlanId) : null;
+  if (threeX && kind === 'merge') return { stop: stopWith(409, 'three_x_merge', THREE_X_WORDS.merge(student?.name || 'This student')) };
+  // Prepaid at the 3x price: the extra for each paid period was set for a 2x student, so an owner decides.
+  if (threeX && prepaid) return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
 
   const paidInFullOn = await featureOn(db as Sql, 'upgrade_paid_in_full');
   if (prepaid && (kind === 'legacy' || kind === 'tl_to_adp' || kind === 'merge' || !paidInFullOn)) {
@@ -408,11 +414,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const standardCents = now ? linePays(now, priceDay) : null;
   const laterOn = now && now.rate_2027_cents != null ? dayText(now.rate_effective_on) : null;
   const laterPrice = !!laterOn && laterOn > priceDay;
+  const rhythm = upgradeRhythm(cadence);
+  const size = threeX && now && standardCents != null && !laterPrice && rhythm
+    ? await twoXBase(db, threeX, { toLocationId: c.toLocationId, rhythm, paysCents: standardCents, discountBps: Number(now.discount_bps || 0) }) : null;
+  /** What the set amount is added to: the bill, or for a Standard 3x student what they would pay on 2x. */
+  const baseCents = size ? size.cents : standardCents;
 
   // --- tuition ---------------------------------------------------------------------------------
   let rule: number | null = null;
   if (merge) rule = merge.totalCents;
-  else if (!prepaid && now && standardCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), standardCents);
+  else if (!prepaid && now && baseCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), baseCents);
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
   // Only an owner discounts Legacy. A price typed below the set Legacy tuition is a discount, whoever may type other prices.
@@ -424,13 +435,15 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       : mergeWhy ? mergeWhy
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
+          : size && size.cents == null ? size.why
           : WORDS.otherRhythm(oftenWords(cadence));
     return { stop: stopWith(409, 'price_required', why, { currentAmountCents: standardCents, planAmountCents: null, askManager: !c.mayPrice }) };
   }
   const newCents = c.typed ?? rule!;
   if (!Number.isInteger(newCents) || newCents <= 0) throw new CrmError(400, 'bad_amount', WORDS.badAmount);
   const typed = c.typed != null && c.typed !== rule;
-  const addCents = merge ? merge.addOnCents : standardCents == null ? 0 : newCents - standardCents;
+  const fromCents = baseCents ?? standardCents;
+  const addCents = merge ? merge.addOnCents : fromCents == null ? 0 : newCents - fromCents;
   const tuitionRule = typed ? 'typed' : merge ? 'merge' : kind === 'legacy' ? 'legacy' : kind === 'tl_to_adp' ? 'current_plus' : 'standard_plus';
 
   // --- class access ----------------------------------------------------------------------------
@@ -564,10 +577,14 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const warnings: Array<{ code: string; message: string }> = [];
   const atRegister = feeDue > 0 ? await registerFee(db, student.memberId, c.today) : null;
   if (atRegister) warnings.push({ code: 'fee_at_register', message: WORDS.feeAtRegister(atRegister.cents, atRegister.on) });
+  if (size?.cents != null && !typed && standardCents != null && newCents < standardCents) warnings.push({ code: 'three_x_lower', message: THREE_X_WORDS.lower(dollars(standardCents), dollars(newCents)) });
   const maxDiscount = listCents === 0 ? 0 : owner ? listCents : staffMayDiscountFee(kind) ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
   const block = {
     kind, programName,
-    tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
+    tuition: {
+      rule: tuitionRule, standardCents: fromCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed,
+      ...(size?.cents != null ? { threeX: { nowCents: standardCents, twoXCents: size.cents, twoXPlanName: size.planName, message: THREE_X_WORDS.how(dollars(size.cents)) } } : {}),
+    },
     fee: {
       listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? ask.feeDiscountNote : '',
       when: ask.feeWhen, dueOn: feeDue > 0 ? feeDueOn : null, why: feeWhy, card: quoted.card, bank: quoted.bank, canCharge: canCharge(c.actor),
@@ -584,7 +601,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     plan: {
       kind, amountCents: newCents, typed, block, mergeBillId, saveStop,
       save: {
-        memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents, addCents, newCents, agreed: typed,
+        memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents: fromCents, addCents, newCents, agreed: typed,
         keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? ask.feeDiscountNote : null,
         prepaid: prepaid ? ask.prepaid : null, backgroundCheck: checkDue, dues,
       },

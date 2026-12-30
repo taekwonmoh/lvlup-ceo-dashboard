@@ -350,6 +350,27 @@ test('paid in full shows the year, the 15 percent off and the dates, and is neve
   assert.match(split.text(), /This bill is split between two payers\. Paid in full is not offered here\. Ask an owner\./);
 });
 
+test('a Standard 3x student: the step says the price starts from the 2x price, and says when the bill goes down', async () => {
+  // Standard 3x 27900 every 4 weeks. The 2x price 22400 plus 5500 is 27900.
+  const how = 'This student is on Standard 3x. The upgrade price starts from the Standard 2x price, $224.00, so it is the same as for a 2x student.';
+  const three = await profile(body => ok(adp(body, { tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 5500, newCents: 27900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false,
+    threeX: { nowCents: 27900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } } }, { amountCents: 27900, pays: 'every 4 weeks', nowCents: 27900 })));
+  await toStep(three);
+  assert.match(three.text(), /New tuition is \$279\.00 every 4 weeks\. That is \$224\.00 plus \$55\.00\./);
+  assert.ok(three.text().includes(how));
+  // Tiger Leaders: 22400 plus 2500 is 24900, less than the 27900 they pay now. The warning is the server's.
+  const lower = 'This bill goes down from $279.00 to $249.00. A Standard 3x student pays the same after the upgrade as a 2x student.';
+  const tl = await profile(body => ok(adp(body, { kind: 'tiger_leaders', programName: 'Tiger Leaders', warnings: [{ code: 'three_x_lower', message: lower }],
+    tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 2500, newCents: 24900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false, threeX: { nowCents: 27900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } },
+    fee: feeOf(34900, body.upgrade, 0) }, { amountCents: 24900, pays: 'every 4 weeks', nowCents: 27900 })));
+  await toStep(tl);
+  assert.ok(tl.text().includes(how) && tl.text().includes(lower));
+  // A 2x student is told nothing about sizes.
+  const two = await profile(body => ok(adp(body)));
+  await toStep(two);
+  assert.doesNotMatch(two.text(), /Standard 3x/);
+});
+
 test('Tiger Leaders adds $30 a month or $25 every 4 weeks, and a Tiger Leader who moves to ADP pays no second fee', async () => {
   // Standard 18900 a month plus 3000 is 21900.
   const month = await profile(body => ok(adp(body, { kind: 'tiger_leaders', programName: 'Tiger Leaders', tuition: { rule: 'standard_plus', standardCents: 18900, addCents: 3000, newCents: 21900, pays: 'a month', cadence: 'monthly', agreed: false }, fee: feeOf(34900, body.upgrade, 0) }, { amountCents: 21900 })));

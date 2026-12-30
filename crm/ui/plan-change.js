@@ -337,6 +337,7 @@
       html += t.rule === 'typed' ? p('Agreed price is ' + money(t.newCents) + ' ' + pays + '. A manager typed this price.')
         : t.rule === 'legacy' ? p('Legacy tuition is ' + money(t.newCents) + ' ' + pays + '. It replaces the tuition ' + who + ' pays now.')
         : t.rule === 'standard_plus' || t.rule === 'current_plus' ? p('New tuition is ' + money(t.newCents) + ' ' + pays + '. That is ' + money(t.standardCents) + ' plus ' + money(t.addCents) + '.') : '';
+      if (t.threeX && t.threeX.message && t.rule === 'standard_plus') html += p(t.threeX.message, 'meta');
     }
     if (pays) html += p('The family keeps paying ' + often(pays) + '. The bill day does not change.', 'meta');
     if (!pre) html += priceBox('Agreed price, if the family was promised a different one');
