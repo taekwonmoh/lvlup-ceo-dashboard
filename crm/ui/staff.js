@@ -3811,7 +3811,7 @@
   }
   function pullTransferPlans(locationId, old) {
     var mine = ui.transferPlans = { school: locationId, plans: null, old: null, canSeeOld: false, failed: false };
-    uiLib.api('/v1/enroll/plans?locationId=' + encodeURIComponent(locationId) + (old ? '&old=1' : '')).then(function (res) {
+    uiLib.api('/v1/enroll/plans?for=change&locationId=' + encodeURIComponent(locationId) + (old ? '&old=1' : '')).then(function (res) {
       if (ui.transferPlans !== mine) return;
       if (res.ok && res.body && res.body.plans) { mine.plans = res.body.plans; mine.old = res.body.oldPlans || null; mine.canSeeOld = res.body.canSeeOld === true; }
       else mine.failed = true;

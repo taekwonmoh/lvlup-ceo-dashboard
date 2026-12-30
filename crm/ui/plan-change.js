@@ -41,7 +41,8 @@
   function pull(ctx, old) {
     var mine = form;
     var lists = mine.lists = { school: mine.school, plans: null, old: null, canSeeOld: false, failed: false };
-    ctx.api('/v1/enroll/plans?locationId=' + encodeURIComponent(mine.school) + (old ? '&old=1' : '')).then(function (res) {
+    // for=change: this list has ADP, Tiger Leaders and Legacy. The list for signing somebody up never does.
+    ctx.api('/v1/enroll/plans?for=change&locationId=' + encodeURIComponent(mine.school) + (old ? '&old=1' : '')).then(function (res) {
       if (form !== mine || mine.lists !== lists) return;
       if (res.ok && res.body && res.body.plans) { lists.plans = res.body.plans; lists.old = res.body.oldPlans || null; lists.canSeeOld = res.body.canSeeOld === true; }
       else lists.failed = true;
@@ -76,6 +77,19 @@
       '<div class="pipe-actions">' + button('pc-drop-yes', drop.busy ? 'Canceling…' : 'Yes, cancel the change', 'big primary') + button('pc-drop-no', 'Keep the change', 'big') + '</div>';
   }
 
+  /** The plan that is picked, from the lists. */
+  function pickedPlan() {
+    var lists = (form && form.lists) || {};
+    return (lists.plans || []).concat(lists.old || []).filter(function (p) { return p.planId === form.planId; })[0] || null;
+  }
+  /** The Legacy price is the owner's alone. Nobody else is offered a price box for a Legacy student or a Legacy plan. */
+  function mayType(desk) {
+    if (!desk || !desk.canSetPrice) return false;
+    var plan = pickedPlan();
+    var legacy = form.row.legacy === true || !!(plan && plan.legacy === true);
+    return !legacy || desk.canSetLegacyPrice === true;
+  }
+
   function formHtml(ctx, desk) {
     var esc = ctx.esc;
     var lists = form.lists;
@@ -90,7 +104,7 @@
       (lists.failed ? button('pc-lists', 'Load memberships again', 'big') : lists.canSeeOld && !lists.old ? button('pc-lists', 'Show old prices', 'big', ' data-old="1"') : '') +
       field('on', 'Starts on', form.on, ' type="date" min="' + esc(ctx.today) + '"') +
       '<p class="meta">The membership and the price both change on this day.</p>' +
-      (desk.canSetPrice ? field('price', 'Agreed price, in dollars' + (form.asked ? '' : ' (optional)'), form.price, ' inputmode="decimal" autocomplete="off" placeholder="List price"') : '') +
+      (mayType(desk) ? field('price', 'Agreed price, in dollars' + (form.asked ? '' : ' (optional)'), form.price, ' inputmode="decimal" autocomplete="off" placeholder="List price"') : '') +
       field('reason', 'Why? (optional)', form.reason, ' maxlength="300" autocomplete="off"') +
       problemHtml(ctx) + '<div class="pipe-actions">' + button('pc-next', form.busy ? 'Checking…' : 'Next', 'big primary') + button('pc-close', 'Cancel', 'big') + '</div></div>';
   }
@@ -171,7 +185,7 @@
   var ROW = 'flex-direction:row;align-items:center;gap:10px;min-height:44px;font-size:inherit;color:inherit;font-weight:650';
   var BOX = 'width:24px;height:24px;min-height:24px;flex:none';
   var OFFS = [5000, 7500, 10000];
-  var PICKS = { 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1, fee: 1 };
+  var PICKS = { 'up-promo': 1, 'up-fee': 1, 'up-when': 1, 'up-keep': 1, 'up-rhythm': 1, 'up-choice': 1, 'up-year': 1, 'up-merge': 1, 'up-adult': 1, 'up-agreed': 1, end: 1, replace: 1, shared: 1, fee: 1 };
 
   function upgrading() { return !!(form && form.step === 'confirm' && form.preview && form.preview.upgrade && form.up); }
   /** What staff have picked so far. The first answer of the server fills it in. */
@@ -179,6 +193,7 @@
     var u = got.upgrade;
     var pre = u.prepaid || {};
     mine.up = {
+      promoId: '',
       accessOn: '', feePick: '0', feeOther: '', feeNote: '', feeWhen: (u.fee && u.fee.when) === 'start' ? 'start' : 'now', keep: 0, year: false, merge: !!(u.merge && u.merge.picked === true),
       rhythm: pre.rhythm || '', periods: pre.rhythm && pre.periodsLeft != null ? String(pre.periodsLeft) : '', choice: pre.choice || '', adult: false, agreed: false,
     };
@@ -205,7 +220,9 @@
     var out = { feeWhen: up.feeWhen, keepOldBills: up.keep };
     var off = offCents(up);
     if (up.accessOn) out.accessOn = up.accessOn;
-    if (off) { out.feeDiscountCents = off; out.feeDiscountNote = up.feeNote.trim(); }
+    // A promotion goes by its id only. The server reads what it gives.
+    if (up.promoId) out.promoId = up.promoId;
+    else if (off) { out.feeDiscountCents = off; out.feeDiscountNote = up.feeNote.trim(); }
     if (up.year) out.payInFull = true;
     if (up.merge) out.mergeAddOn = true;
     if (shown.prepaid && up.rhythm) {
@@ -249,7 +266,8 @@
     mine.ticks.end = ends;
     if (!got.waitingChange || !before.waitingChange || before.waitingChange.transferId !== got.waitingChange.transferId) mine.ticks.replace = false;
     if (!got.shared || JSON.stringify((before.students || []).map(function (row) { return row.memberId; })) !== JSON.stringify((got.students || []).map(function (row) { return row.memberId; }))) mine.ticks.shared = false;
-    if (!(u.promo && u.promo.offered)) up.keep = 0;
+    if (up.promoId && !(u.promos || []).some(function (row) { return row.id === up.promoId; })) up.promoId = '';
+    if (!(u.promo && u.promo.offered) || (typeof u.promo.mostKeep === 'number' && up.keep > u.promo.mostKeep)) up.keep = 0;
     if (!(u.year && u.year.offered)) up.year = false;
     if (!u.merge) up.merge = false;
     if (!(u.fee && u.fee.listCents > 0 && !u.fee.why && u.fee.maxDiscountCents > 0)) { up.feePick = '0'; up.feeOther = ''; up.feeNote = ''; }
@@ -293,6 +311,13 @@
         mine.problem = res.offline ? 'The CRM did not answer. Nothing was changed. Try again.'
           : res.status === 503 ? 'Changing a membership is turned off. Nothing was changed.'
           : said(res, 'The new price could not be worked out. Try again.');
+        // The promotion ended or was turned off since it was shown. It is taken off, and the amounts are read again without it.
+        if (res.body && res.body.error && res.body.error.code === 'promo_gone' && mine.up.promoId) {
+          mine.up.promoId = '';
+          mine.up.keep = 0;
+          recheck(ctx, true);
+          return;
+        }
       }
       ctx.render();
     });
@@ -329,7 +354,10 @@
     var money = function (cents) { return ctx.money(cents); };
     var p = function (text, cls) { return '<p' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(text) + '</p>'; };
     var ask = function (text) { return '<p><strong>' + esc(text) + '</strong></p>'; };
-    var priceBox = function (label) { return desk && desk.canSetPrice ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
+    // Only an owner changes the price of an upgrade that has a set one. canSetLegacyPrice is how the server says "this login is an owner".
+    // A server from before that rule does not send it, and then the box is where it was.
+    var setPrice = u.kind !== 'legacy' && u.kind !== 'merge' && t.rule !== 'typed' && !!desk && desk.canSetLegacyPrice === false;
+    var priceBox = function (label) { return desk && desk.canSetPrice && !setPrice && (u.kind !== 'legacy' || desk.canSetLegacyPrice === true) ? upBox(ctx, 'price', label, form.price, ' inputmode="decimal" autocomplete="off"') : ''; };
     var html = '<div class="life-form card"><strong>Upgrade</strong>' + p(who + ' is moving to ' + program + '.');
 
     if (u.kind === 'legacy') html += p('Legacy is by invitation.');
@@ -337,9 +365,13 @@
       html += t.rule === 'typed' ? p('Agreed price is ' + money(t.newCents) + ' ' + pays + '. A manager typed this price.')
         : t.rule === 'legacy' ? p('Legacy tuition is ' + money(t.newCents) + ' ' + pays + '. It replaces the tuition ' + who + ' pays now.')
         : t.rule === 'standard_plus' || t.rule === 'current_plus' ? p('New tuition is ' + money(t.newCents) + ' ' + pays + '. That is ' + money(t.standardCents) + ' plus ' + money(t.addCents) + '.') : '';
+      if (t.threeX && t.threeX.message && t.rule === 'standard_plus') html += p(t.threeX.message, 'meta');
     }
     if (pays) html += p('The family keeps paying ' + often(pays) + '. The bill day does not change.', 'meta');
     if (!pre) html += priceBox('Agreed price, if the family was promised a different one');
+    // A manager types other prices. The Legacy price is the owner's alone, so the box is not here for them.
+    if (u.kind === 'legacy' && desk && desk.canSetPrice && desk.canSetLegacyPrice !== true) html += p('Only an owner sets another Legacy price.', 'meta');
+    if (setPrice && desk.canSetPrice && !pre) html += p('Only an owner sets another price for an upgrade.', 'meta');
 
     html += upBox(ctx, 'on', 'New price starts', form.on, ' type="date" min="' + esc(ctx.today) + '"') + p('The first bill on or after this day is at the new price.', 'meta') +
       upBox(ctx, 'up-accessOn', 'Class access starts', up.accessOn || access.accessOn || form.on, ' type="date"' + (access.min ? ' min="' + esc(access.min) + '"' : '') + (access.max ? ' max="' + esc(access.max) + '"' : '')) +
@@ -349,10 +381,17 @@
     else if (fee.why === 'already_paid') html += p('No upgrade fee. It was already paid.');
     else if (fee.why === 'already_open') html += p('No new upgrade fee. An upgrade fee from before is still open under Upgrade payments.');
     else if (fee.why === 'merge' && !merge) html += p('No upgrade fee. ' + who + ' already has the ADP add-on.');
-    else if (fee.listCents > 0 && !fee.why) {
+    // Dated promotions. The server sends the list only while its switch is on, and only the ones that run today.
+    var promos = u.promos || [];
+    var mine = promos.filter(function (row) { return row.id === up.promoId; })[0] || null;
+    var promosHtml = !promos.length ? '' : ask('Is a promotion running?') + upPick(ctx, 'up-promo', '', 'No promotion', !mine) +
+      promos.map(function (row) { return upPick(ctx, 'up-promo', row.id, row.name + '. ' + row.words, up.promoId === row.id); }).join('');
+    if (!(fee.listCents > 0 && !fee.why)) html += promosHtml;
+    if (fee.listCents > 0 && !fee.why) {
       var most = Number(fee.maxDiscountCents) || 0;
-      html += p('Upgrade fee is ' + money(fee.listCents) + '. It is not taxed. It is never returned. It does not pay tuition.');
-      if (most <= 0) html += p('Only an owner can take money off this fee.', 'meta');
+      html += p('Upgrade fee is ' + money(fee.listCents) + '. It is not taxed. It is never returned. It does not pay tuition.') + promosHtml;
+      if (mine) html += live && fee.discountCents > 0 ? p('Fee after the promotion is ' + money(fee.dueCents) + '.') : '';
+      else if (most <= 0) html += p(promos.length ? 'Only an owner can take money off this fee by hand.' : 'Only an owner can take money off this fee.', 'meta');
       else {
         html += ask('Is there a promotion on the fee?') + upPick(ctx, 'up-fee', '0', 'No', up.feePick === '0') +
           OFFS.filter(function (cents) { return cents <= most && cents <= fee.listCents; }).map(function (cents) { return upPick(ctx, 'up-fee', String(cents), money(cents) + ' off', up.feePick === String(cents)); }).join('') +
@@ -373,13 +412,16 @@
 
     if (promo.offered) {
       var kept = promo.keptDates || [];
+      // With dated promotions on, the picked promotion says how many bills can keep the old price.
+      var mostKeep = typeof promo.mostKeep === 'number' ? promo.mostKeep : 2;
       html += ask('Is there a promotion on tuition?') + upPick(ctx, 'up-keep', '0', 'No. The new price starts with the first bill.', up.keep === 0) +
-        upPick(ctx, 'up-keep', '1', 'Old price for 1 more bill', up.keep === 1) + upPick(ctx, 'up-keep', '2', 'Old price for 2 more bills', up.keep === 2) +
+        (mostKeep >= 1 ? upPick(ctx, 'up-keep', '1', 'Old price for 1 more bill', up.keep === 1) : '') + (mostKeep >= 2 ? upPick(ctx, 'up-keep', '2', 'Old price for 2 more bills', up.keep === 2) : '') +
         (!live || promo.keepOldBills !== up.keep ? ''
           : up.keep === 1 && kept.length >= 1 ? p('The bill on ' + day(kept[0]) + ' stays ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.')
           : up.keep === 2 && kept.length >= 2 ? p('The bills on ' + day(kept[0]) + ' and ' + day(kept[1]) + ' stay ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.') : '');
     } else if (promo.whyNot === 'split') html += p('This bill is split between two payers. The tuition promotion is not offered here. Ask an owner.');
     else if (promo.whyNot === 'paid_in_full') html += p('The tuition promotion is not used with paid in full.');
+    else if (promo.whyNot === 'not_lower') html += p('The price this student pays now is not lower than the new price. The tuition promotion is not offered here.');
     else if (promo.whyNot === 'hold') html += p('This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.');
 
     if (year && year.offered) {
@@ -399,19 +441,20 @@
         var fits = pre.proposed && up.rhythm ? pre.proposed[up.rhythm] : null;
         var count = periodsOf(up);
         // The totals are the server's, and only for the rhythm and the number it was asked about.
-        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && typeof pre.lumpCents === 'number';
+        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && (typeof pre.lumpCents === 'number' || !!pre.threeX);
         html += ask('How do we count the rest of the prepaid year?') +
-          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + money(extra.monthly) + ' each.', up.rhythm === 'monthly') +
-          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + money(extra.every_4_weeks) + ' each.', up.rhythm === 'every_4_weeks');
+          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + (extra.monthly == null ? 'No price to count with here.' : money(extra.monthly) + ' each.'), up.rhythm === 'monthly') +
+          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + (extra.every_4_weeks == null ? 'No price to count with here.' : money(extra.every_4_weeks) + ' each.'), up.rhythm === 'every_4_weeks');
         if (up.rhythm) {
           html += upBox(ctx, 'up-periods', 'Pay periods left', up.periods, ' inputmode="numeric" autocomplete="off" maxlength="2"') +
             p(fits != null && pre.paidThroughOn ? fits + ' whole pay periods fit before ' + day(pre.paidThroughOn) + '. Change the number if the family agreed to something else.' : 'Type how many pay periods are left.', 'meta');
           if (count !== null) {
             html += ask('How does the family pay the extra?') +
               upPick(ctx, 'up-choice', 'extra', 'Each pay period.' + (known ? ' ' + count + ' payments of ' + money(extra[up.rhythm]) + '. Total ' + money(pre.extraTotalCents) + '.' : ''), up.choice === 'extra') +
-              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known ? ' ' + money(pre.extraTotalCents) + ' less 15 percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
+              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known && typeof pre.lumpCents === 'number' ? ' ' + money(pre.extraTotalCents) + ' less ' + (pre.threeX && pre.threeX.lumpPercent ? pre.threeX.lumpPercent : 15) + ' percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
           }
         }
+        if (live && pre.threeX && pre.threeX.message && pre.rhythm === up.rhythm) html += p(pre.threeX.message, 'meta');
         html += priceBox('Bill after the prepaid time ends') + p('A school lead or an owner takes each of these payments. Nothing is charged by itself.', 'meta');
       }
     }
@@ -467,6 +510,11 @@
     else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = on;
     else if (key === 'up-agreed') up.agreed = on;
     else if (key === 'up-accessOn') up.accessOn = el.value;
+    else if (key === 'up-promo') {
+      // A promotion takes the place of money off by hand, and of the bills at the old price another promotion allowed.
+      up.promoId = (form.preview.upgrade.promos || []).some(function (row) { return row.id === el.value; }) ? String(el.value) : '';
+      up.feePick = '0'; up.feeOther = ''; up.feeNote = ''; up.keep = 0;
+    }
     else if (key === 'up-fee') { up.feePick = OFFS.indexOf(Number(el.value)) >= 0 || el.value === 'other' ? String(el.value) : '0'; if (up.feePick === '0') { up.feeOther = ''; up.feeNote = ''; } }
     else if (key === 'up-feeOther') up.feeOther = el.value;
     else if (key === 'up-feeNote') up.feeNote = el.value;
@@ -493,7 +541,11 @@
     else if (PICKS[key]) ctx.render();
   }
 
+  var lastDesk = null;
+  function mayTypeNow() { return mayType(lastDesk); }
+
   function html(ctx, who, desk) {
+    lastDesk = desk || null;
     if (!desk) return '<p class="quiet">Loading the membership.</p>';
     var rows = desk.memberships || [];
     if (form && form.memberId !== who.id) form = null;
@@ -545,6 +597,7 @@
       } else if (upgrade && !res.offline && res.status !== 503) {
         // A stop on an upgrade save. The step stays with the server's sentence, and the amounts are read again.
         mine.problem = said(res, 'That change was not saved. Try again.');
+        if (res.body && res.body.error && res.body.error.code === 'promo_gone' && mine.up) { mine.up.promoId = ''; mine.up.keep = 0; }
         ctx.memberChanged(mine.memberId);
         recheck(ctx, true);
       } else {
@@ -635,6 +688,12 @@
     if (el.type === 'checkbox') {
       if (key === 'end') form.ticks.end[el.getAttribute('data-id')] = el.checked === true;
       else if (key === 'replace' || key === 'shared' || key === 'fee') form.ticks[key] = el.checked === true;
+      return true;
+    }
+    if (key === 'planId') {
+      // A Legacy plan takes the price box away for everybody but an owner, so the form is drawn again and a typed price is dropped.
+      form.planId = el.value;
+      if (done) { if (!mayTypeNow()) form.price = ''; ctx.render(); }
       return true;
     }
     if (key !== 'school') { form[key] = el.value; return true; }

@@ -11,6 +11,7 @@ import { canSeeMoney, type Actor } from './auth.ts';
 import { stepCadence, type Cadence } from './billing.ts';
 import { CrmError } from './errors.ts';
 import { assertUuid, type Sql } from './query.ts';
+import { assertNotUpgradeOnly, UPGRADE_ONLY_SQL } from './upgrade-only.ts';
 
 /** How a membership somebody enrolls into can bill. */
 export const TUITION_INTERVALS = ['every_4_weeks', 'monthly', 'every_6_months'];
@@ -79,17 +80,21 @@ export function assertMaySell(actor: Actor, plan: { listed?: unknown }, location
 }
 
 /**
- * The one check every staff enrollment makes on the membership it was sent. `hold` keeps the
+ * The one check every staff enrollment makes on the membership it was sent. The Athlete Development
+ * Program, Tiger Leaders and Legacy are refused: a student is upgraded to those from the profile. `hold` keeps the
  * price from being edited until this transaction ends, so what is read is what is saved.
  */
 export async function planToSell(db: Sql, actor: Actor, planId: string, locationId: string, how: { hold?: boolean } = {}): Promise<PlanForSale> {
   const row = (await db.query(
-    `select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.offered, p.start_on_first_checkin, ${ON_THE_LIST} as listed
+    `select p.id, p.name, p.program::text as program, p.amount_cents, p.interval::text as interval, p.offered, p.start_on_first_checkin, ${ON_THE_LIST} as listed,
+            ${UPGRADE_ONLY_SQL} as upgrade_only
        from plans p
       where p.id = $1 and p.location_id = $2 and p.active and p.interval::text in ${inSql(TUITION_INTERVALS)}${how.hold ? ' for share of p' : ''}`,
     [assertUuid(planId), locationId],
   )).rows[0];
   if (!row) throw new CrmError(404, 'bad_plan', 'That membership is not offered at this school.');
+  // An upgraded program is never where somebody starts.
+  assertNotUpgradeOnly(row, actor);
   assertMaySell(actor, { listed: row.listed }, locationId);
   return { ...row, id: String(row.id), amount_cents: Number(row.amount_cents) } as PlanForSale;
 }

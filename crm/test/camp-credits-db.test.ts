@@ -7,7 +7,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { allowRefunds, gateway, pool } from './money-desk.ts';
 import {
-  addWeek, afterSchoolStudent, ask, attention, buyer, care, clearCamps, closeCamps, code, day, family, familyCode, front, kid, later, lead, ledger, night, openCamps, outside, owner, pay, refund, roster, rowOf, settleAll, spots, STAFF, taken, takeOff, wentBack,
+  addWeek, afterSchoolStudent, ask, attention, buyer, care, clearCamps, closeCamps, code, day, family, familyCode, front, kid, later, lead, ledger, night, openCamps, outside, owner, pay, quote, refund, roster, rowOf, settleAll, spots, STAFF, taken, takeOff, wentBack,
 } from './camps-desk.ts';
 
 before(() => openCamps('crm_camp_credits'));
@@ -234,9 +234,15 @@ test('ages: Summer Camp books a 6-year-old, a no-school day and a night still sa
     assert.match(no.body.error.message, /is for ages 7 and up\. Uma is 6 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
   }
   const week = await addWeek({ kind: 'summer_week', name: 'Week for six' });
-  const five = await pay({ children: [kid([week], { first: 'Uma', birthDate: born(5) })], expectedTotalCents: 1 } as any);
+  const fiveCart = { children: [kid([week], { first: 'Uma', birthDate: born(5) })], expectedTotalCents: 1 };
+  const fiveQuote = await quote(fiveCart as any);
+  assert.deepEqual(code(fiveQuote), [400, 'bad_age']);
+  assert.match(fiveQuote.body.error.message, /Summer Camp is for ages 7 and up\. Uma is 5 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
+  assert.doesNotMatch(fiveQuote.body.error.message, /\b6\b/);
+  const five = await pay(fiveCart as any);
   assert.deepEqual(code(five), [400, 'bad_age']);
-  assert.match(five.body.error.message, /Summer Camp is for ages 6 and up\. Uma is 5 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
+  assert.match(five.body.error.message, /Summer Camp is for ages 7 and up\. Uma is 5 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
+  assert.doesNotMatch(five.body.error.message, /\b6\b/);
   const six = await pay({ children: [kid([week], { first: 'Uma', birthDate: born(6) })] });
   assert.equal(six.status, 200, JSON.stringify(six.body));
   assert.equal(six.body.status, 'paid');

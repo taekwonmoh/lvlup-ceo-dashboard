@@ -101,6 +101,10 @@ Email and Text on an event's roster, and on a belt test's. Nothing shows until t
 
 `ctx` is `adminCtx(ctx)` in `pos-desk.js`: the Pro Shop `ctx` plus `schools()` (the schools of this login) and `openDiscountSale(saleKey)` (opens that sale on the Sales tab through `CrmSalesDesk.openFree`).
 
+## window.CrmUpgradePromoAdmin (upgrade-promo-admin.js), acts `pos-up-`
+
+The card "Upgrade promotions" on Pro Shop Inventory, right under "Discounts and free items" (`card(ctx)`, the plain Pro Shop `ctx`). It asks `GET /v1/upgrade-promos` once per person. It is an empty string until the server says the switch `upgrade_promos` is on and this login is an owner or a person who sets up discounts. `pos-desk.js` passes it every tap whose `data-act` starts with `pos-up-` and every input whose id starts with `pos-up-`, and calls `reset()` when the register page resets. Staff pick a promotion in the Upgrade step of Change membership (`plan-change.js`, key `up-promo`), which sends only its id.
+
 ## window.CrmShopDiscountCart (shop-discount-cart.js), acts `pos-dc-`
 
 Discounts at the register. Called by `pos-desk.js`, never by `staff.js`. It asks `GET /v1/pro-shop/discounts` once per person, school and student. While the switch `shop_discounts` is off the answer is `{ on: false }`: `on()` is false, the page is not drawn again, nothing else is asked, and the register is the page it was before. Without this file the register is that page too.

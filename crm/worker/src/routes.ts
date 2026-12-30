@@ -70,6 +70,7 @@ import { handleEventMessages, isEventMessagesPath } from '../../src/event-messag
 import { handleNewsletters, isNewsletterImageUpload, isNewsletterPath as isNewsletterStudioPath } from '../../src/newsletter-studio.ts';
 import { handleFamilyContacts, handleStaffContacts, isFamilyContactPath, isStaffContactPath } from '../../src/family-contacts.ts';
 import { handleGuardianEdit, isGuardianEditPath } from '../../src/guardian-edit.ts';
+import { handleFamilyProfile, isFamilyProfilePath } from '../../src/family-profile.ts';
 import { handleMyReceipts, handleStaffReceipts, isMyReceiptsPath, isStaffReceiptsPath } from '../../src/tuition-receipts.ts';
 import { handleDesk } from '../../src/desk.ts';
 import { handleProductivity } from '../../src/productivity.ts';
@@ -94,6 +95,7 @@ import { handleTransactions, isTransactionsPath } from '../../src/transactions.t
 import { handlePlanPayments, isPlanPaymentPath } from '../../src/plan-payments.ts';
 import { handleUpgradeDues, isUpgradeDuesPath } from '../../src/upgrade-dues.ts';
 import { handleUpgradePublic, isUpgradePublicPath } from '../../src/upgrade-public.ts';
+import { handleUpgradePromos, isUpgradePromosPath } from '../../src/upgrade-promos.ts';
 import { handleFamilyUpgrade, isFamilyUpgradePath } from '../../src/upgrade-family.ts';
 import { handlePaymentTasks, isPaymentTasksPath } from '../../src/payment-tasks.ts';
 import { handlePaymentControls, isPaymentControlsPath } from '../../src/payment-controls.ts';
@@ -1500,6 +1502,11 @@ export async function dispatchCrm(input: {
         pool: pool as unknown as SqlPool,
       });
     }
+    // A family changes its own details. Behind the database switch member_self_edit, which this
+    // route reads itself; off answers 404. It turns on nothing else.
+    if (isFamilyProfilePath(method, parts)) {
+      return await handleFamilyProfile({ method, parts, actor, body: method === 'POST' || method === 'PATCH' ? await readJson() : {}, pool: pool as unknown as SqlPool });
+    }
     // A family asks for a relative who already trains here, and staff finish what touches money.
     if (isFamilyLinksPath(method, parts)) {
       return await handleFamilyLinks({ method, parts, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
@@ -2375,6 +2382,10 @@ export async function dispatchCrm(input: {
     // always false — this schedules, it never charges.
     // Upgrade payments: the fee, a year in full, the rest of a prepaid year. 404 while upgrade_flow is off.
     // A charge happens only when a school lead or an owner presses, through the one-off charge path and its guards.
+    // Dated promotions on the upgrade fee, for an owner or a person who sets up discounts. { on: false } while upgrade_promos is off.
+    if (isUpgradePromosPath(method, parts)) {
+      return await handleUpgradePromos({ method, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
     if (isUpgradeDuesPath(method, parts)) {
       return await handleUpgradeDues({
         method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,

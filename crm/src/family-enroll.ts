@@ -50,6 +50,7 @@
  * stay the richer per-program/location variant and are not forked here. Still one
  * tuition charge per student; the sibling discount changes the single rate.
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -72,6 +73,7 @@ import { isReferralSchool, linkReferral } from './family-referrals.ts';
 import { decideIntro, giveIntroCredit, type IntroAsk, type IntroResult } from './intro-credit.ts';
 import { assertNoPhoneText, joinName } from './names.ts';
 import { assertMaySell, ON_THE_LIST, TUITION_INTERVALS } from './plan-offers.ts';
+import { assertNotUpgradeOnly, UPGRADE_ONLY_SQL } from './upgrade-only.ts';
 import { askTheSchool, isSeparate } from './payer-scope.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
 import { isOwnerActor } from './staff-access.ts';
@@ -238,7 +240,8 @@ function cleanPerson(raw: unknown): { first: string; last: string; birthDate: st
 async function loadPlan(pool: SqlPool, planId: string, actor: Actor): Promise<PlanRow> {
   const id = assertUuid(planId);
   const r = await pool.query(
-    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, p.offered, ${ON_THE_LIST} as listed
+    `select p.id, p.location_id, p.name, p.program, p.amount_cents, p.interval, p.offered, ${ON_THE_LIST} as listed,
+            ${UPGRADE_ONLY_SQL} as upgrade_only
      from plans p where p.id = $1 and p.active = true`,
     [id],
   );
@@ -247,6 +250,8 @@ async function loadPlan(pool: SqlPool, planId: string, actor: Actor): Promise<Pl
   if (!RECURRING_INTERVALS.has(String(plan.interval))) {
     throw new CrmError(400, 'bad_plan', 'Choose a recurring tuition plan — a team add-on is not a plan.');
   }
+  // An upgraded program is never where somebody starts.
+  assertNotUpgradeOnly(plan, actor);
   assertMaySell(actor, plan, String(plan.location_id));
   return plan;
 }
@@ -375,6 +380,7 @@ export async function enrollFamily(
     const item = members[i] || ({} as FamilyMemberInput);
     const person = cleanPerson(item.person);
     const plan = await loadPlan(pool, String(item.planId ?? ''), actor);
+    await assertThreeXAge(pool, { planId: String(plan.id), students: [{ name: person.first, birthDate: person.birthDate }], audience: kind === 'staff' ? 'staff' : 'family', noBirth: 'refuse' });
     if (kind === 'staff' && !canSeeLocation(actor, String(plan.location_id))) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }

@@ -363,6 +363,8 @@
       field('Birthday', 's' + i + '.birthDate', s.birthDate, ' type="date" max="' + ctx.today + '"') +
       '<label class="en-field"><span>Membership</span><select data-enl="s' + i + '.planId"><option value="">' + (at.plans ? 'Pick one' : at.plansFailed ? 'Could not load memberships' : 'Loading…') + '</option>' +
       optionsHtml(at.plans || [], s.planId) + optionsHtml(at.oldPlans || [], s.planId, 'Old prices') + '</select></label>' +
+      // The list never has ADP, Tiger Leaders or Legacy (the server leaves them off). Said once, so nobody looks for them here.
+      (i === 0 && at.plans && !/^goninja/.test(String(at.schoolId || '')) ? '<p class="en-note">ADP, Tiger Leaders and Legacy are upgrades, so they are not on this list. Start a Standard membership. Then open the student’s profile and upgrade them with Change membership.</p>' : '') +
       (at.students.length > 1 ? '<button type="button" class="en-drop" data-enl-act="student-drop" data-i="' + i + '">Remove this student</button>' : '') + '</div>';
   }
 

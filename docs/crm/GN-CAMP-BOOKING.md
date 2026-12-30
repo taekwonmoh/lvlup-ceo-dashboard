@@ -21,7 +21,7 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 | Money back, Summer Camp | All of it, card fee too, when the child is taken off **14 or more days** before the first day (Central calendar days, 14 counts). After that no money back, and the family can move to another week. A child who was moved less than 14 days before has no refund later |
 | Money back, No School Day Camp and Parent Night Out | All of it, card fee too, when the child is taken off **24 hours or more before the start time** (Central, also over a clock change). With less than 24 hours: no money, and one **free credit** for another date of the same program. After the start: nothing, unless a manager gives it. When the start time is not set, the hours count from midnight at the start of that day, and staff read that |
 | Money back, always | When we cancel, all of it. Staff press the refund. It never happens by itself. The child is taken off first, and the money comes off that child's own line. One function answers all of this for every page: `owedBack` in `gn-prices.ts`. It is also so for a child who was taken off **earlier** and got nothing or a credit: when we cancel that date later, see "We canceled a date" |
-| Ages | Summer Camp is 6 to 17. No School Day Camp and Parent Night Out stay 7 to 17. The website refuses a younger child and says to call or text. Any staff login with the desk can add a younger child by hand, at the usual or the After School price. Children from GymDesk keep their places. The youngest age is `MIN_AGE` in `gn-prices.ts`. A date with its own `gn_sessions.min_age` keeps that age; camp dates are saved with that column empty, so the program age is the one that counts. After School is a different sign-up and keeps its own ages (4 to 17). If a Summer Camp row was given `min_age` 7 by hand, see "Summer Camp from age 6" below before the new Worker goes live |
+| Ages | Summer Camp books 6 to 17. Families are told 7 and up: public quote and pay refusals say "ages 7 and up" and never mention 6. `GET /open` keeps `minAge` 6 for the website check, and adds `displayMinAge` 7 so the page can show "Ages 7 and up". No School Day Camp and Parent Night Out stay 7 to 17. The website refuses a younger child and says to call or text. Any staff login with the desk can add a younger child by hand, at the usual or the After School price. Desk warnings stay at 6 for Summer Camp. Children from GymDesk keep their places. The youngest age is `MIN_AGE` in `gn-prices.ts`. The family-facing age is `DISPLAY_MIN_AGE`. A date with its own `gn_sessions.min_age` keeps that age; camp dates are saved with that column empty, so the program age is the one that counts. After School is a different sign-up and keeps its own ages (4 to 17). If a Summer Camp row was given `min_age` 7 by hand, see "Summer Camp from age 6" below before the new Worker goes live |
 | Passes | None are sold. The ones that were sold are honored by the GymDesk load |
 | Dates | Parent Night Out Feb 13, Apr 10, Apr 30, and Aug 7, at both locations. No school days in Waunakee only. Start times of the nights, and all end times, are not known yet: every page says "Time to be announced" or "End time to be announced" |
 | An answer nobody knows | The payment is "being checked". The spots are kept, and the card is never charged again |
@@ -29,7 +29,7 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 
 ## Summer Camp from age 6
 
-The live booking page reads `minAge` from `GET /v1/public/camp-booking/open`. It does not keep its own youngest age. Deploying the Worker is what lets a 6-year-old through, at Waunakee and at Verona.
+The live booking page reads `minAge` from `GET /v1/public/camp-booking/open`. It does not keep its own youngest age. Deploying the Worker is what lets a 6-year-old through, at Waunakee and at Verona. `minAge` stays 6. Families see `displayMinAge` 7. Public refusals say Summer Camp is for ages 7 and up.
 
 Look first. This only reads:
 
@@ -114,7 +114,7 @@ The website keeps its maintenance notice for each program that is not `true` her
 ```json
 {
   "on": true, "locationId": "goninjaW", "school": "Waunakee", "today": "2027-01-04",
-  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 6, "maxAge": 17, "refundWords": "...",
+  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 6, "displayMinAge": 7, "maxAge": 17, "refundWords": "...",
     "early": [{ "until": "2027-02-28", "percentOff": 10, "words": "10% off through Feb 28, 2027" }],
     "goodToKnow": ["..."] }],
   "sessions": [{ "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "Jun 14 to Jun 18, 2027",
@@ -126,7 +126,7 @@ The website keeps its maintenance notice for each program that is not `true` her
   "phone": "(608) 602-4300", "text": "(608) 200-5253", "email": "contact@letsgoninja.com"
 }
 ```
-`on` is false when no program is on, and then `sessions` is empty. A full date is in the list with `full: true`. A closed or canceled date is not. `refund.rules` has one line for each rule: show the ones of the dates that are chosen. `refund.words` is all of them in one text, for a page from before. `waiver: null` means the family signs at the front desk. `start` or `end` can be null: show "Time to be announced".
+`on` is false when no program is on, and then `sessions` is empty. A full date is in the list with `full: true`. A closed or canceled date is not. `refund.rules` has one line for each rule: show the ones of the dates that are chosen. `refund.words` is all of them in one text, for a page from before. `waiver: null` means the family signs at the front desk. `start` or `end` can be null: show "Time to be announced". Each program has `minAge` (the website check: Summer Camp 6, No School Day Camp 7, Parent Night Out 7, Movement Academy 4) and `displayMinAge` (what families are shown: Summer Camp 7, the others the same as `minAge`). Session `minAge` stays the real check.
 
 ### `GET /pay-config?locationId=`
 `{ "ready": true, "environment": "live", "apiLoginId": "...", "clientKey": "..." }` or `{ "ready": false, "message": "..." }`. The same as for parties.

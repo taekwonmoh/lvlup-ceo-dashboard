@@ -38,6 +38,7 @@ export const FEATURE_KEYS = [
   'upgrade_welcome_email',
   'upgrade_lead_approval',
   'upgrade_public_terms',
+  'upgrade_promos',
   'message_leads',
   'message_typed_recipient',
   'message_recipient_log',

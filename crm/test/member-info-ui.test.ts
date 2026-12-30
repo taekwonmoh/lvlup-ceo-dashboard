@@ -23,7 +23,7 @@ const TO = [
   { address: '+15555550107', name: 'Dana Alder', relation: 'Dad', on: true, optedOut: false },
 ];
 
-function net(over: { profile?: object | null; parent?: object; save?: (body: any) => Reply } = {}) {
+function net(over: { profile?: object | null; parent?: object; save?: (body: any) => Reply; extra?: object } = {}) {
   const posts: { path: string; body: any }[] = [];
   return {
     posts,
@@ -38,6 +38,7 @@ function net(over: { profile?: object | null; parent?: object; save?: (body: any
             guardians: [{ ...over.parent, firstName: 'Pat', lastName: 'Alder', role: 'payer', phones: ['+15555550101'], emails: ['pat@example.test'], gets: ['+15555550101', 'pat@example.test'] }],
           },
           ...(over.profile === null ? {} : { profile: { ...PROFILE, ...over.profile }, contacts: [CONTACT] }),
+          ...over.extra,
         });
       }
       if (body) posts.push({ path, body });
@@ -171,4 +172,23 @@ test('staff see a parent’s tuition receipt choice, change it, and only say so 
   await press();
   assert.deepEqual(posts.at(-1), { path: `/v1/desk/members/${ana}/guardians/${gid}/receipts`, body: { email: 'pat@example.test', on: true } });
   assert.match(desk.html(), /<span class="meta">On\. pat/);
+});
+
+test('what a family changed in the members app is listed with who, when, what it was and what it is now', async () => {
+  const familyChanges = [
+    { at: '2026-12-29T18:04:00.000Z', on: '2026-12-29', by: 'Pat Alder', field: 'medicalNotes', label: 'Medical notes and allergies', about: 'Ana', from: '', to: 'Peanut allergy <b>', notice: true },
+    { at: '2026-12-29T18:03:00.000Z', on: '2026-12-29', by: 'Pat Alder', field: 'phone', label: 'Mobile phone', about: 'Pat Alder', from: '+15555550101', to: '+15555550109', notice: false },
+    { at: '2026-12-28T18:03:00.000Z', on: '2026-12-28', by: 'Pat Alder', field: 'pickupPerson', label: 'Pickup person', about: '', from: '', to: 'Noor Okafor, Aunt, +15555550177, for every student', notice: true },
+  ];
+  const top = { alerts: [{ kind: 'family_change', tone: 'warn', title: 'The family changed medical notes', text: 'Pat Alder on Dec 29. See "Changed by the family" below.' }] };
+  const { desk } = await open({ extra: { familyChanges, top } });
+  const html = desk.html();
+  for (const text of ['The family changed medical notes', 'id="part-family-changes"', 'Changed by the family', 'Medical notes and allergies · Ana', 'Dec 29, 2026 · Pat Alder', 'Peanut allergy &lt;b&gt;', '(555) 555-0109', 'Noor Okafor, Aunt, (555) 555-0177, for every student', '<span class="quiet">empty</span>']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.match(html, /info-change notice[^]*info-change"/, 'the medical change stands out and the phone change does not');
+  assert.equal(html.includes('<b>'), false);
+
+  const none = await open();
+  assert.equal(none.desk.html().includes('Changed by the family'), false);
 });

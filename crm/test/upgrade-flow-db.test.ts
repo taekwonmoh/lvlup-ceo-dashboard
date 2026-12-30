@@ -190,13 +190,43 @@ test('a rhythm the owner set no price for takes a manager\'s typed price', async
   assert.deepEqual([(await line(kid.schedule)).amount_cents, (await line(kid.schedule)).billing_cadence], [12900, 'every_2_weeks']);
 });
 
-test('a manager may type another price for a monthly family, and the front desk may not', async () => {
+test('only an owner types another price where the upgrade has a set one', async () => {
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   stop(await change(desk, kid, { toPlanId: adp, amountCents: 24900, preview: true }), 'price_right', undefined, 403);
   // The rule price typed back by the screen is not a special price.
   assert.equal(ok(await change(desk, kid, { toPlanId: adp, amountCents: 25900, preview: true })).upgrade.tuition.rule, 'standard_plus');
-  const seen = ok(await change(manager, kid, { toPlanId: adp, amountCents: 24900, preview: true }));
+  assert.equal(ok(await change(manager, kid, { toPlanId: adp, amountCents: 25900, preview: true })).upgrade.tuition.rule, 'standard_plus');
+  // Dec 29 2026: "Owners should be able to change the monthly price, and only owners." Lower or higher, on the look and on the save.
+  const words = 'The upgrade price is $259.00 monthly. Only an owner sets another price for an upgrade. Nothing was saved.';
+  for (const cents of [24900, 26900]) {
+    const out = await change(manager, kid, { toPlanId: adp, amountCents: cents, preview: true });
+    stop(out, 'upgrade_owner_price', words);
+    assert.deepEqual([out.body.askOwner, out.body.askManager], [true, true]);
+  }
+  stop(await change(manager, kid, { toPlanId: adp, amountCents: 24900, upgrade: { agreed: true, expectedFeeCents: 34900 } }), 'upgrade_owner_price', words);
+  stop(await change(manager, kid, { toPlanId: tigers, amountCents: 21900, preview: true }), 'upgrade_owner_price', 'The upgrade price is $229.00 monthly. Only an owner sets another price for an upgrade. Nothing was saved.');
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_upgrades`)).n), 0);
+  const seen = ok(await change(owner, kid, { toPlanId: adp, amountCents: 24900, preview: true }));
   assert.deepEqual([seen.upgrade.tuition.rule, seen.upgrade.tuition.newCents, seen.upgrade.tuition.addCents, seen.upgrade.tuition.agreed], ['typed', 24900, 5000, true]);
+});
+
+test('a plan that is not Standard does not move up as a plain change with no fee', async () => {
+  // A way around "start on Standard": a plan of another group, then Change membership to ADP, which no upgrade rule covers.
+  const kid = await w.kid({ cents: 15900, dueOn: DUE });
+  const mini = (await w.one(`select p.name from memberships ms join plans p on p.id = ms.plan_id where ms.id = $1`, [kid.membership])).name as string;
+  for (const other of ['other', 'fitboxing', 'fee']) {
+    await w.pool.query(`update class_access_plans set plan_group = $2 where name_key = public.class_name_key($1)`, [mini, other]);
+    for (const [who, to] of [[desk, adp], [manager, tigers], [owner, legacy]] as const) {
+      const out = await change(who, kid, { toPlanId: to, amountCents: who === desk ? undefined : 25900, preview: true });
+      stop(out, 'upgrade_not_from_here');
+      assert.match(out.body.error.message, /is not a Standard membership, so the price and the fee of an upgrade to .+ cannot be worked out\. Move the student to a Standard membership first, or ask an owner\. Nothing was saved\.$/);
+    }
+    stop(await change(manager, kid, { toPlanId: adp, amountCents: 25900, upgrade: { agreed: true } }), 'upgrade_not_from_here');
+  }
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_transfers`)).n), 0);
+  // Marked Standard again, it is the upgrade with its fee.
+  await w.pool.query(`update class_access_plans set plan_group = 'standard' where name_key = public.class_name_key($1)`, [mini]);
+  assert.equal(ok(await change(desk, kid, { toPlanId: adp, preview: true })).upgrade.fee.listCents, 34900);
 });
 
 test('a 2027 price that has not begun by the first bill stops for a manager\'s typed price', async () => {
@@ -285,21 +315,41 @@ test('Legacy for a family who pays monthly is $299.00 a month, and the bill is s
   const kid = await w.kid({ cents: 19900, dueOn: DUE });
   const seen = ok(await change(manager, kid, { toPlanId: legacy, preview: true }));
   assert.deepEqual(seen.upgrade.tuition, { rule: 'legacy', standardCents: 19900, addCents: 10000, newCents: 29900, pays: 'a month', cadence: 'monthly', agreed: false });
-  // A manager may still type a higher agreed price.
-  const more = ok(await change(manager, kid, { toPlanId: legacy, amountCents: 32400, preview: true }));
-  assert.deepEqual([more.upgrade.tuition.rule, more.upgrade.tuition.newCents, more.upgrade.tuition.pays], ['typed', 32400, 'a month']);
-  // A lower one is an owner's, and the words say the monthly price.
-  stop(await change(manager, kid, { toPlanId: legacy, amountCents: 28900, preview: true }), 'legacy_owner_price', 'Legacy tuition is $299.00 a month. Only an owner sets a lower Legacy price. Nothing was saved.');
+  // Any other price, higher or lower, is an owner's. The next test has it.
   ok(await change(manager, kid, { toPlanId: legacy, upgrade: yes() }));
   assert.equal((await line(kid.schedule)).amount_cents, 29900);
   await noMoney();
 });
 
-test('Legacy for a family who pays every 2 weeks has no set price: a manager types the agreed one', async () => {
+test('Legacy for a family who pays every 2 weeks has no set price: an owner types the agreed one, and nobody else is asked', async () => {
   const kid = await w.kid({ cents: 9900, cadence: 'every_2_weeks', dueOn: DUE });
-  stop(await change(manager, kid, { toPlanId: legacy, preview: true }), 'price_required', 'This family pays every 2 weeks. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.');
-  const seen = ok(await change(manager, kid, { toPlanId: legacy, amountCents: 14450, preview: true }));
+  const words = 'This family pays every 2 weeks. The set upgrade prices are for monthly and every 4 weeks. An owner types the agreed price.';
+  const asked = await change(manager, kid, { toPlanId: legacy, preview: true });
+  stop(asked, 'price_required', words);
+  assert.deepEqual([asked.body.askManager, asked.body.askOwner], [true, true]);
+  // A manager who types one anyway is stopped, on the look and on the save.
+  for (const body of [{ preview: true }, { upgrade: yes() }]) {
+    stop(await change(manager, kid, { toPlanId: legacy, amountCents: 14450, ...body }), 'legacy_owner_price',
+      'There is no set Legacy price for this bill. Only an owner types the agreed Legacy price. Nothing was saved.');
+  }
+  assert.equal(await upgradeOf(kid), undefined);
+  const mine = await change(owner, kid, { toPlanId: legacy, preview: true });
+  stop(mine, 'price_required', words);
+  assert.equal(mine.body.askManager, false);
+  const seen = ok(await change(owner, kid, { toPlanId: legacy, amountCents: 14450, preview: true }));
   assert.deepEqual([seen.upgrade.tuition.rule, seen.upgrade.tuition.newCents, seen.upgrade.tuition.pays], ['typed', 14450, 'every 2 weeks']);
+});
+
+test('Legacy for a family who pays monthly: only an owner types a price that is not $299.00 a month', async () => {
+  const kid = await w.kid({ cents: 19900, dueOn: DUE });
+  for (const cents of [28900, 32400]) for (const body of [{ preview: true }, { upgrade: yes() }]) {
+    stop(await change(manager, kid, { toPlanId: legacy, amountCents: cents, ...body }), 'legacy_owner_price',
+      'Legacy tuition is $299.00 a month. Only an owner sets another Legacy price. Nothing was saved.');
+  }
+  assert.equal(await upgradeOf(kid), undefined);
+  assert.equal(ok(await change(manager, kid, { toPlanId: legacy, amountCents: 29900, preview: true })).upgrade.tuition.newCents, 29900);
+  const seen = ok(await change(owner, kid, { toPlanId: legacy, amountCents: 32400, preview: true }));
+  assert.deepEqual([seen.upgrade.tuition.rule, seen.upgrade.tuition.newCents, seen.upgrade.tuition.pays], ['typed', 32400, 'a month']);
 });
 
 // ---------------------------------------------------------------------------

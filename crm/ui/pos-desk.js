@@ -384,6 +384,7 @@
     orderForm = null;
     if (root.CrmSalesDesk) root.CrmSalesDesk.reset();
     if (root.CrmShopDiscountAdmin) root.CrmShopDiscountAdmin.reset();
+    if (root.CrmUpgradePromoAdmin) root.CrmUpgradePromoAdmin.reset();
     if (root.CrmShopDiscountCart) root.CrmShopDiscountCart.reset();
     ruled = false;
     deskFilter = 'open';
@@ -1692,7 +1693,8 @@
       '<button type="button" class="big primary" data-act="pos-new">Add product</button></div>' +
       '<div class="chips">' + filters + '</div>' +
       '<p class="meta">Every size has its own count at each school. Hidden items are not on the register.</p>' +
-      itemFormHtml(ctx) + adjustFormHtml(ctx) + customPricesHtml(ctx) + (root.CrmShopDiscountAdmin ? root.CrmShopDiscountAdmin.card(adminCtx(ctx)) : '') + picksHtml(ctx) +
+      itemFormHtml(ctx) + adjustFormHtml(ctx) + customPricesHtml(ctx) + (root.CrmShopDiscountAdmin ? root.CrmShopDiscountAdmin.card(adminCtx(ctx)) : '') +
+      (root.CrmUpgradePromoAdmin ? root.CrmUpgradePromoAdmin.card(ctx) : '') + picksHtml(ctx) +
       '<div class="pos-inv">' + body + '</div>' + moreButton(found.length) + '</section>';
   }
 
@@ -3333,6 +3335,7 @@
   function onInput(event) {
     var id = event && event.target ? String(event.target.id || '') : '';
     if (id.indexOf('pos-da-') === 0) return root.CrmShopDiscountAdmin ? root.CrmShopDiscountAdmin.onInput(event.target) : false;
+    if (id.indexOf('pos-up-') === 0) return root.CrmUpgradePromoAdmin ? root.CrmUpgradePromoAdmin.onInput(event.target) : false;
     if (id.indexOf('pos-dc-') === 0) return root.CrmShopDiscountCart ? root.CrmShopDiscountCart.onInput(event.target) : false;
     if (id.indexOf('pos-adp-') === 0) return root.CrmAdpOrders && root.CrmAdpOrders.onInput ? root.CrmAdpOrders.onInput(event.target) : false;
     if (view === 'sales' && root.CrmSalesDesk && event && event.target) return root.CrmSalesDesk.onInput(event.target);
@@ -3382,6 +3385,7 @@
     if (act.indexOf('pos-card-') === 0) return cardForm() ? cardForm().handle(act, el, ctx) : false;
     if (act.indexOf('pos-sales-') === 0) return root.CrmSalesDesk ? root.CrmSalesDesk.handle(act, el, ctx, salesShop(ctx)) : false;
     if (act.indexOf('pos-da-') === 0) return root.CrmShopDiscountAdmin ? root.CrmShopDiscountAdmin.handle(act, el, adminCtx(ctx)) : false;
+    if (act.indexOf('pos-up-') === 0) return root.CrmUpgradePromoAdmin ? root.CrmUpgradePromoAdmin.handle(act, el, ctx) : false;
     if (act.indexOf('pos-dc-') === 0) {
       var discounts = saleBusy ? null : rules(ctx);
       return discounts ? discounts.handle(act, el, ctx, discountShop(ctx)) : true;

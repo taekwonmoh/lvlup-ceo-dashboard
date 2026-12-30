@@ -1,7 +1,9 @@
 /* Payments to fix on the live desk: one card for each family with a declined payment, an expired
    card, or tuition that waits for an answer. It was two pages, Failed payments and Card rescue,
-   and both old links open it. "Try again" puts a bill back in the next morning run. Nothing here
-   charges a card or sends anything by itself, and each message is what the server answered. */
+   and both old links open it. "Try again" puts a bill back in the next morning run. "Charge now"
+   is for an owner: it opens the Billing run page's own question and sends its own request, so
+   there is one way to charge a bill. Nothing here charges a card or sends anything by itself,
+   and each message is what the server answered. */
 (function (root) {
   var failed = null; // { key, state: 'loading' | 'ready' | 'error', body, message }
   var rescue = null;
@@ -100,7 +102,11 @@
   function actsHtml(ctx, bill, links, extra) {
     var id = ctx.esc(bill.rescueId || bill.id);
     var open = more[bill.id] === true;
-    var acts = (bill.canRetry ? btn(bill.kind === 'share' ? 'fp-share-retry' : 'fp-retry', 'Try again with the next run', ctx.esc(bill.id), ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, ' primary') : '') +
+    // Only when the server offered it, which it does for a login that may charge and a bill that can be charged now.
+    var offer = bill.chargeNow && bill.chargeNow.totalCents && root.CrmBillingRun && root.CrmBillingRun.askCharge ? bill.chargeNow : null;
+    var theirs = !!(offer && bill.gymdeskShows);
+    var acts = (offer ? btn('fp-charge', theirs ? 'Charge it here, ' + ctx.esc(ctx.money(offer.totalCents)) : 'Charge ' + ctx.esc(ctx.money(offer.totalCents)) + ' now', ctx.esc(bill.id), theirs ? '' : ' primary') : '') +
+      (bill.canRetry ? btn(bill.kind === 'share' ? 'fp-share-retry' : 'fp-retry', 'Try again with the next run', ctx.esc(bill.id), offer && !theirs ? '' : ' primary') : bill.rescue && bill.rescue.canRetry ? btn('fp-rescue-retry', 'Try again with the next run', id, offer && !theirs ? '' : ' primary') : '') +
       (bill.rescueId && links.save && links.send ? btn('fp-send', 'Send card link', id) : '') + (bill.rescueId && links.save ? btn('fp-link', 'Copy card link', id) : '') +
       (bill.rescueId ? btn('fp-note', 'Add a note', id) : '');
     var done = !links.close ? '' : bill.rescueId ? btn('fp-paid', 'Mark paid', id) + btn('fp-resolve', 'Stop following up', id) : '';
@@ -242,6 +248,13 @@
     if (act === 'fp-reload') { reload(); ctx.render(); }
     else if (act === 'fp-more') { more[id] = !more[id]; form = null; ctx.render(); }
     else if (act === 'fp-fold') { folds[id] = !folds[id]; ctx.render(); }
+    else if (act === 'fp-charge') {
+      var bill = failed && failed.body ? failed.body.payments.filter(function (row) { return row.id === id; })[0] : null;
+      // The bill as the Billing run question reads it. It sends back the amount, the card, and what GymDesk showed.
+      if (bill && bill.chargeNow && root.CrmBillingRun && root.CrmBillingRun.askCharge) {
+        root.CrmBillingRun.askCharge(ctx, { id: bill.id, memberNames: bill.memberName, locationId: bill.locationId, dueOn: bill.dueOn, chargeNow: bill.chargeNow, gymdeskShows: bill.gymdeskShows || null, gymdeskPaid: bill.gymdeskPaid || [], reasonText: bill.reason, note: bill.note });
+      }
+    }
     else if (act === 'fp-retry') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/retry', {}, queued);
     else if (act === 'fp-close-yes') post(ctx, 'failed-payments/' + encodeURIComponent(id) + '/resolve', {}, close('Marked resolved.'));
     else if (act === 'fp-share-retry') {

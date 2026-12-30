@@ -161,6 +161,8 @@ function makeMock(seed: { plans?: Row[]; families?: Row[]; existingCounts?: Reco
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -574,4 +576,29 @@ test('a card field (pan) and a phone field in the body are rejected — no raw c
   assert.equal(mock.members.length, 0);
   // Nothing card-shaped reached the database layer.
   assert.equal(mock.seenSql.some(s => /payment_profiles|cardnumber|card_number/i.test(s)), false);
+});
+
+test('nobody signs up straight into ADP, Tiger Leaders or Legacy: a new family and a new sibling start on a Standard membership', async () => {
+  const PLAN_ADP = '00000000-0000-4000-9000-0000000000a7';
+  const PLAN_TL = '00000000-0000-4000-9000-0000000000a8';
+  const more = [
+    { id: PLAN_ADP, location_id: WAUNAKEE, name: 'Athlete Development Program', program: 'taekwondo', amount_cents: 25900, interval: 'monthly', active: true, listed: true },
+    // Named plainly. The class access plan list says it is Tiger Leaders, and the query answers upgrade_only.
+    { id: PLAN_TL, location_id: WAUNAKEE, name: 'Leaders Club', program: 'taekwondo', amount_cents: 22900, interval: 'monthly', active: true, listed: true, upgrade_only: true },
+  ];
+  const mock = makeMock({ families: [{ id: FAMILY_A }], existingCounts: { [FAMILY_A]: 1 } });
+  mock.plans.push(...more);
+  for (const planId of [PLAN_ADP, PLAN_TL]) {
+    // A family asking for itself is told in its own words. Staff are told where the upgrade is made.
+    await assert.rejects(
+      () => addMemberToFamily(mock.pool, OFF, { actor: guardian([FAMILY_A], 'pat@example.com'), familyId: FAMILY_A, person: kid('Dee'), planId }),
+      (e: any) => e instanceof CrmError && e.code === 'upgrade_only' && e.status === 409 && /is an upgrade\. Start with a Standard membership\. Your school upgrades it after that\.$/.test(e.message),
+    );
+    await assert.rejects(
+      () => addMemberToFamily(mock.pool, OFF, { actor: staff(), familyId: FAMILY_A, person: kid('Dee'), planId }),
+      (e: any) => e instanceof CrmError && e.code === 'upgrade_only' && /Then open the student's profile and upgrade them with Change membership\.$/.test(e.message),
+    );
+  }
+  assert.equal(mock.members.length, 0);
+  assert.equal(mock.memberships.length, 0);
 });

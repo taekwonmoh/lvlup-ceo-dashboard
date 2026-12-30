@@ -58,7 +58,7 @@ const saved = (due: Record<string, unknown> | null = { dueOn: TODAY, canTake: tr
     dues: due ? [{ dueId: 'd1', upgradeId: 'u1', kind: 'fee', label: 'Upgrade fee', seq: 1, of: 1, amountCents: 34900, state: 'due', late: false, ...due }] : [] },
 });
 
-async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', row: object = {}, canSetPrice = true) {
+async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', row: object = {}, canSetPrice = true, desk: Record<string, unknown> = {}) {
   const sent: any[] = [];
   const page = bootDesk('#members', (path, body, method = 'GET') => {
     if (path === '/v1/enroll/plans') return ok(LISTS);
@@ -69,7 +69,7 @@ async function profile(answer: (body: any) => Reply | Promise<Reply> | 'lost', r
       return reply;
     }
     const reply = full(path) as { status: number; body: any };
-    return path === '/v1/desk/members/' + ANA ? ok({ ...reply.body, memberships: [{ ...ROW, ...row }], canSetPrice }) : reply;
+    return path === '/v1/desk/members/' + ANA ? ok({ ...reply.body, memberships: [{ ...ROW, ...row }], canSetPrice, ...desk }) : reply;
   }, 1280);
   await page.settle();
   const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
@@ -348,6 +348,33 @@ test('paid in full shows the year, the 15 percent off and the dates, and is neve
   const split = await profile(body => ok(adp(body, { year: { offered: false, whyNot: 'split' } })));
   await toStep(split);
   assert.match(split.text(), /This bill is split between two payers\. Paid in full is not offered here\. Ask an owner\./);
+});
+
+test('a Standard 3x student: the step says the price starts from the 2x price, says when the bill goes down, and shows the Tiger Leaders refusal', async () => {
+  // Standard 3x 27900 every 4 weeks. The 2x price 22400 plus 5500 is 27900.
+  const how = 'This student is on Standard 3x. The upgrade price starts from the Standard 2x price, $224.00, so it is the same as for a 2x student.';
+  const three = await profile(body => ok(adp(body, { tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 5500, newCents: 27900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false,
+    threeX: { nowCents: 27900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } } }, { amountCents: 27900, pays: 'every 4 weeks', nowCents: 27900 })));
+  await toStep(three);
+  assert.match(three.text(), /New tuition is \$279\.00 every 4 weeks\. That is \$224\.00 plus \$55\.00\./);
+  assert.ok(three.text().includes(how));
+  // The server says when a bill goes down, and the page shows its words.
+  const lower = 'This bill goes down from $289.00 to $279.00. A Standard 3x student pays the same after the upgrade as a 2x student.';
+  const down = await profile(body => ok(adp(body, { warnings: [{ code: 'three_x_lower', message: lower }],
+    tuition: { rule: 'standard_plus', standardCents: 22400, addCents: 5500, newCents: 27900, pays: 'every 4 weeks', cadence: 'every_4_weeks', agreed: false, threeX: { nowCents: 28900, twoXCents: 22400, twoXPlanName: 'Standard', message: how } } },
+    { amountCents: 27900, pays: 'every 4 weeks', nowCents: 28900 })));
+  await toStep(down);
+  assert.ok(down.text().includes(how) && down.text().includes(lower));
+  // Tiger Leaders from 3x is refused by the server. The page shows the words and offers no save.
+  const no = 'Standard 3x is not offered at the Tiger Leaders level. A Standard 3x student cannot be upgraded to Tiger Leaders. Nothing was saved.';
+  const refused = await profile(() => stop('three_x_no_tigers', no));
+  await toStep(refused);
+  assert.ok(refused.text().includes(no));
+  assert.doesNotMatch(refused.html(), /data-act="pc-save"/);
+  // A 2x student is told nothing about sizes.
+  const two = await profile(body => ok(adp(body)));
+  await toStep(two);
+  assert.doesNotMatch(two.text(), /Standard 3x/);
 });
 
 test('Tiger Leaders adds $30 a month or $25 every 4 weeks, and a Tiger Leader who moves to ADP pays no second fee', async () => {
@@ -674,4 +701,129 @@ test('the step says why there is no new fee, why a promotion is not offered on a
   const warned = await profile(body => ok(adp(body, { warnings: [{ code: 'fee_at_register', message: told }] })));
   await toStep(warned);
   assert.ok(warned.text().includes(told));
+});
+
+// ---------------------------------------------------------------------------
+// Dated promotions (the upgrade_promos switch). The server sends `promos` only while it is on.
+// ---------------------------------------------------------------------------
+
+const SPRING = { id: 'pr1', name: 'Spring open house', feeOffCents: 20000, monthsOff: 1, endsOn: null, words: '$200.00 off the upgrade fee and the old price for up to 1 more bill, for ADP. Ongoing, with no end date.' };
+const FEE_ONLY = { id: 'pr2', name: 'Buddy week', feeOffCents: 5000, monthsOff: 0, endsOn: '2099-03-01', words: '$50.00 off the upgrade fee, for ADP. Through Mar 1, 2099.' };
+/** ADP as the server answers it with dated promotions on: the amounts come from the promotion that is picked. */
+function adpWithPromos(body: any, list = [SPRING, FEE_ONLY]) {
+  const up = body.upgrade || {};
+  const picked = list.find(promo => promo.id === up.promoId) || null;
+  const mostKeep = picked ? picked.monthsOff : 0;
+  const fee = feeOf(34900, picked ? { ...up, feeDiscountCents: picked.feeOffCents, feeDiscountNote: picked.name } : up);
+  const promo = mostKeep ? { ...promoOf(up), mostKeep } : { offered: false, whyNot: 'no_promo', keepOldBills: 0, oldCents: 19900, keptDates: [], firstNewBillOn: '2099-02-15', mostKeep: 0 };
+  return adp(body, { fee, promo, promos: list, promoId: picked ? picked.id : null });
+}
+
+test('a promotion that is running is picked by its id, and the old price for more bills is offered only as far as it gives', async () => {
+  const page = await profile(body => ok(body.preview ? adpWithPromos(body) : saved({ dueOn: TODAY, canTake: false, why: 'role', amountCents: 14900 })));
+  await toStep(page);
+  assert.match(page.text(), /Is a promotion running\? No promotion Spring open house\. \$200\.00 off the upgrade fee and the old price for up to 1 more bill, for ADP\. Ongoing, with no end date\. Buddy week\. \$50\.00 off the upgrade fee, for ADP\. Through Mar 1, 2099\./);
+  assert.match(page.html(), /data-key="up-promo" value="" checked/);
+  // No promotion is picked: money off by hand is still there, and no bill keeps the old price.
+  assert.match(page.html(), /data-key="up-fee"/);
+  assert.doesNotMatch(page.html(), /data-key="up-keep"/);
+
+  await page.set('up-agreed', true);
+  await page.set('up-promo', 'pr1');
+  // Only the id goes. No amount and no name is sent for a promotion.
+  assert.deepEqual(page.last().upgrade, { feeWhen: 'now', keepOldBills: 0, promoId: 'pr1' });
+  assert.equal(page.last().preview, true);
+  assert.match(page.html(), /data-key="up-promo" value="pr1" checked/);
+  assert.match(page.text(), /Fee after the promotion is \$149\.00\./);
+  assert.doesNotMatch(page.html(), /data-key="up-fee"|data-key="up-feeNote"/, 'a promotion takes the place of money off by hand');
+  assert.match(page.html(), /data-key="up-keep" value="1"/);
+  assert.doesNotMatch(page.html(), /data-key="up-keep" value="2"/, 'this promotion gives one bill at most');
+  assert.doesNotMatch(page.html(), /data-key="up-agreed" checked/, 'the amounts are new, so the family is asked again');
+
+  await page.set('up-keep', '1');
+  assert.deepEqual(page.last().upgrade, { feeWhen: 'now', keepOldBills: 1, promoId: 'pr1' });
+  assert.match(page.text(), /The bill on Feb 15, 2099 stays \$199\.00\. The new price starts with the bill on Mar 15, 2099\./);
+
+  // Another promotion has no bill at the old price, so the one that was picked is taken back off.
+  await page.set('up-promo', 'pr2');
+  assert.deepEqual(page.last().upgrade, { feeWhen: 'now', keepOldBills: 0, promoId: 'pr2' });
+  assert.match(page.text(), /Fee after the promotion is \$299\.00\./);
+  assert.doesNotMatch(page.html(), /data-key="up-keep"/);
+
+  await page.set('up-promo', 'pr1');
+  await page.set('up-keep', '1');
+  await page.set('up-agreed', true);
+  await page.click('pc-save');
+  assert.deepEqual(page.last().upgrade, { feeWhen: 'now', keepOldBills: 1, promoId: 'pr1', agreed: true, expectedFeeCents: 14900 });
+  assert.equal(page.last().preview, undefined);
+
+  // Back to no promotion: by hand again, and nothing of the promotion is sent.
+  const back = await profile(body => ok(adpWithPromos(body)));
+  await toStep(back);
+  await back.set('up-promo', 'pr1');
+  await back.set('up-promo', '');
+  assert.deepEqual(back.last().upgrade, { feeWhen: 'now', keepOldBills: 0 });
+  assert.match(back.html(), /data-key="up-fee"/);
+  // An id the server did not list is never sent.
+  await back.set('up-promo', 'made-up');
+  assert.deepEqual(back.last().upgrade, { feeWhen: 'now', keepOldBills: 0 });
+});
+
+test('a promotion that ended while the step was open is taken off, and the server\'s words stay on screen', async () => {
+  let ended = false;
+  const page = await profile(body => {
+    if (ended && body.upgrade && body.upgrade.promoId) return stop('promo_gone', 'That promotion is not running today. Pick again. Nothing was saved.');
+    return ok(body.preview ? adpWithPromos(body, ended ? [FEE_ONLY] : [SPRING, FEE_ONLY]) : saved());
+  });
+  await toStep(page);
+  await page.set('up-promo', 'pr1');
+  await page.set('up-agreed', true);
+  ended = true;
+  await page.click('pc-save');
+  assert.equal(page.sent[page.sent.length - 2].upgrade.promoId, 'pr1');
+  // The amounts are read again with no promotion, and the promotion that ended is not in the list any more.
+  assert.deepEqual(page.last().upgrade, { feeWhen: 'now', keepOldBills: 0 });
+  assert.equal(page.last().preview, true);
+  assert.doesNotMatch(page.text(), /Spring open house/);
+  assert.match(page.html(), /data-key="up-promo" value="" checked/);
+  assert.doesNotMatch(page.html(), /data-key="up-agreed" checked/);
+  assert.doesNotMatch(page.text(), /Fee after the promotion/);
+});
+
+test('an owner-only fee says by hand when promotions are listed, and a fee that is already paid still offers the bills', async () => {
+  const LEGACY_PROMO = { id: 'pr3', name: 'Invitation', feeOffCents: 5000, monthsOff: 0, endsOn: null, words: '$50.00 off the upgrade fee, for Legacy. Ongoing, with no end date.' };
+  const lead = await profile(body => ok(adp(body, { kind: 'legacy', programName: 'Legacy Training Team', fee: feeOf(20000, body.upgrade?.promoId ? { feeDiscountCents: 5000, feeDiscountNote: 'Invitation' } : {}, 0),
+    promo: { offered: false, whyNot: 'kind', keepOldBills: 0, oldCents: 19900, keptDates: [], firstNewBillOn: '2099-02-15', mostKeep: 0 }, promos: [LEGACY_PROMO], promoId: body.upgrade?.promoId || null })));
+  await toStep(lead);
+  assert.match(lead.text(), /Only an owner can take money off this fee by hand\./);
+  await lead.set('up-promo', 'pr3');
+  assert.match(lead.text(), /Fee after the promotion is \$150\.00\./);
+  assert.doesNotMatch(lead.text(), /Only an owner can take money off this fee/);
+});
+
+test('only an owner is offered the price box where the upgrade has a set price', async () => {
+  const told = 'Only an owner sets another price for an upgrade.';
+  const box = /data-key="price"/;
+  // A manager: the server says this login is not an owner.
+  const manager = await profile(body => ok(adp(body)), {}, true, { canSetLegacyPrice: false });
+  await toStep(manager);
+  assert.match(manager.text(), /New tuition is \$259\.00 a month\. That is \$199\.00 plus \$60\.00\./);
+  assert.doesNotMatch(manager.card(), box);
+  assert.ok(manager.text().includes(told));
+  // The front desk never had the box, and is not told about it.
+  const desk = await profile(body => ok(adp(body)), {}, false, { canSetLegacyPrice: false });
+  await toStep(desk);
+  assert.doesNotMatch(desk.card(), box);
+  assert.equal(desk.text().includes(told), false);
+  // An owner, and a server from before the rule, which does not say who is an owner.
+  for (const more of [{ canSetLegacyPrice: true }, {}]) {
+    const page = await profile(body => ok(adp(body)), {}, true, more);
+    await toStep(page);
+    assert.match(page.card(), box);
+    assert.equal(page.text().includes(told), false);
+  }
+  // Where a manager typed the price because there was no set one, the box stays so the price can still be changed.
+  const typed = await profile(body => ok(adp({ ...body, amountCents: 24900 })), {}, true, { canSetLegacyPrice: false });
+  await toStep(typed);
+  assert.match(typed.card(), box);
 });

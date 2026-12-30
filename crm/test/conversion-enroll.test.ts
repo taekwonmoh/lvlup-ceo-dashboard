@@ -164,6 +164,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -232,12 +234,20 @@ test('listPlans: recurring tuition plans (one rate) + one-time team add-ons', as
   assert.equal(body.oneRatePerStudent, true);
   assert.equal(body.readOnly, true);
   assert.equal(body.live, false);
-  // Two recurring tuition plans, one one-time team add-on.
-  assert.equal(body.plans.length, 2);
+  // One recurring tuition plan to sign up for, one one-time team add-on. Legacy is an upgrade, so it is not on this list.
+  assert.equal(body.plans.length, 1);
   assert.equal(body.teamAddons.length, 1);
-  const legacy = body.plans.find((p: any) => p.planId === PLAN_LEG);
+  assert.equal(body.plans.find((p: any) => p.planId === PLAN_LEG), undefined);
+  // The list for Change membership is the one that has it, and it says so.
+  const change = (await listPlans(mock.pool, { locationId: WAUNAKEE, forChange: true })).body as any;
+  assert.equal(change.plans.length, 2);
+  const legacy = change.plans.find((p: any) => p.planId === PLAN_LEG);
   assert.equal(legacy.tier, 'Legacy');
   assert.equal(legacy.amountCents, 24900);
+  assert.equal(legacy.upgradeOnly, true);
+  // A family never gets it, whatever they ask for.
+  const family = (await listPlans(mock.pool, { locationId: WAUNAKEE, forChange: true, publicOnly: true })).body as any;
+  assert.equal(family.plans.find((p: any) => p.planId === PLAN_LEG), undefined);
   const tkd = body.plans.find((p: any) => p.planId === PLAN_TKD);
   assert.equal(tkd.tier, null);
   assert.equal(tkd.programLabel, 'Taekwondo');
@@ -306,7 +316,7 @@ test('the charge gate is unreachable from this flow: attemptCharge throws with d
 test('convert-with-plan records a supplied payment-profile reference without charging', async () => {
   const mock = makeMock(seed());
   const ref = '00000000-0000-4000-9000-0000000000f1';
-  const res = await convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_LEG, paymentProfileRef: ref, actor: staff(), mode: 'staff' });
+  const res = await convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_TKD, paymentProfileRef: ref, actor: staff(), mode: 'staff' });
   assert.equal((res.body as any).charged, false);
   assert.equal(mock.enrollments[0].payment_profile_id, ref);
   assert.equal(mock.memberships[0].payment_method_on_file, true);
@@ -402,14 +412,18 @@ test('prepaid_12mo records a one-time lump (−15%), no recurring draft even whe
   assert.equal(chargeOrGatewayMarkers(mock.seenSql), false);
 });
 
-test('Unlimited cannot carry an ADP/Legacy tier', async () => {
+test('nobody is enrolled straight into Legacy: a trial starts on a Standard membership', async () => {
   const mock = makeMock(seed());
   withFrequencyPlans(mock);
-  await assert.rejects(
-    () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId: PLAN_UNL_LEG, actor: staff(), mode: 'staff' }),
-    (e: any) => e instanceof CrmError && e.code === 'bad_plan',
-  );
+  for (const planId of [PLAN_LEG, PLAN_UNL_LEG]) {
+    await assert.rejects(
+      () => convertWithPlan(mock.pool, OFF, { leadId: LEAD_ID, planId, actor: staff(), mode: 'staff' }),
+      (e: any) => e instanceof CrmError && e.code === 'upgrade_only' && e.status === 409
+        && /is an upgrade\. Nobody signs up for it directly\. Start a Standard membership\. Then open the student's profile and upgrade them with Change membership\.$/.test(e.message),
+    );
+  }
   assert.equal(mock.members.length, 0);
+  assert.equal(mock.memberships.length, 0);
 });
 
 test('Klarna is refused for now (the seam exists, authnet only)', async () => {
@@ -597,7 +611,16 @@ test('handleConversionEnroll: GET /v1/enroll/plans lists options for any signed-
     env: OFF,
   });
   assert.equal(res.status, 200);
-  assert.equal((res.body as any).plans.length, 2);
+  // The Standard plan. Legacy is an upgrade and is never listed for a family, also when the page asks for the Change membership list.
+  assert.equal((res.body as any).plans.length, 1);
+  const asked = await handleConversionEnroll({
+    method: 'GET', parts: ['v1', 'enroll', 'plans'], search: new URLSearchParams({ locationId: WAUNAKEE, for: 'change' }), actor: guardian(), body: {}, pool: mock.pool, env: OFF,
+  });
+  assert.equal((asked.body as any).plans.length, 1);
+  const staffAsked = await handleConversionEnroll({
+    method: 'GET', parts: ['v1', 'enroll', 'plans'], search: new URLSearchParams({ locationId: WAUNAKEE, for: 'change' }), actor: staff(), body: {}, pool: mock.pool, env: OFF,
+  });
+  assert.equal((staffAsked.body as any).plans.length, 2);
 });
 
 test('handleConversionEnroll: self-serve route uses self_serve mode', async () => {
@@ -672,6 +695,8 @@ test('plain convertTrial still creates a member with NO billing and charged:fals
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
   const client = { query, release: () => {} };

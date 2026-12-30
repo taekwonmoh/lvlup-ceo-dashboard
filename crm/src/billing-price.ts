@@ -26,6 +26,7 @@ import { plansToPick } from './plan-pick.ts';
 import { TUITION_KINDS } from './payments-ledger.ts';
 import { loadMerchantFee } from './pos-method.ts';
 import { assertUuid, atOneMoment, withTx, type SqlPool } from './query.ts';
+import { assertLegacyPriceOwner, isLegacyMembership, isOwnerActor } from './upgrade-only.ts';
 
 /** $5,000 a payment. Past that somebody typed too many zeros. */
 const MOST_CENTS = 500_000;
@@ -239,7 +240,8 @@ async function readBill(db: Queryable, actor: Actor, membershipId: string) {
     later: laterPrice(rows[0], { dueOn, cents }),
     planName: String(rows[0].plan_name || ''),
     scheduleId: String(rows[0].id),
-    canChangePrice: seesMoney(actor),
+    // The price of a Legacy membership is the owner's alone.
+    canChangePrice: seesMoney(actor) && (isOwnerActor(actor) || !(await isLegacyMembership(db, membershipId))),
     ...who,
     paidAtDesk,
     /** The last day before this one that is already paid. */
@@ -272,6 +274,8 @@ export async function changePrice(pool: SqlPool, actor: Actor, rawId: string, bo
     const row = (await client.query(`${SCHEDULE} where s.id = $1 for update of s`, [assertUuid(rawId)])).rows[0];
     if (!row || !canSeeLocation(actor, String(row.location_id))) throw new CrmError(404, 'not_found', 'That billing schedule was not found.');
     if (row.schedule_status !== 'active' || !row.membership_id) throw new CrmError(409, 'not_active', 'This member is not being billed. Nothing was changed.');
+    // The price of a Legacy membership is the owner's alone, higher or lower.
+    await assertLegacyPriceOwner(client, actor, String(row.membership_id));
     const twins = await client.query(`select 1 from imported_billing_schedules where membership_id = $1 and id <> $2 and schedule_status = 'active'`, [row.membership_id, row.id]);
     if (twins.rowCount) throw new CrmError(409, 'two_schedules', 'This membership has two billing schedules. Stop one on the Billing run page first.');
     const was = priceOf(row);
