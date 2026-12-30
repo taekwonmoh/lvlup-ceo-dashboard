@@ -747,7 +747,13 @@
   function clockLink(cls, short) {
     if (!liveDesk()) return '';
     if (shiftOn()) return shiftDesk().menu(cls, ui.tab, short);
-    return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>';
+    return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>' +
+      '<a class="' + cls + '" href="' + esc(window.CrmLivePages.scheduleUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>' + (short ? 'Staff' : 'Staff schedule') + '</span></a>';
+  }
+
+  /** Find's row for the scheduler of the classic dashboard, while the CRM's own shift pages are off. */
+  function scheduleFinds() {
+    return liveDesk() && !shiftOn() ? [{ kind: 'staffsched', title: 'Staff schedule', hint: 'Opens the staff scheduler', words: 'shifts work hours time off' }] : [];
   }
 
   function railNav() {
@@ -2093,7 +2099,7 @@
   }
 
   function cmdPages() {
-    if (sideNow() === 'goninja') return window.CrmSide.findRows(sideCtx()).concat(shiftOn() ? shiftDesk().finds() : []);
+    if (sideNow() === 'goninja') return window.CrmSide.findRows(sideCtx()).concat(scheduleFinds(), shiftOn() ? shiftDesk().finds() : []);
     var rows = [
       { kind: 'page', tab: 'today', title: 'Today', hint: 'Check in and today’s classes', hash: '#today' },
       { kind: 'page', tab: 'radar', title: 'Retention Radar', hint: 'Students who stopped coming', hash: '#radar' },
@@ -2122,6 +2128,7 @@
       });
       rows = rows.filter(function (row) { return pageReady('tab', row.tab) && row.hash !== '#legacy' && tabAllowed(row.tab) && (!row.floor || can('billing')); });
       rows.push({ kind: 'clock', title: 'Clock in or out', hint: 'Opens the staff time clock' });
+      rows = rows.concat(scheduleFinds());
       if (shiftOn()) rows = rows.concat(shiftDesk().finds());
     }
     if (tabAllowed('family-groups')) rows.push({ kind: 'page', tab: 'family-groups', title: 'Families to group', hint: 'One family on separate accounts', words: 'household merge siblings duplicate', hash: '#families-to-group' });
@@ -2178,7 +2185,7 @@
   function cmdResults() {
     var q = (ui.cmdQuery || '').trim().toLowerCase();
     var pages = cmdPages().filter(function (row) {
-      if (!q) return row.menu || row.kind === 'clock' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
+      if (!q) return row.menu || row.kind === 'clock' || row.kind === 'staffsched' || row.hash === '#today' || row.hash === '#members' || row.hash === '#pos' || row.hash === '#shift' || row.hash === '#failed-payments' || row.hash === '#settings';
       // Every typed word starts a word of the page, so "riv" is a name and not Private Lessons.
       var words = (row.title + ' ' + row.hint + ' ' + (row.words || '')).toLowerCase().split(/[^a-z0-9]+/);
       return q.split(/\s+/).every(function (typed) { return words.some(function (word) { return word.indexOf(typed) === 0; }); });
@@ -2270,6 +2277,12 @@
     ui.cmdOpen = false;
     render();
     window.open(shiftOn() ? shiftDesk().CLOCK : window.CrmLivePages.clockUrl, '_blank', 'noopener');
+  }
+
+  function goStaffSchedule() {
+    ui.cmdOpen = false;
+    render();
+    window.open(window.CrmLivePages.scheduleUrl, '_blank', 'noopener');
   }
 
   function openPartyBoard() {
@@ -2852,7 +2865,7 @@
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
       firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
-      clockUrl: window.CrmLivePages.clockUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
+      clockUrl: window.CrmLivePages.clockUrl, scheduleUrl: shiftOn() ? '' : window.CrmLivePages.scheduleUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
     };
@@ -12542,6 +12555,7 @@
       if (cmdKind === 'lead') { goLead(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'member') { goMember(el.getAttribute('data-id') || ''); return; }
       if (cmdKind === 'clock') { goClock(); return; }
+      if (cmdKind === 'staffsched') { goStaffSchedule(); return; }
       if (cmdKind === 'gnkid') { goFound(el.getAttribute('data-id')); return; }
       goPage({
         tab: el.getAttribute('data-tab') || 'today',
@@ -14878,6 +14892,7 @@
       else if (picked.kind === 'lead') goLead(picked.id);
       else if (picked.kind === 'member') goMember(picked.id);
       else if (picked.kind === 'clock') goClock();
+      else if (picked.kind === 'staffsched') goStaffSchedule();
       else if (picked.kind === 'gnkid') goFound(picked.id);
       else goPage(picked);
     }

@@ -11,6 +11,8 @@
   };
   // Staff clock in on the dashboard kiosk. Payroll reads those hours.
   var CLOCK_URL = '/#clock';
+  /** The scheduler of the classic dashboard. It is linked while the CRM's own shift pages are off. */
+  var SCHEDULE_URL = '/classic.html#schedule';
   // /#clock stays the public kiosk address. The front door opens /classic.html#clock.
 
   function live() { return root.CRM_LIVE_DESK === true; }
@@ -27,5 +29,5 @@
     if (ui.moneyView && !ready('money', ui.moneyView)) ui.moneyView = 'billing';
   }
 
-  root.CrmLivePages = { live: live, ready: ready, settle: settle, list: function (kind) { return READY[kind].slice(); }, clockUrl: CLOCK_URL };
+  root.CrmLivePages = { live: live, ready: ready, settle: settle, list: function (kind) { return READY[kind].slice(); }, clockUrl: CLOCK_URL, scheduleUrl: SCHEDULE_URL };
 })(typeof window !== 'undefined' ? window : globalThis);
