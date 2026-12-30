@@ -187,6 +187,52 @@ test('failed payments are the daily run bills, and trying again waits for the mo
   assert.ok((await w.one(`select 1 as ok from audit_log where action = 'bill_retry_queued' and actor_email = 'desk@example.test'`)).ok);
 });
 
+test('an owner charges a declined bill now from Payments to fix. It leaves the list and the scheduled retry does not charge it again', async () => {
+  // The card fee is passed on here, so the offer has to say it.
+  await w.pool.query(`update merchant_accounts set pass_through = true`);
+  const [kid, other] = [await w.kid({ name: 'Declined' }), await w.kid({ name: 'Also' })];
+  w.answers.set(kid.profile, ['decline']);
+  w.answers.set(other.profile, ['decline', 'decline']);
+  await w.run();
+  const item = String((await w.item(kid, '2027-01-01')).id);
+  const mine = (await call('GET', FAILED)).payments.find((row: any) => row.id === item);
+  // A retry is scheduled, so there is nothing to queue. The charge is offered anyway, to the owner alone.
+  assert.deepEqual([mine.canRetry, mine.nextText, mine.chargeNow], [false, 'Next try Jan 4', { totalCents: 10300, tuitionCents: 10000, creditCents: 0, feeCents: 300, methodLabel: mine.chargeNow.methodLabel }]);
+  assert.match(mine.chargeNow.methodLabel, /Visa/);
+  for (const actor of [desk, lead, manager]) {
+    const seen = (await call('GET', FAILED, {}, actor)).payments.find((row: any) => row.id === item);
+    assert.ok(seen && !('chargeNow' in seen) && !('gymdeskShows' in seen), `${actor.email} is not offered the charge`);
+    await assert.rejects(call('POST', `/v1/admin/billing/items/${item}/retry`, { action: 'charge_now', confirm: true, expectedCents: 10300, expectedMethod: mine.chargeNow.methodLabel }, actor), (err: any) => err.status === 403);
+  }
+  const before = w.charges.length;
+  const sent = { action: 'charge_now', confirm: true, expectedCents: mine.chargeNow.totalCents, expectedMethod: mine.chargeNow.methodLabel };
+  // The guards of the route still hold from this page.
+  await refuses(call('POST', `/v1/admin/billing/items/${item}/retry`, { ...sent, confirm: false }), 'confirm_required');
+  await refuses(call('POST', `/v1/admin/billing/items/${item}/retry`, { ...sent, expectedCents: 10000 }), 'preview_changed');
+  await refuses(call('POST', `/v1/admin/billing/items/${item}/retry`, { ...sent, expectedMethod: 'Some other card' }), 'method_changed');
+  assert.equal(w.charges.length, before);
+  const said = await call('POST', `/v1/admin/billing/items/${item}/retry`, sent);
+  assert.deepEqual([said.status, said.totalCents, w.charges.length], ['charged', 10300, before + 1]);
+  const after = await call('GET', FAILED);
+  assert.deepEqual(after.payments.map((row: any) => row.memberName), ['Also Sample'], 'the charged bill left the list');
+  // A second press, from a page that was not loaded again, takes nothing.
+  await refuses(call('POST', `/v1/admin/billing/items/${item}/retry`, sent), 'not_chargeable');
+  assert.equal(w.charges.length, before + 1);
+  // The retry that was scheduled for Jan 4, and every run after it, leaves the paid bill alone.
+  await w.through('2027-01-02', '2027-01-12');
+  assert.deepEqual(w.charges.filter(charge => charge.profile === kid.profile).map(charge => charge.at), ['2027-01-01', '2027-01-01']);
+  assert.deepEqual([(await w.item(kid, '2027-01-01')).status, (await w.rows(`select 1 from recurring_billing_items where schedule_id = $1 and bill_date = '2027-01-01'`, [kid.schedule])).length], ['charged', 1]);
+});
+
+test('while automatic billing is off, Payments to fix offers no charge', async () => {
+  const kid = await w.kid();
+  w.answers.set(kid.profile, ['decline']);
+  await w.run();
+  await w.pool.query(`update recurring_billing_config set enabled = false`);
+  const [row] = (await call('GET', FAILED)).payments;
+  assert.ok(row && !('chargeNow' in row));
+});
+
 test('while billing is off, trying again says so', async () => {
   const kid = await w.kid();
   w.answers.set(kid.profile, ['decline', 'decline', 'decline']);

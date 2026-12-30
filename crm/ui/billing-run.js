@@ -956,6 +956,8 @@
       var offer = bill.row.chargeNow;
       return send(ctx, base + (bill.tried ? '/retry' : '/decide'), 'POST', Object.assign({ action: 'charge_now', confirm: true, expectedCents: offer.totalCents, expectedMethod: offer.methodLabel }, gymdeskSeen(bill.row).length ? { gymdeskSeen: gymdeskSeen(bill.row) } : {}, due), function (res, mine) {
         reload();
+        // Payments to fix lists the same bill.
+        if (root.CrmFailedDesk) root.CrmFailedDesk.reload();
         if (res.ok) mine.done = res.body.shares ? res.body.shares.map(function (share) { return doneText(ctx, share); }).join('. ') : res.body.message;
         else if (noAnswer(res)) mine.done = 'No answer came back. The card may have been charged. Close this and look at the bill before trying again.';
         else mine.done = messageOf(res, 'Nothing was charged.');
@@ -1122,5 +1124,15 @@
 
   function reloadAll() { cells = {}; if (root.CrmOwnerNumbers) root.CrmOwnerNumbers.reload(); }
 
-  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll };
+  /**
+   * "Charge this bill now?" for a failed bill another page lists. `row` is the bill as that page got it,
+   * with the chargeNow the server offered. The same sheet and the same request as on this page.
+   */
+  function askCharge(ctx, row) {
+    if (busy || !row || !row.chargeNow || !row.chargeNow.totalCents) return;
+    ask = { kind: 'charge', target: { id: row.id, tried: true, row: row }, message: '' };
+    ctx.render();
+  }
+
+  root.CrmBillingRun = { page: page, dialog: dialog, handle: handle, askCharge: askCharge, /** Ask for everything again, for somebody who comes back to the page. */ reload: reloadAll };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -17,7 +17,7 @@
  * schools. Everything else is for the owner. A charge from here follows the same plan as the
  * morning run: somebody who has since cancelled, paid, or gone on hold is refused.
  */
-import { assertFinance, canSeeLocation, type Actor } from './auth.ts';
+import { assertFinance, canSeeLocation, canSeeMoney, type Actor } from './auth.ts';
 import { isLocationId, LOCATION_IDS } from './automations.ts';
 import { addDays } from './billing.ts';
 import { paidCents, partKept, paymentsUsed, planFamily, withCredit } from './billing-family.ts';
@@ -115,6 +115,12 @@ async function preview(pool: SqlPool, env: RecurringBillingEnv, actor: Actor, se
 function assertOwner(actor: Actor): void {
   if (actor.role !== 'admin') throw new CrmError(403, 'forbidden', 'Only an owner of every school can change billing.');
 }
+
+/**
+ * May this login charge a bill now? The same two checks the charge routes below make, so another
+ * page only offers the button to somebody the route will not refuse.
+ */
+export const mayChargeBills = (actor: Actor): boolean => actor.role === 'admin' && canSeeMoney(actor);
 
 async function audit(db: Sql, actor: Actor, action: string, entity: { type: string; id: string | null; locationId: string }, detail: Record<string, unknown>) {
   await db.query(
