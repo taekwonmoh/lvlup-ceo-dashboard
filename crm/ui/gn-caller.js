@@ -161,11 +161,13 @@
   /** The first day this child is booked for, and how old the child is then. The desk may book a younger child: this only says so. */
   function youngWords(ctx, kid) {
     var chosen = kid.dates.map(function (id) { return camps().find(ctx, id); }).filter(Boolean).sort(function (a, b) { return a.from.localeCompare(b.from); });
-    var say = function (from, ages) { return kit().youngWords(text(kid.found ? kid.found.first : kid.v.first), kid.found ? kid.found.birthDate : kid.v.birthDate, kid.found ? kid.found.age : kid.v.age, from, ages); };
+    var say = function (from, ages, minAge) { return kit().youngWords(text(kid.found ? kid.found.first : kid.v.first), kid.found ? kid.found.birthDate : kid.v.birthDate, kid.found ? kid.found.age : kid.v.age, from, ages, minAge); };
     // A class has its own ages. Each one the child is outside of is said.
     var classes = chosen.filter(function (s) { return s.kind === 'movement_academy'; }).map(function (s) { return say(s.from, camps().agesOf(s)); }).filter(Boolean);
-    var other = chosen.filter(function (s) { return s.kind !== 'movement_academy'; })[0];
-    return [other || !chosen.length ? say(other ? other.from : ctx.today) : ''].concat(classes).filter(function (words, i, all) { return words && all.indexOf(words) === i; }).join(' ');
+    var other = chosen.filter(function (s) { return s.kind !== 'movement_academy'; });
+    // Summer Camp books from 6. A no-school day or a night in the same booking still needs 7.
+    var floor = other.length && other.every(function (s) { return s.kind === 'summer_week'; }) ? 6 : 7;
+    return [other.length || !chosen.length ? say(other.length ? other[0].from : ctx.today, null, floor) : ''].concat(classes).filter(function (words, i, all) { return words && all.indexOf(words) === i; }).join(' ');
   }
   function youngHtml(ctx, kid) { return '<p class="gn-quiet" id="gc-' + kid.ref + '-young" aria-live="polite">' + ctx.esc(youngWords(ctx, kid)) + '</p>'; }
   /** A child with a free credit needs no card for that date. */

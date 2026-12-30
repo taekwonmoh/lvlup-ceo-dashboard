@@ -225,13 +225,21 @@ test('a credit was used and then the bank takes the money: the child is under wh
   assert.deepEqual((await attention()).moneyBack.map((row: any) => [row.child, row.sessionId]), [['Riley Sample', next]]);
 });
 
-test('ages: the website says 7 and up and to call, the desk adds a younger child, also at the After School price', async () => {
-  for (const kind of ['no_school_day', 'parent_night_out', 'summer_week']) {
-    const id = await addWeek({ kind, name: kind }), young = kid([id], { first: 'Uma', birthDate: `${Number(day(60).slice(0, 4)) - 6}-01-02` });
+test('ages: Summer Camp books a 6-year-old, a no-school day and a night still say 7 and up, and the desk adds a younger child', async () => {
+  const born = (years: number) => `${Number(day(60).slice(0, 4)) - years}-01-02`;
+  for (const kind of ['no_school_day', 'parent_night_out']) {
+    const id = await addWeek({ kind, name: kind }), young = kid([id], { first: 'Uma', birthDate: born(6) });
     const no = await pay({ children: [young], expectedTotalCents: 1 } as any);
     assert.deepEqual(code(no), [400, 'bad_age'], kind);
     assert.match(no.body.error.message, /is for ages 7 and up\. Uma is 6 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
   }
+  const week = await addWeek({ kind: 'summer_week', name: 'Week for six' });
+  const five = await pay({ children: [kid([week], { first: 'Uma', birthDate: born(5) })], expectedTotalCents: 1 } as any);
+  assert.deepEqual(code(five), [400, 'bad_age']);
+  assert.match(five.body.error.message, /Summer Camp is for ages 6 and up\. Uma is 5 on .*\. Text us at \(608\) 200-5253, and we will look at it with you\./);
+  const six = await pay({ children: [kid([week], { first: 'Uma', birthDate: born(6) })] });
+  assert.equal(six.status, 200, JSON.stringify(six.body));
+  assert.equal(six.body.status, 'paid');
   const student = await afterSchoolStudent({ first: 'Casey' });
   await pool.query(`update members set birth_date = $2 where id = $1`, [student, `${Number(day(60).slice(0, 4)) - 6}-01-02`]);
   const camp = await addWeek({ kind: 'no_school_day', name: 'Day off' });
