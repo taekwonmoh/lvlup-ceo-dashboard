@@ -106,7 +106,7 @@ test('what is open: the weekday, every class day, the ages, the price, and spots
   assert.deepEqual([one.start, one.end, one.days.length, one.from, one.to], ['18:00', '18:30', 8, day(21), plusDays(day(21), 49)]);
   assert.deepEqual([one.offWords, one.afterSchoolCents, two.words], [null, null, 'Full.']);
   assert.equal(answer.refund.words, 'Cancel 24 hours or more before the first class and you get everything back. After that there is no refund and no credit. If we cancel the class, you get everything back.');
-  assert.deepEqual(answer.programs.filter((row: any) => row.kind === 'movement_academy').map((row: any) => [row.name, row.minAge]), [['Movement Academy', 4]]);
+  assert.deepEqual(answer.programs.filter((row: any) => row.kind === 'movement_academy').map((row: any) => [row.name, row.minAge, row.displayMinAge]), [['Movement Academy', 4, 4]]);
   assert.ok(!/Quinn|Example|dana|LVLUP|sibling/i.test(JSON.stringify(answer)), 'never who is coming');
   // A camp answer is as before: its own ages and no class fields.
   const week = await addWeek();
