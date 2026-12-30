@@ -64,8 +64,9 @@ import { getRegistrationEligibility, registrationBlockMessage } from './registra
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { textTheSchool } from './school-senders.ts';
 import { agree, ataSite, choiceOf, dueHere, entryView, personView, studentFacts, visitorFacts, type AgreedEntry, type Facts, type Partner, type Tournament } from './tournament-entries.ts';
+import { familyOthers, familyPricesHold, familyTurns } from './tournament-family.ts';
 import { tournamentSpotGone } from './tournament-money.ts';
-import { feeInLines } from './tournament-rules.ts';
+import { feeInLines, withFamilyPrice } from './tournament-rules.ts';
 import { agreePaid, alreadyPaidGuest, chooseBy, loadPrepaid, paidListOn, paidView, picksClosed, picksOpen, lastDay, savePicks, type Prepaid } from './tournament-paid.ts';
 import { loadAcceptPublicConfig, readOpaqueData, type VaultEnv } from './staff-payment-vault.ts';
 
@@ -277,6 +278,8 @@ function seatClaimStore(pool: SqlPool, draft: EventOrderDraft): ClaimStore {
     ...sqlClaimStore(pool),
     insertPending: row => withTx(pool, async client => {
       if (await holdEventSeats(client, draft) === 'exists') return 'exists';
+      // The event is locked now. The family price each person was shown still has to be theirs.
+      await familyPricesHold(client, draft);
       return sqlClaimStore(client).insertPending(row);
     }),
   };
@@ -378,6 +381,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
   if (quote.totalCents === 0) {
     const { saved, note } = await withTx(pool, async client => {
       const held = await holdEventSeats(client, draft) === 'held';
+      if (held) await familyPricesHold(client, draft);
       const saved = (await settleEventOrder(client, draft.claimKey, { charged: true, transactionId: null }))!;
       const seats = held ? (await client.query(`select id::text as id, status from event_registrations where order_id = $1`, [saved.id])).rows : [];
       return { saved, note: await noteSignup(client, deps.followUp, { eventId: event.id, saved: seats as Array<{ id: string; status: string }>, email: draft.buyerEmail, ordered: true }) };
@@ -453,7 +457,8 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   const { tournament } = event;
   const named = members.map(member => ({ memberId: member.id, name: `${member.firstName} ${member.lastName}`.trim(), age: null }));
   // Everybody already paid, and nothing costs more: no money moves, so no card, no bill, and no paying school stands in the way.
-  const early = tournament && allPaid ? await familyChoices(pool, tournament, named, body.entries, event.id, paid) : null;
+  const oneFamily = members.every(member => member.familyId && member.familyId === members[0].familyId) ? members[0].familyId : null;
+  const early = tournament && allPaid ? await familyChoices(pool, tournament, named, body.entries, event.id, paid, oneFamily) : null;
   const free = !!early && early.every(one => !one.entry?.totalCents);
   const homes = members.map(member => member.locationId);
   let school = payingSchool(event, homes);
@@ -490,7 +495,7 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
     event, school: school!, merchant: merchantAccountFor(school!).merchantLocationId, buyer: 'member' as const, familyId: own[0], email: actor.email, code: body.promoCode, ...(guardian ? {} : { noCards: true as const }),
   };
   if (!tournament) return { ...base, people: named, tierId: pickTier(event, 'member', body.tierId) };
-  const choices = early ?? await familyChoices(pool, tournament, named, body.entries, event.id, paid);
+  const choices = early ?? await familyChoices(pool, tournament, named, body.entries, event.id, paid, oneFamily);
   // Only events that are not covered are paid for here, so only then the school has to take cards.
   if (allPaid && choices.some(one => one.entry && one.entry.totalCents > 0) && !(await takesPayment(pool, env, school))) {
     throw refuse(409, 'call_school', `Your package does not cover all of these events, and this school does not take payment online. ${NOTHING} Take the extra event off, or send the school a message.`);
@@ -507,10 +512,15 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
 type TournamentChoices = Array<{ memberId: string; name: string; view: ReturnType<typeof personView>; entry: AgreedEntry | null; prepaid?: Prepaid }>;
 
 /** For each student: what they may enter, read from the CRM, and what they picked. `entries` has one choice for each student id. */
-async function familyChoices(db: Sql, tournament: Tournament, people: Array<{ memberId: string; name: string }>, entries: unknown, eventId: string, paid: Map<string, Prepaid>): Promise<TournamentChoices> {
+async function familyChoices(db: Sql, tournament: Tournament, people: Array<{ memberId: string; name: string }>, entries: unknown, eventId: string, paid: Map<string, Prepaid>, familyId: string | null): Promise<TournamentChoices> {
   const picked = entries && typeof entries === 'object' ? entries as Record<string, unknown> : {};
   const facts = await studentFacts(db, tournament.rules, people.map(person => person.memberId));
   const days = paid.size ? await chooseBy(db, eventId) : null;
+  // The third person of the family, and later ones, in the order they are named. Somebody who paid for a package
+  // before the CRM is on the roster already, so they are counted there and have no family price here.
+  const signing = people.filter(person => !paid.has(person.memberId)).map(person => person.memberId);
+  const others = tournament.rules.family && signing.length ? await familyOthers(db, eventId, familyId, signing) : 0;
+  const third = familyTurns(tournament.rules, others, signing.map(id => (facts.get(id) as Facts).who));
   return people.map(({ memberId, name }) => {
     const own = facts.get(memberId) as Facts;
     const prepaid = paid.get(memberId);
@@ -519,10 +529,11 @@ async function familyChoices(db: Sql, tournament: Tournament, people: Array<{ me
       if (picks.length && !picksOpen(days!.chooseBy, days!.startsOn)) throw picksClosed(lastDay(days!.chooseBy, days!.startsOn));
       return { memberId, name, view: paidView(tournament, own, prepaid, days!), entry: picks.length ? agreePaid(tournament.rules, own, prepaid, picks) : null, prepaid };
     }
-    const view = personView(tournament, own);
+    const family = third[signing.indexOf(memberId)] === true;
+    const view = personView({ ...tournament, rules: withFamilyPrice(tournament.rules, family) }, own);
     if (own.goNinja || !view.groups.length) throw refuse(409, 'no_group', `There is no group for ${name} in this tournament. ${NOTHING} Call the school.`);
     const choice = choiceOf(picked[memberId]);
-    return { memberId, name, view, entry: choice.events.length ? agree(tournament.rules, own, choice, { partner: tournament.partner }) : null };
+    return { memberId, name, view, entry: choice.events.length ? agree(tournament.rules, own, choice, { partner: tournament.partner, family }) : null };
   });
 }
 
