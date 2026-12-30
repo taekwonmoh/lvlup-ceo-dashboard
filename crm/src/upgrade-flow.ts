@@ -27,6 +27,7 @@ import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
+import { lessBps, prepaidDifference, prepaidTermOff, THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
 
 export { IN_FORCE_SQL };
 
@@ -101,6 +102,7 @@ export const WORDS = {
   promoPaidInFull: 'The tuition promotion is not used with paid in full.',
   promoPrepaid: 'This student is prepaid. The tuition promotion is not offered here.',
   promoKind: 'The tuition promotion is for a new ADP or Tiger Leaders upgrade.',
+  promoNotLower: 'The price this student pays now is not lower than the new price. The tuition promotion is not offered here.',
   promoHold: 'This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.',
   promoNoBill: 'The change was not made. The bills for the tuition promotion could not be found. The bill may be paused. Ask a manager.',
   promoConflict: (on: string) => `A one time price is already set for the bill on ${dayWords(on)}. Ask a manager before you add a promotion.`,
@@ -384,8 +386,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (!kind) return note;
   if (kind === 'tiger_leaders' && c.toLocationId === 'deforest') return { stop: stopWith(409, 'upgrade_not_here', WORDS.notHere) };
   if (kind === 'legacy' && !c.mayPrice) return { stop: stopWith(409, 'upgrade_manager_only', WORDS.managerOnly) };
+  // Standard 3x: the upgrade price starts from the Standard 2x price (upgrade-3x-base.ts). Null for every other plan.
+  const threeX = kind === 'adp' || kind === 'tiger_leaders' || kind === 'merge' ? await threeXPlan(db, c.fromPlanId) : null;
+  // The owner: "3x not avail at tigers level." Nobody makes this change, no typed price gets around it,
+  // and it is asked before the rule for a shared membership so that one is refused too.
+  if (threeX && kind === 'tiger_leaders') return { stop: stopWith(409, 'three_x_no_tigers', THREE_X_WORDS.noTigers) };
   // One membership for one student. A membership more than one student is on is not decided: Change membership as it was.
   if (c.students.length !== 1) return note;
+  if (threeX && kind === 'merge') return { stop: stopWith(409, 'three_x_merge', THREE_X_WORDS.merge(student?.name || 'This student')) };
+  // Prepaid on 3x: the family pays the difference for the time left (below). The prices are this school's, so a move is an owner's.
+  if (threeX && prepaid && c.toLocationId !== threeX.locationId) return { stop: stopWith(409, 'prepaid_ask_owner', THREE_X_WORDS.prepaidSchool) };
 
   const paidInFullOn = await featureOn(db as Sql, 'upgrade_paid_in_full');
   if (prepaid && (kind === 'legacy' || kind === 'tl_to_adp' || kind === 'merge' || !paidInFullOn)) {
@@ -431,11 +441,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const standardCents = now ? linePays(now, priceDay) : null;
   const laterOn = now && now.rate_2027_cents != null ? dayText(now.rate_effective_on) : null;
   const laterPrice = !!laterOn && laterOn > priceDay;
+  const rhythm = upgradeRhythm(cadence);
+  const size = threeX && now && standardCents != null && !laterPrice && rhythm
+    ? await twoXBase(db, threeX, { toLocationId: c.toLocationId, rhythm, paysCents: standardCents, discountBps: Number(now.discount_bps || 0) }) : null;
+  /** What the set amount is added to: the bill, or for a Standard 3x student what they would pay on 2x. */
+  const baseCents = size ? size.cents : standardCents;
 
   // --- tuition ---------------------------------------------------------------------------------
   let rule: number | null = null;
   if (merge) rule = merge.totalCents;
-  else if (!prepaid && now && standardCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), standardCents);
+  else if (!prepaid && now && baseCents != null && !laterPrice) rule = upgradeTuitionCents(kind, String(cadence || ''), baseCents);
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
   // The Legacy price is the owner's alone. Any price typed that is not the set Legacy tuition, higher or lower, and any
@@ -455,6 +470,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       : mergeWhy ? mergeWhy
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
+          : size && size.cents == null ? size.why
           : WORDS.otherRhythm(oftenWords(cadence));
     // For Legacy the one who types is an owner, and nobody else is asked for a price.
     const said = kind === 'legacy' ? why.replace('A manager types the agreed price.', 'An owner types the agreed price.') : why;
@@ -463,7 +479,8 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const newCents = c.typed ?? rule!;
   if (!Number.isInteger(newCents) || newCents <= 0) throw new CrmError(400, 'bad_amount', WORDS.badAmount);
   const typed = c.typed != null && c.typed !== rule;
-  const addCents = merge ? merge.addOnCents : standardCents == null ? 0 : newCents - standardCents;
+  const fromCents = baseCents ?? standardCents;
+  const addCents = merge ? merge.addOnCents : fromCents == null ? 0 : newCents - fromCents;
   const tuitionRule = typed ? 'typed' : merge ? 'merge' : kind === 'legacy' ? 'legacy' : kind === 'tl_to_adp' ? 'current_plus' : 'standard_plus';
 
   // --- class access ----------------------------------------------------------------------------
@@ -508,12 +525,15 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const paused = !!now && (now.schedule_status !== 'active' || facts.status === 'hold');
   // With dated promotions on, the old price for more bills is given only by a live promotion that has it, and that many at most.
   const mostKeep = promosAreOn ? (picked ? picked.monthsOff : 0) : 2;
-  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' | 'no_promo' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
-    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : mostKeep === 0 ? 'no_promo' : '';
+  // The promotion keeps the old price for a bill or two. An old price that is not lower would cost the family more,
+  // which is what happens when a Standard 3x student moves to a program that costs less than 3x.
+  const oldPrice = now && firstBill ? linePays(now, firstBill) : null;
+  const promoWhy: '' | 'split' | 'prepaid' | 'paid_in_full' | 'kind' | 'hold' | 'not_lower' | 'no_promo' = !promoKind ? 'kind' : prepaid ? 'prepaid' : split ? 'split' : paused ? 'hold'
+    : ask.payInFull ? 'paid_in_full' : !firstBill || !now ? 'kind' : oldPrice != null && oldPrice >= newCents ? 'not_lower' : mostKeep === 0 ? 'no_promo' : '';
   if (ask.keepOldBills > 0 && promoWhy) {
     const words = {
       split: WORDS.promoSplit, prepaid: WORDS.promoPrepaid, paid_in_full: WORDS.promoPaidInFull, kind: WORDS.promoKind, hold: WORDS.promoHold,
-      no_promo: picked ? WORDS.promoMonths(0) : WORDS.promoNeeded,
+      not_lower: WORDS.promoNotLower, no_promo: picked ? WORDS.promoMonths(0) : WORDS.promoNeeded,
     }[promoWhy];
     return { stop: stopWith(409, 'promo_not_allowed', words) };
   }
@@ -527,7 +547,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     if (taken) return { stop: stopWith(409, 'promo_conflict', WORDS.promoConflict(taken)) };
   }
   const promo = {
-    offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: now && firstBill ? linePays(now, firstBill) : null, keptDates,
+    offered: !promoWhy, whyNot: promoWhy, keepOldBills: keep, oldCents: oldPrice, keptDates,
     firstNewBillOn: keep === 0 ? firstBill : keep === 1 ? second : third,
     // Only with dated promotions on: how many bills the picked promotion allows.
     ...(promosAreOn ? { mostKeep } : {}),
@@ -559,7 +579,10 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const prepaidDues: DueDraft[] = [];
   let saveStop: Result | null = null;
   if (prepaid) {
-    const extras = UPGRADE_ADD_CENTS[kind as 'adp' | 'tiger_leaders'];
+    const set = UPGRADE_ADD_CENTS[kind as 'adp' | 'tiger_leaders'];
+    // A prepaid Standard 3x student pays the difference between ADP and 3x for each pay period left, never less than nothing.
+    const gap = threeX ? { monthly: await prepaidDifference(db, threeX, 'monthly', set.monthly), every_4_weeks: await prepaidDifference(db, threeX, 'every_4_weeks', set.every_4_weeks) } : null;
+    const extras: Record<UpgradeRhythm, number | null> = gap ? { monthly: gap.monthly?.extraCents ?? null, every_4_weeks: gap.every_4_weeks?.extraCents ?? null } : set;
     const proposed = {
       monthly: facts.paidThroughOn ? prepaidPeriodsLeft(c.effectiveOn, facts.paidThroughOn, 'monthly') : null,
       every_4_weeks: facts.paidThroughOn ? prepaidPeriodsLeft(c.effectiveOn, facts.paidThroughOn, 'every_4_weeks') : null,
@@ -567,18 +590,31 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     const picked = ask.prepaid;
     const extra = picked ? extras[picked.rhythm] : null;
     const total = picked && extra != null ? picked.periodsLeft * extra : null;
+    // All at once: less 15 percent. For a prepaid Standard 3x student, less the discount of the term they prepaid, 10 percent for 6 months and 15 for 12.
+    const termOff = threeX ? prepaidTermOff(threeX) : null;
+    const lumpOf = (cents: number): number | null => (!threeX ? lessFifteenCents(cents) : termOff ? lessBps(cents, termOff.bps) : null);
     prepaidBlock = {
       paidThroughOn: facts.paidThroughOn, extra: { monthly: extras.monthly, every_4_weeks: extras.every_4_weeks }, proposed,
       rhythm: picked?.rhythm ?? null, periodsLeft: picked?.periodsLeft ?? null, choice: picked?.choice ?? null,
-      extraTotalCents: total, lumpCents: total == null ? null : lessFifteenCents(total), canChoose: true,
+      extraTotalCents: total, lumpCents: total == null ? null : lumpOf(total), canChoose: true,
+      ...(gap ? { threeX: {
+        monthly: gap.monthly, every_4_weeks: gap.every_4_weeks,
+        /** The prepaid term the plan names and its discount, for paying all at once. Null: the plan does not say. */
+        termMonths: termOff?.months ?? null, lumpPercent: termOff ? termOff.bps / 100 : null,
+        message: picked && gap[picked.rhythm] ? THREE_X_WORDS.prepaidHow(dollars(gap[picked.rhythm]!.extraCents), dollars(gap[picked.rhythm]!.adpCents), dollars(gap[picked.rhythm]!.threeXCents), paysWords(picked.rhythm)) : '',
+      } } : {}),
     };
+    // The picked way of paying has no one 2x price and one 3x price at this school: nothing is guessed.
+    if (gap && picked && !gap[picked.rhythm]) return { stop: stopWith(409, 'three_x_prepaid_no_price', THREE_X_WORDS.prepaidNoPrice(oftenWords(picked.rhythm))) };
     if (ask.prepaidBad || !picked) saveStop = stopWith(409, 'prepaid_details_required', WORDS.prepaidDetails);
     if (ask.prepaidBad) return { stop: saveStop! };
     // With an end date on file, no more pay periods are sold than fit before it. More would be charged next to a bill that runs.
     const fits = picked ? proposed[picked.rhythm] : null;
     if (picked && fits != null && picked.periodsLeft > fits) return { stop: stopWith(409, 'prepaid_too_many', WORDS.prepaidTooMany(fits, facts.paidThroughOn!)) };
-    if (picked && extra != null && picked.periodsLeft > 0) {
-      if (picked.choice === 'lump') prepaidDues.push({ kind: 'prepaid_lump', seq: 1, of: 1, dueOn: c.today, amountCents: lessFifteenCents(picked.periodsLeft * extra) });
+    if (picked && extra != null && extra > 0 && picked.periodsLeft > 0) {
+      const lump = picked.choice === 'lump' ? lumpOf(picked.periodsLeft * extra) : null;
+      if (picked.choice === 'lump' && lump == null) return { stop: stopWith(409, 'three_x_prepaid_no_term', THREE_X_WORDS.prepaidNoTerm) };
+      if (picked.choice === 'lump') prepaidDues.push({ kind: 'prepaid_lump', seq: 1, of: 1, dueOn: c.today, amountCents: lump! });
       else {
         for (let k = 0; k < picked.periodsLeft; k += 1) {
           const dueOn = k === 0 ? c.effectiveOn : stepBill(c.effectiveOn, picked.rhythm, null, k)!;
@@ -618,10 +654,14 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const warnings: Array<{ code: string; message: string }> = [];
   const atRegister = feeDue > 0 ? await registerFee(db, student.memberId, c.today) : null;
   if (atRegister) warnings.push({ code: 'fee_at_register', message: WORDS.feeAtRegister(atRegister.cents, atRegister.on) });
+  if (size?.cents != null && !typed && standardCents != null && newCents < standardCents) warnings.push({ code: 'three_x_lower', message: THREE_X_WORDS.lower(dollars(standardCents), dollars(newCents)) });
   const maxDiscount = listCents === 0 ? 0 : owner ? listCents : staffMayDiscountFee(kind) ? Math.min(STAFF_FEE_DISCOUNT_MAX_CENTS, listCents) : 0;
   const block = {
     kind, programName,
-    tuition: { rule: tuitionRule, standardCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed },
+    tuition: {
+      rule: tuitionRule, standardCents: fromCents, addCents, newCents, pays: paysWords(cadence), cadence, agreed: typed,
+      ...(size?.cents != null ? { threeX: { nowCents: standardCents, twoXCents: size.cents, twoXPlanName: size.planName, message: THREE_X_WORDS.how(dollars(size.cents)) } } : {}),
+    },
     fee: {
       listCents, discountCents, dueCents: feeDue, maxDiscountCents: maxDiscount, discountNote: discountCents > 0 ? discountNote : '',
       when: ask.feeWhen, dueOn: feeDue > 0 ? feeDueOn : null, why: feeWhy, card: quoted.card, bank: quoted.bank, canCharge: canCharge(c.actor),
@@ -640,7 +680,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     plan: {
       kind, amountCents: newCents, typed, block, mergeBillId, saveStop,
       save: {
-        memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents, addCents, newCents, agreed: typed,
+        memberId: student.memberId, fromPlanName: facts.planName, fromGroup, toPlanName: c.plan.name, accessOn, cadence, standardCents: fromCents, addCents, newCents, agreed: typed,
         keepOldBills: keep, feeListCents: listCents, feeDiscountCents: discountCents, feeDiscountNote: discountCents > 0 ? discountNote : null,
         ...(picked ? { promo: { id: picked.id, name: picked.name, feeOffCents: picked.feeOffCents, monthsOff: picked.monthsOff } } : {}),
         prepaid: prepaid ? ask.prepaid : null, backgroundCheck: checkDue, dues,

@@ -149,6 +149,7 @@
     return '<h2>Memberships</h2><div class="ps-cards">' + standardHtml(esc, s.standard) + others + '</div>' +
       '<h2>Upgrades</h2><div class="ps-cards ps-three">' + s.upgrades.map(function (up) { return upgradeHtml(esc, up); }).join('') + '</div>' +
       (s.tigerLeaderToAdp ? '<p class="ps-under">A Tiger Leader who moves to Athlete Development: their price + ' + esc(usd(s.tigerLeaderToAdp.fourWeekCents)) + '.</p>' : '') +
+      ((s.standard && s.standard.sizes || []).some(function (size) { return size.perWeek === 3; }) ? '<p class="ps-under">A Standard 3x student who upgrades pays the same after the upgrade as a Standard 2x student.</p>' : '') +
       '<h2>Discounts and credits</h2><div class="ps-cards">' + card('Family discount', family) + card(esc(s.introCredit ? s.introCredit.name : 'Same-day intro credit'), intro) + '</div>' +
       '<h2>Other fees and add-ons</h2><div class="ps-cards">' + extras + testing + tourn + feeHtml(esc, s.cardFee) + '</div>' +
       checksHtml(esc, s.checks);

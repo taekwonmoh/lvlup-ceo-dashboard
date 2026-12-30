@@ -10,15 +10,17 @@
  * counted here and not listed twice. Failed payments saved before the daily run existed
  * (billing_dunning) are listed too. Nothing tries those again, so they can only be closed.
  *
- * Nothing here charges a card.
+ * Nothing here charges a card. An owner gets what "Charge now" would take for a failed bill, and the
+ * button sends it to the Billing run route (POST /v1/admin/billing/items/:id/retry), which checks it all again.
  */
+import { mayChargeBills } from './billing-actions.ts';
 import { nextRun, schoolsCharging } from './billing-next-run.ts';
 import { billsWaiting, tryNextRun } from './billing-waiting.ts';
-import { REASON_TEXT } from './billing-words.ts';
+import { REASON_TEXT, type ChargeOffer } from './billing-words.ts';
 import { canSeeLocation, type Actor } from './auth.ts';
 import { retryLabel } from './card-rescue.ts';
 import { LOCATION_IDS } from './automations.ts';
-import { loadBillingConfig } from './billing-plan.ts';
+import { loadBillingConfig, type PlanLine } from './billing-plan.ts';
 import type { RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -58,6 +60,14 @@ export type FailedPayment = {
   /** Whose share it is. Only on kind share. */
   payerName?: string;
   payerGuardianId?: string;
+  /**
+   * What an owner would charge by saying yes to this bill now: the same offer the Billing run page shows.
+   * Only on kind bill, only for a login that may charge, and only while the bill can be charged.
+   */
+  chargeNow?: ChargeOffer;
+  /** What GymDesk shows for it. The page sends these back with the charge, so the server knows what the person saw. */
+  gymdeskShows?: PlanLine['gymdeskShows'];
+  gymdeskPaid?: PlanLine['gymdeskPaid'];
 };
 
 export type PastDueSchool = { cents: number; count: number; families: number };
@@ -200,7 +210,7 @@ async function expiredPayerCards(pool: SqlPool, locationIds: string[], today: st
   )).rows.map(row => ({ familyId: String(row.family_id), memberId: String(row.member_id), memberName: String(row.name), locationId: String(row.location_id), locationIds: [String(row.location_id)], payerGuardianId: String(row.guardian_id), payerName: String(row.payer_name) }));
 }
 
-async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date, familyId: string | null = null) {
+async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date, familyId: string | null = null, offers = false) {
   const today = chicagoToday(now);
   const { chargingOn, items, waiting, plansToPick, canceledButListed, shares = [] } = await billsWaiting(pool, env, locationIds, today, familyId);
   const toPick = new Set(plansToPick.flatMap(pick => pick.plans.map(plan => plan.scheduleId)));
@@ -213,6 +223,8 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
       dueOn: item.dueOn, amountCents: item.totalCents, reason: item.reasonText, attempt: item.attempt,
       nextText: retryLabel({ ...item, gymdeskFirst: !!item.gymdeskShows || item.gymdeskPaid.length > 0 }, charging(item.locationId), nextRun(now).on), note: item.note, canRetry: item.canQueue, ...NO_CASE,
       owedCents: owedOf(item), disputed: item.reason === 'payment_disputed',
+      // A bill in two shares is charged one share at a time, from the list of unpaid shares.
+      ...(offers && item.status !== 'split' && item.chargeNow && item.chargeNow.totalCents > 0 ? { chargeNow: item.chargeNow, gymdeskShows: item.gymdeskShows, gymdeskPaid: item.gymdeskPaid } : {}),
     })),
     // One row for each student, from the day of the load, and not one for each plan on the day it is due.
     ...plansToPick.map(pick => ({
@@ -273,8 +285,9 @@ async function readFailures(pool: SqlPool, env: RecurringBillingEnv, locationIds
   } };
 }
 
-export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date) {
-  return (await readFailures(pool, env, locationIds, now)).page;
+/** `offers`: also say what "Charge now" would take for each failed bill. Only for a login that may charge. */
+export async function listFailedPayments(pool: SqlPool, env: RecurringBillingEnv, locationIds: string[], now: Date, offers = false) {
+  return (await readFailures(pool, env, locationIds, now, null, offers)).page;
 }
 
 /**
@@ -346,7 +359,7 @@ export async function handleFailedPayments(input: {
   try {
     if (parts.length === 3) {
       const ids = LOCATION_IDS.filter(id => canSeeLocation(actor, id));
-      const list = await listFailedPayments(pool, env, ids, now);
+      const list = await listFailedPayments(pool, env, ids, now, mayChargeBills(actor));
       const whose = new Map(list.payments.map(row => [row.id, row.payerGuardianId]));
       const owing = (card: FixCard) => [...new Set(card.paymentIds.flatMap(id => whose.get(id) || []))];
       const parents = await payingParents(pool, list.cards.flatMap(card => card.familyId || []), list.cards.flatMap(owing));

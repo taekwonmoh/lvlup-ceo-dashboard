@@ -12,6 +12,7 @@
  *   GET  /v1/enroll/lead/:id                  fill the form from a lead
  *   POST /v1/enroll/new-lead                  add a walk-in or a caller, with or without a trial date
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { adsConversionsEnabled, queueAdStage, type AdsEnv } from './ads-leads.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { schoolsCharging } from './billing-next-run.ts';
@@ -275,6 +276,9 @@ async function quoteEnrollment(pool: SqlPool, actor: Actor | null, body: Record<
   const lines: QuoteLine[] = [];
   for (const planId of planIds) {
     const plan = await planToSell(pool, who, planId, locationId);
+    // A quote saves nothing, so a birthday that is not typed yet is not asked for here. The enrollment needs it.
+    const asked = students ? students[lines.length] : null;
+    if (asked) await assertThreeXAge(pool, { planId: plan.id, students: [{ name: asked.first, birthDate: asked.birthDate }], audience: 'staff', noBirth: 'allow' });
     const amountCents = lessDiscount(plan.amount_cents, discount);
     lines.push({
       planId: plan.id, planName: plan.name, amountCents, pays: payWords(plan.interval), nextPaymentOn: billAfter(firstPaymentOn, plan.interval), program: plan.program,
@@ -439,6 +443,7 @@ export async function enrollHousehold(pool: SqlPool, actor: Actor | null, body: 
       const now = new Date();
       for (const student of students) {
         const plan = await planToSell(client, who, student.planId, locationId, { hold: true });
+        await assertThreeXAge(client, { planId: plan.id, students: [{ name: student.first, birthDate: student.birthDate }], audience: 'staff', noBirth: 'refuse' });
         const amountCents = lessDiscount(plan.amount_cents, discount);
         if (student.quotedCents !== null && student.quotedCents !== amountCents) throw priceMoved();
         const { memberId, enrolledAt, enrolledSchool } = await saveStudent(client, familyId, locationId, student);

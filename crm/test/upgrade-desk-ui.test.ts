@@ -322,7 +322,7 @@ test('Payments to fix lists the upgrade payments to take, and no list of step do
 
 test('the file is on the page with the stamp, has no confirm or alert, and never builds a charge itself', () => {
   const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(index, /<script src="\.\/ui\/plan-change\.js\?v=20261230-own7"><\/script>\n<script src="\.\/ui\/upgrade-desk\.js\?v=20261230-own7"><\/script>/);
+  assert.match(index, /<script src="\.\/ui\/plan-change\.js\?v=20261230-rel9"><\/script>\n<script src="\.\/ui\/upgrade-desk\.js\?v=20261230-rel9"><\/script>/);
   const source = readFileSync(new URL('../ui/upgrade-desk.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\b(confirm|alert)\(/);
   assert.doesNotMatch(source, /category:|idempotencyKey|description:|locationId:/);

@@ -36,6 +36,7 @@
  *     is off every write returns a disabled result and persists NOTHING. A card /
  *     phone payload is rejected defensively on every entry point, gate or no gate.
  */
+import { assertThreeXAge, isStandardThreeX } from './three-x-age.ts';
 import { AUTOMATION_CATALOG } from './automation-catalog.ts';
 import { assertStaff, canSeeLocation, canSeeMoney, moneyReaches, moneyRefused, type Actor } from './auth.ts';
 import {
@@ -1855,6 +1856,15 @@ export async function transferMembership(
   assertPlanModel(plan);
   // A trial is somebody new. They start on a Standard membership, like everybody who signs up.
   if (membership.status === 'trial' && String(plan.id) !== String(membership.plan_id)) assertNotUpgradeOnly(plan, actor);
+  // Standard 3x is not for a student under 8, with the upgrade step on or off. Staying on the plan they have is not a sign-up.
+  if (String(plan.id) !== String(membership.plan_id) && await isStandardThreeX(pool, String(plan.id))) {
+    const born = (await pool.query(
+      `/* change-age */ select btrim(concat_ws(' ', m.first_name, m.last_name)) as name, m.birth_date::text as birth_date
+         from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = $1 and m.status::text ${CURRENT} ${FRESH} order by m.first_name, m.id`,
+      [String(membership.id)],
+    )).rows;
+    await assertThreeXAge(pool, { planId: String(plan.id), students: born.map(row => ({ name: String(row.name || ''), birthDate: row.birth_date || null })), audience: 'staff', noBirth: 'refuse' });
+  }
 
   const fromPlanId = membership.plan_id;
   const fromLocationId = membership.location_id;

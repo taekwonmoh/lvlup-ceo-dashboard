@@ -21,6 +21,7 @@
  *   - a payment with no clear answer, or one that was taken but not saved, is a note on
  *     Payments to look at for that school, and staff finish it there without a second charge.
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { CrmError } from './errors.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -330,6 +331,8 @@ export async function quotePublicEnrollment(input: {
   const planId = str(input.body.planId ?? input.body.plan_id, 64);
   if (!planId) throw new CrmError(400, 'no_plan', 'Please choose a membership.');
   const plan = await loadPublicPlan(input.pool as unknown as Sql, school, planId);
+  // A price can be asked for before the birthday is typed. The checkout itself needs it.
+  await assertThreeXAge(input.pool as unknown as Sql, { planId, students: [{ name: '', birthDate: birthOf(input.body) }], audience: 'family', noBirth: 'allow' });
   const listCents = Math.max(0, Number(plan.amount_cents) || 0);
   assertDisplayedPrice(input.body, listCents, input.priceRequired === true);
   const coupon = await couponOff(input.pool, school, plan, listCents, str(input.body.coupon ?? input.body.promoCode ?? input.body.code, 40));
@@ -719,6 +722,8 @@ export async function handlePublicEnrollCheckout(input: {
 
   await countVisitorTry(pool, env, input, email);
   // Everything about the form itself and the school is checked next. None of it depends on who the family is.
+  // Before a card is touched: Standard 3x needs a birth date that says 8 or older.
+  await assertThreeXAge(pool as unknown as Sql, { planId: str(body.planId ?? body.plan_id, 64), students: [{ name: childName, birthDate: birthOf(body) }], audience: 'family', noBirth: 'refuse' });
   const publicQuote = await quotePublicEnrollment({ body, pool, familyId: null, priceRequired: true });
   const waiver = await assertWaiver(pool, school, body, Number(str(body.childAge, 3)));
   const opaque = readOpaqueData(body);

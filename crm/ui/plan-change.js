@@ -365,6 +365,7 @@
       html += t.rule === 'typed' ? p('Agreed price is ' + money(t.newCents) + ' ' + pays + '. A manager typed this price.')
         : t.rule === 'legacy' ? p('Legacy tuition is ' + money(t.newCents) + ' ' + pays + '. It replaces the tuition ' + who + ' pays now.')
         : t.rule === 'standard_plus' || t.rule === 'current_plus' ? p('New tuition is ' + money(t.newCents) + ' ' + pays + '. That is ' + money(t.standardCents) + ' plus ' + money(t.addCents) + '.') : '';
+      if (t.threeX && t.threeX.message && t.rule === 'standard_plus') html += p(t.threeX.message, 'meta');
     }
     if (pays) html += p('The family keeps paying ' + often(pays) + '. The bill day does not change.', 'meta');
     if (!pre) html += priceBox('Agreed price, if the family was promised a different one');
@@ -420,6 +421,7 @@
           : up.keep === 2 && kept.length >= 2 ? p('The bills on ' + day(kept[0]) + ' and ' + day(kept[1]) + ' stay ' + money(promo.oldCents) + '. The new price starts with the bill on ' + day(promo.firstNewBillOn) + '.') : '');
     } else if (promo.whyNot === 'split') html += p('This bill is split between two payers. The tuition promotion is not offered here. Ask an owner.');
     else if (promo.whyNot === 'paid_in_full') html += p('The tuition promotion is not used with paid in full.');
+    else if (promo.whyNot === 'not_lower') html += p('The price this student pays now is not lower than the new price. The tuition promotion is not offered here.');
     else if (promo.whyNot === 'hold') html += p('This bill is paused for a hold. The tuition promotion is not offered here. Ask an owner.');
 
     if (year && year.offered) {
@@ -439,19 +441,20 @@
         var fits = pre.proposed && up.rhythm ? pre.proposed[up.rhythm] : null;
         var count = periodsOf(up);
         // The totals are the server's, and only for the rhythm and the number it was asked about.
-        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && typeof pre.lumpCents === 'number';
+        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && (typeof pre.lumpCents === 'number' || !!pre.threeX);
         html += ask('How do we count the rest of the prepaid year?') +
-          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + money(extra.monthly) + ' each.', up.rhythm === 'monthly') +
-          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + money(extra.every_4_weeks) + ' each.', up.rhythm === 'every_4_weeks');
+          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + (extra.monthly == null ? 'No price to count with here.' : money(extra.monthly) + ' each.'), up.rhythm === 'monthly') +
+          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + (extra.every_4_weeks == null ? 'No price to count with here.' : money(extra.every_4_weeks) + ' each.'), up.rhythm === 'every_4_weeks');
         if (up.rhythm) {
           html += upBox(ctx, 'up-periods', 'Pay periods left', up.periods, ' inputmode="numeric" autocomplete="off" maxlength="2"') +
             p(fits != null && pre.paidThroughOn ? fits + ' whole pay periods fit before ' + day(pre.paidThroughOn) + '. Change the number if the family agreed to something else.' : 'Type how many pay periods are left.', 'meta');
           if (count !== null) {
             html += ask('How does the family pay the extra?') +
               upPick(ctx, 'up-choice', 'extra', 'Each pay period.' + (known ? ' ' + count + ' payments of ' + money(extra[up.rhythm]) + '. Total ' + money(pre.extraTotalCents) + '.' : ''), up.choice === 'extra') +
-              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known ? ' ' + money(pre.extraTotalCents) + ' less 15 percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
+              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known && typeof pre.lumpCents === 'number' ? ' ' + money(pre.extraTotalCents) + ' less ' + (pre.threeX && pre.threeX.lumpPercent ? pre.threeX.lumpPercent : 15) + ' percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
           }
         }
+        if (live && pre.threeX && pre.threeX.message && pre.rhythm === up.rhythm) html += p(pre.threeX.message, 'meta');
         html += priceBox('Bill after the prepaid time ends') + p('A school lead or an owner takes each of these payments. Nothing is charged by itself.', 'meta');
       }
     }
