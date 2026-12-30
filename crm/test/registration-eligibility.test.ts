@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   addCalendarDays,
   canOverrideRegistrationBlock,
+  cardFreeUntil,
   cardRequiredToBook,
   cleanOverrideReason,
   evaluateRegistrationEligibility,
@@ -214,6 +215,38 @@ test('manual pay skips the card rule and is still blocked when past due', () => 
     asOf: AS_OF,
   });
   assert.deepEqual(late.reasons, ['past_due']);
+});
+
+test('a free period lets a missing card through until its last day, for that student at that school only', () => {
+  const free = { ...active, cardNotRequiredUntil: '2026-12-10' };
+  const ask = (memberships: Array<typeof active & { cardNotRequiredUntil?: string | null }>, asOf = AS_OF, locationId = 'waunakee', obligations: Obligation[] = []) =>
+    evaluateRegistrationEligibility({ memberStatus: 'active', locationId, memberships, profiles: [], obligations, asOf });
+
+  assert.equal(ask([free], '2026-12-09').allowed, true);
+  const last = ask([free]);
+  assert.equal(last.allowed, true);
+  assert.equal(last.cardNotRequiredUntil, '2026-12-10');
+  assert.equal(last.manualPayment, false);
+  assert.deepEqual(ask([free], '2026-12-11').reasons, ['no_payment_method']);
+  assert.equal(ask([free], '2026-12-11').cardNotRequiredUntil, undefined);
+
+  // Not this student's membership, another school, an ended membership, or a second paying one.
+  assert.deepEqual(ask([{ ...free, linked: false }]).reasons, ['no_payment_method']);
+  assert.deepEqual(ask([active, { ...free, linked: false }]).reasons, ['no_payment_method']);
+  assert.deepEqual(ask([free], AS_OF, 'verona').reasons, ['no_payment_method']);
+  assert.deepEqual(ask([{ ...free, locationId: 'verona' }, active]).reasons, ['no_payment_method']);
+  assert.deepEqual(ask([free, active]).reasons, ['no_payment_method']);
+  assert.equal(ask([free, { ...active, locationId: 'verona' }]).allowed, true);
+  assert.equal(ask([free, { ...active, status: 'cancelled' }]).allowed, true);
+  assert.deepEqual(ask([{ ...free, status: 'cancelled' }, active]).reasons, ['no_payment_method']);
+
+  // Past due is untouched, and a date that is not a date is no date.
+  const debt = [obligation({ dueOn: '2026-11-01', declinedOn: '2026-11-01', retryOn: '2026-11-04' })];
+  assert.deepEqual(ask([free], AS_OF, 'waunakee', debt).reasons, ['past_due']);
+  assert.deepEqual(ask([free], '2026-12-11', 'waunakee', debt).reasons, ['past_due', 'no_payment_method']);
+  for (const bad of ['', 'forever', '2026-12-1', 'infinity', null]) assert.equal(cardFreeUntil([{ ...active, cardNotRequiredUntil: bad }], 'waunakee', AS_OF), null);
+  assert.equal(cardFreeUntil([free], '', AS_OF), null);
+  assert.equal(cardFreeUntil([free], 'waunakee', 'today'), null);
 });
 
 test('a visitor and a free trial are not blocked', () => {

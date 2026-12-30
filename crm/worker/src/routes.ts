@@ -227,6 +227,7 @@ import {
   isGrokAtaStaffPath,
 } from '../../src/grok-ata.ts';
 import { handleConversations, isConversationPath } from '../../src/conversations.ts';
+import { handleMessagePeople, isMessagePeoplePath } from '../../src/message-people.ts';
 import { authenticateBot, looksLikeBotToken } from '../../src/bot-auth.ts';
 import { handleCrmFlags, handleOwnerBots, isCrmFlagsPath, isOwnerBotPath } from '../../src/bot-admin.ts';
 import { handleBotRoutes, isBotPath, refuseBotOnStaffRoute } from '../../src/bot-routes.ts';
@@ -1465,6 +1466,12 @@ export async function dispatchCrm(input: {
     if (isEventMessagesPath(method, parts)) {
       return await handleEventMessages({
         method, parts, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
+      });
+    }
+    // Messages as threads: one row per person or family, both directions. Reads, and marking read. It sends nothing.
+    if (isMessagePeoplePath(method, parts)) {
+      return await handleMessagePeople({
+        method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), env, pool: pool as unknown as SqlPool,
       });
     }
     // Two-way texts and emails, one conversation per phone or email.

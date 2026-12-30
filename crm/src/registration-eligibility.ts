@@ -5,6 +5,11 @@
  * A membership marked manual_payment skips the card rule and is still blocked
  * when past due.
  *
+ * A membership can carry card_not_required_until (migration 308): through that
+ * day, a student on that membership books at that membership's school with no
+ * card saved. The day after, the card rule is back by itself. It is read here
+ * and nowhere else: billing, charges, reminders, and past due do not know it.
+ *
  * Past due means an unpaid draft or invoice whose due date is before today and
  * whose one retry (3 days after the decline, or the ledger retry date) has
  * passed with no successful payment.
@@ -40,6 +45,8 @@ export type RegistrationEligibility = {
   exempt: 'missing' | 'visitor' | 'trial' | null;
   locationId: string | null;
   manualPayment: boolean;
+  /** Set only when a missing card was let through by the membership's free period: its last day. */
+  cardNotRequiredUntil?: string;
   /** Where the student trains, and the school of each bill counted in amountDue. An empty name is a bill with no school on it. */
   homeSchool?: string;
   dueSchools?: string[];
@@ -97,6 +104,8 @@ type MembershipFact = {
   manualPayment: boolean;
   locationId: string;
   linked: boolean;
+  /** Last day (America/Chicago) this membership books with no card saved. */
+  cardNotRequiredUntil?: string | null;
 };
 
 type ProfileFact = {
@@ -138,6 +147,8 @@ select
       'status', ms.status::text,
       'manualPayment', coalesce(ms.manual_payment, false),
       'locationId', ms.location_id,
+      -- Read through the row as JSON, so a database that has not run migration 308 answers null and the query still runs.
+      'cardNotRequiredUntil', to_jsonb(ms)->>'card_not_required_until',
       'linked', exists (
         select 1 from membership_members mm
         where mm.membership_id = ms.id and mm.member_id = m.id
@@ -483,6 +494,27 @@ function relevantMemberships(rows: MembershipFact[], locationId: string): Member
   return atSchool.length ? atSchool : billable;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The last day of a free period that lets this student book at this school with no card, or null.
+ *
+ * Only this student's own memberships at this school count: linked to the student, billable, and
+ * at the school being booked. Every one of them must need no card today (a free period that has
+ * not ended, paid by hand, or a trial), and at least one must be a free period. So a second paying
+ * membership at the same school still needs a card, and a date on a sibling's membership, on a
+ * family membership the student is not on, or at another school does nothing here.
+ */
+export function cardFreeUntil(memberships: MembershipFact[], school: string, asOf: string): string | null {
+  if (!school || !DAY.test(asOf)) return null;
+  const mine = memberships.filter(row => BILLABLE.has(row.status) && row.linked && row.locationId === school);
+  const free = (row: MembershipFact) => !!row.cardNotRequiredUntil && DAY.test(row.cardNotRequiredUntil) && asOf <= row.cardNotRequiredUntil;
+  if (!mine.length || !mine.every(row => free(row) || row.manualPayment || row.status === 'trial')) return null;
+  const days = mine.filter(free).map(row => row.cardNotRequiredUntil as string).sort();
+  // The earliest one: the day the first of them starts needing a card.
+  return days.length ? days[0] : null;
+}
+
 function exemptKind(memberStatus: string, memberships: MembershipFact[]): 'visitor' | 'trial' | null {
   if (memberStatus === 'trial') return 'trial';
   const billable = memberships.filter(row => BILLABLE.has(row.status));
@@ -543,7 +575,9 @@ export function evaluateRegistrationEligibility(input: {
     merchant = '';
   }
   const hasMethod = input.profiles.some(profile => profileUsable(profile, merchant, school, input.asOf, input.goninjaUsesLvlupCard));
-  if (input.requirePaymentMethod !== false && !manualPayment && !hasMethod) reasons.push('no_payment_method');
+  const noCard = input.requirePaymentMethod !== false && !manualPayment && !hasMethod;
+  const freeUntil = noCard ? cardFreeUntil(input.memberships, school, input.asOf) : null;
+  if (noCard && !freeUntil) reasons.push('no_payment_method');
   return {
     allowed: reasons.length === 0,
     reasons,
@@ -551,6 +585,7 @@ export function evaluateRegistrationEligibility(input: {
     exempt: null,
     locationId: school || null,
     manualPayment,
+    ...(freeUntil ? { cardNotRequiredUntil: freeUntil } : {}),
     dueSchools: [...dueSchools],
   };
 }
@@ -576,6 +611,7 @@ export async function getRegistrationEligibility(
     manualPayment: item.manualPayment === true,
     locationId: String(item.locationId || ''),
     linked: item.linked === true,
+    cardNotRequiredUntil: item.cardNotRequiredUntil ? String(item.cardNotRequiredUntil).slice(0, 10) : null,
   }));
   const profiles = [...asList<ProfileFact>(row.profiles), ...asList<ProfileFact>(row.own_profiles)].map(item => ({
     merchantLocationId: String(item.merchantLocationId || ''),

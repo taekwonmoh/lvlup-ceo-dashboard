@@ -19,7 +19,7 @@ function api(opts: { who?: object; text?: string; school?: object; history?: Rep
     if (path === '/v1/health') return ok({ staffMessages: '1', smsDelivery: '1', emailDelivery: '1', outboundMode: 'live' });
     if (path === '/v1/staff/me') return ok({ allSchools: true, email: 's@example.test' });
     if (path === '/v1/messages/unread') return ok({ count: 2 });
-    if (path === '/v1/messages/history') return opts.history || ok({ items: ROWS, nextBefore: null });
+    if (path === '/v1/messages/people') return opts.history || ok({ threads: [], nextBefore: null });
     if (path === '/v1/messages/conversations') return ok({ conversations: [{ ...WHO, ...opts.who, preview: 'Can we come at 5?', lastFrom: 'them', at: ROWS[0].at, unread: 2 }] });
     if (body && path.startsWith('/v1/messages/conversations/')) {
       posts.push({ path, body });
@@ -31,44 +31,6 @@ function api(opts: { who?: object; text?: string; school?: object; history?: Rep
   };
   return { answer, posts, replies: () => posts.filter(row => row.path.endsWith('/reply')) };
 }
-
-test('Messages opens on what came in, and In and out is one press away', async () => {
-  const asked: (string | null)[] = [];
-  const net = api();
-  const desk = bootDesk('#messages-history', (path, body, method, query) => {
-    if (path !== '/v1/messages/history') return net.answer(path, body);
-    const direction = query?.get('direction') ?? null;
-    asked.push(direction);
-    return ok({ items: direction ? ROWS.filter(row => row.direction === direction) : ROWS, nextBefore: null });
-  });
-  await desk.settle();
-  assert.deepEqual([...new Set(asked)], ['received']);
-  assert.match(desk.html(), /data-act="mc-dir" data-val="received" aria-pressed="true"/);
-  assert.ok(desk.html().includes('Dana Alder'));
-  assert.ok(!desk.html().includes('pat@example.test'));
-  desk.click('mc-dir', { 'data-val': '' });
-  await desk.settle();
-  assert.equal(asked.at(-1), null);
-  assert.ok(desk.html().includes('pat@example.test'));
-});
-
-test('an empty inbox says nothing has come in, not that a filter hid it', async () => {
-  const desk = bootDesk('#messages-history', api({ history: ok({ items: [], nextBefore: null }) }).answer);
-  await desk.settle();
-  assert.match(desk.html(), /Nothing has come in yet\./);
-  assert.ok(!desk.html().includes('No messages match these filters.'));
-});
-
-test('All messages lists both directions with the person, address, school, and status', async () => {
-  const desk = bootDesk('#messages-history', api().answer);
-  await desk.settle();
-  const html = desk.html();
-  for (const text of ['Dana Alder', '(555) 555-0107', 'Waunakee', 'pat@example.test', 'Verona', 'Failed', 'id="mc-school"']) assert.ok(html.includes(text), text);
-  assert.match(html, /mc-way in">In</);
-  assert.match(html, /mc-way out">Out</);
-  assert.ok(!html.includes('<b>tonight</b>'));
-  assert.match(html, /nav-badge">2</);
-});
 
 test('a failed load says so and never shows sample messages', async () => {
   const desk = bootDesk('#messages-history', api({ history: { status: 500, body: {} } }).answer);
@@ -205,13 +167,4 @@ test('an email conversation says when newsletters stopped, and staff can undo it
   await desk.settle();
   assert.match(desk.html(), /Newsletters stopped\.<\/strong> Staff turned them off\./);
   assert.deepEqual(net.posts.filter(row => row.path.endsWith('/newsletters')).map(row => row.body), [{ on: true }, { on: false }]);
-});
-
-test('an email our mail service held says so in the conversation and in the history', async () => {
-  const history = ok({ items: [{ ...ROWS[1], status: 'held' }], nextBefore: null });
-  const desk = bootDesk('#messages-history', api({ history }).answer);
-  await desk.settle();
-  desk.click('mc-dir', { 'data-val': 'sent' });
-  await desk.settle();
-  assert.match(desk.html(), /Not delivered\. Held by our mail service\./);
 });

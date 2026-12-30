@@ -57,8 +57,9 @@ test('Billing shows a refund that needs an answer at the top, and nothing to a l
 });
 
 test('a login that cannot write lands on All messages with messages, and there is no System emails tab', async () => {
-  const log: Special = path => (path === '/v1/messages/history'
-    ? ok({ items: [{ id: 'x1', at: '2027-01-04T18:00:00Z', direction: 'in', channel: 'sms', address: '+15555550101', name: 'Pat Alder', body: 'Running late today', status: 'received', locationId: 'waunakee' }] }) : undefined);
+  const log: Special = path => (path === '/v1/messages/people'
+    ? ok({ threads: [{ id: 'in_x1', name: 'Pat Alder', relation: 'Mom', student: 'Ana Alder', memberId: 'm1', locationId: 'waunakee', channels: ['sms'], addresses: 1, unanswered: true, unread: 1,
+      last: { from: 'them', channel: 'sms', address: '+15555550101', preview: 'Running late today', subject: null, status: 'received', at: '2027-01-04T18:00:00Z' } }], nextBefore: null }) : undefined);
   const teacher = { access: { revenue: false, billing: false, pos: false, messaging: false } };
   const page = await open('#messages', log, teacher);
   assert.match(page.text(), /Running late today/);

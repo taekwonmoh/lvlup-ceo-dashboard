@@ -26,6 +26,15 @@
  *   group   what they enter as. It says who it is for, what it costs, and which events come with it.
  *   extra   an event outside the group's own, with a price of its own for each `who`.
  *   add-on  extra events that cost one amount together, for one or all of them.
+ *
+ * The family price, the owner's rule of Dec 30, 2026, at the amounts the old system had. The third person of one
+ * family in the same tournament, and everybody of that family after, pays less: a lower price for the group and a
+ * lower price for each extra event. It is data like every other price: `family` on the rules (from which person,
+ * and the extra event price) and `family` on each group. A tournament saved without it has no family price.
+ * Never for a visiting school. An add-on stays as it is. It is never more than the price without it: each price
+ * is the lower one of the two, so the lower price somebody already has for one event only is kept.
+ * Who is "the third" is not decided here: tournament-family.ts counts, and marks the rules kept with that one
+ * sign-up as `applied`. Every later price of that sign-up comes from those kept rules, so it stays the same.
  */
 import { CrmError } from './errors.ts';
 
@@ -55,6 +64,8 @@ export type TournamentEvent = { key: string; name: string };
 export type AddOn = { events: string[]; oneCents: number; packageCents: number };
 /** What these people pay when they compete in one event only. */
 export type OneEvent = { who: Who[]; oneCents: number; packageCents: number | null };
+/** What the third person of a family pays for a group. A package price of null: the package has no family price. */
+export type FamilyPrice = { oneCents: number; packageCents: number | null };
 export type TournamentGroup = {
   key: string;
   name: string;
@@ -69,6 +80,8 @@ export type TournamentGroup = {
   packageCents: number | null;
   addOn: AddOn | null;
   oneEvent: OneEvent | null;
+  /** Missing or null: this group has no family price. */
+  family?: FamilyPrice | null;
 };
 export type ExtraPrice = { oneCents: number; packageCents: number };
 export type TournamentRules = {
@@ -86,6 +99,12 @@ export type TournamentRules = {
   levelOf: Record<Belt, Exclude<Level, 'tigers' | 'tiger_leaders'>>;
   /** Null until staff say so. `ata`: out of our region, so families register on the ATA site and never here. */
   paidTo: 'lvlup' | 'host' | 'ata' | null;
+  /**
+   * The family price. Missing or null: none, as before it existed. `from`: the person of a family it starts with
+   * (3: the third). `extra`: what each extra event costs them. `applied` is only ever on the rules kept with one
+   * sign-up, never on the rules of a tournament: that person has the family price.
+   */
+  family?: { from: number; extra: ExtraPrice | null; applied?: true } | null;
   /** Another school may sign up on the public link. */
   visitors: boolean;
   /** Which school takes a visitor's payment when the event is for every school. */
@@ -128,14 +147,55 @@ export const eventNames = (rules: TournamentRules, keys: string[]): string[] =>
 // The price.
 // ---------------------------------------------------------------------------
 
+/** These rules are the ones kept with a sign-up that has the family price. */
+export const familyPriced = (rules: Pick<TournamentRules, 'family'>): boolean => rules.family?.applied === true;
+/** The same rules for somebody who has the family price, and for somebody who does not. Rules with no family price stay as they are. */
+export const withFamilyPrice = (rules: TournamentRules, on: boolean): TournamentRules => {
+  if (!rules.family || familyPriced(rules) === on) return rules;
+  const { applied: _, ...family } = rules.family;
+  return { ...rules, family: on ? { ...family, applied: true } : family };
+};
+const ordinal = (n: number) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : n === 1 ? 'st' : 'th'}`;
+/** "3rd family member price": what the lower price is called on a line and on a receipt. */
+export const familyPriceName = (rules: Pick<TournamentRules, 'family'>): string => `${ordinal(rules.family?.from ?? 3)} family member price`;
+const lower = (own: number, family: number | null | undefined): number => (family != null && family < own ? family : own);
+const usesFamily = (rules: TournamentRules, who: Who): boolean => familyPriced(rules) && who !== 'visiting';
+
+/** What each extra event costs this person. */
+export function extraPriceFor(rules: TournamentRules, who: Who): ExtraPrice {
+  const own = rules.extraPrices[who];
+  const family = usesFamily(rules, who) ? rules.family!.extra : null;
+  return family ? { oneCents: lower(own.oneCents, family.oneCents), packageCents: lower(own.packageCents, family.packageCents) } : own;
+}
+
+/**
+ * What a group costs this person: one tournament, the package, and with one event only. With the family price
+ * each of them is the lower one of the two, so nobody pays more with it than without it.
+ */
+export function groupPriceFor(rules: TournamentRules, group: TournamentGroup, who: Who): { oneCents: number; packageCents: number | null; oneEvent: { oneCents: number; packageCents: number | null } | null } {
+  const single = group.oneEvent?.who.includes(who) ? { oneCents: group.oneEvent.oneCents, packageCents: group.oneEvent.packageCents } : null;
+  if (!usesFamily(rules, who)) return { oneCents: group.oneCents, packageCents: group.packageCents, oneEvent: single };
+  const oneCents = lower(group.oneCents, group.family?.oneCents);
+  const packageCents = group.packageCents == null ? null : lower(group.packageCents, group.family?.packageCents);
+  return {
+    oneCents, packageCents,
+    oneEvent: single && { oneCents: Math.min(single.oneCents, oneCents), packageCents: single.packageCents == null ? null : Math.min(single.packageCents, packageCents ?? single.packageCents) },
+  };
+}
+
+/** Said after a line that is at the family price, and only then. */
+const familyTag = (rules: TournamentRules, cents: number, without: number) => (cents < without ? `, ${familyPriceName(rules)}` : '');
+
 /** Each extra event they picked, with its price. The ones of an add-on are together on one line. */
 export function extraLines(rules: TournamentRules, group: TournamentGroup, who: Who, picked: string[], both = false): Array<Line & { events: string[] }> {
-  const price = rules.extraPrices[who];
+  const price = extraPriceFor(rules, who);
+  const cents = both ? price.packageCents : price.oneCents;
+  const tag = familyTag(rules, cents, both ? rules.extraPrices[who].packageCents : rules.extraPrices[who].oneCents);
   const extras = rules.events.filter(event => group.extras.includes(event.key) && picked.includes(event.key));
   const together = extras.filter(event => group.addOn?.events.includes(event.key));
   const dates = both ? ', both dates' : '';
   const lines = extras.filter(event => !together.includes(event))
-    .map(event => ({ events: [event.key], label: `Extra event: ${event.name}${dates}`, cents: both ? price.packageCents : price.oneCents }));
+    .map(event => ({ events: [event.key], label: `Extra event: ${event.name}${dates}${tag}`, cents }));
   if (together.length) {
     lines.push({ events: together.map(event => event.key), label: `Add-on: ${together.map(event => event.name).join(', ')}${dates}`, cents: both ? group.addOn!.packageCents : group.addOn!.oneCents });
   }
@@ -198,17 +258,19 @@ export function priceEntry(rules: TournamentRules, person: { who: Who; level: Le
   const both = choice.package === true;
   if (both && (!rules.package || group.packageCents == null)) throw no('no_package', 'There is no package for this group.');
 
+  const price = groupPriceFor(rules, group, person.who);
+  // What it is without the family price, to say on the line when the family price is the one they pay.
+  const plain = groupPriceFor(withFamilyPrice(rules, false), group, person.who);
+  const pack = both ? `, ${rules.package!.name}${rules.package!.jersey ? ' (free jersey)' : ''}` : '';
   // One event only: for these people that is another, lower price, whichever event it is.
-  const single = picked.length === 1 && group.oneEvent?.who.includes(person.who) && (!both || group.oneEvent.packageCents != null) ? group.oneEvent : null;
+  const single = picked.length === 1 && price.oneEvent && (!both || price.oneEvent.packageCents != null) ? price.oneEvent : null;
   if (single) {
-    const name = `${group.name}, one event`;
-    return withFee(rules, person.who, both
-      ? { label: `${name}, ${rules.package!.name}${rules.package!.jersey ? ' (free jersey)' : ''}`, cents: single.packageCents! }
-      : { label: name, cents: single.oneCents }, [], 1);
+    const cents = both ? single.packageCents! : single.oneCents;
+    return withFee(rules, person.who, { label: `${group.name}, one event${pack}${familyTag(rules, cents, both ? plain.oneEvent!.packageCents! : plain.oneEvent!.oneCents)}`, cents }, [], 1);
   }
-  return withFee(rules, person.who, both
-    ? { label: `${group.name}, ${rules.package!.name}${rules.package!.jersey ? ' (free jersey)' : ''}`, cents: group.packageCents! }
-    : { label: group.name, cents: group.oneCents }, extraLines(rules, group, person.who, picked, both), picked.length);
+  const cents = both ? price.packageCents! : price.oneCents;
+  return withFee(rules, person.who, { label: `${group.name}${pack}${familyTag(rules, cents, both ? plain.packageCents! : plain.oneCents)}`, cents },
+    extraLines(rules, group, person.who, picked, both), picked.length);
 }
 
 function withFee(rules: TournamentRules, who: Who, base: Line, extras: Array<Line & { events: string[] }>, picked: number): Price {
@@ -235,13 +297,22 @@ export function rulesView(rules: TournamentRules, groups: TournamentGroup[], who
   return {
     who,
     events: rules.events,
-    groups: groups.map(({ key, name, included, extras, oneCents, packageCents, levels, addOn, oneEvent }) => {
+    // The prices are this person's own: with the family price they are the lower ones, as priceEntry() charges them.
+    groups: groups.map(group => {
+      const { key, name, included, extras, levels, addOn } = group;
       const sold = partner && rules.package;
-      const one = oneEvent?.who.includes(who) ? { oneCents: oneEvent.oneCents, packageCents: sold ? oneEvent.packageCents : null } : null;
-      return { key, name, levels, included, extras, oneCents, packageCents: sold ? packageCents : null, addOn: addOn ?? null, oneEvent: one };
+      const { oneCents, packageCents, oneEvent } = groupPriceFor(rules, group, who);
+      const one = oneEvent ? { oneCents: oneEvent.oneCents, packageCents: sold ? oneEvent.packageCents : null } : null;
+      return {
+        key, name, levels, included, extras, oneCents, packageCents: sold ? packageCents : null, addOn: addOn ?? null, oneEvent: one,
+        // What it is for the others of the family, for a page that wants to show both.
+        ...(oneCents < group.oneCents ? { fullCents: group.oneCents } : {}), ...(sold && packageCents != null && packageCents < group.packageCents! ? { fullPackageCents: group.packageCents } : {}),
+      };
     }),
-    extraCents: rules.extraPrices[who].oneCents,
-    extraPackageCents: rules.extraPrices[who].packageCents,
+    extraCents: extraPriceFor(rules, who).oneCents,
+    extraPackageCents: extraPriceFor(rules, who).packageCents,
+    // Only there for somebody who has it.
+    ...(usesFamily(rules, who) ? { familyPrice: { name: familyPriceName(rules), from: rules.family!.from } } : {}),
     fee: collectsHere(rules) && rules.fee && rules.fee.cents > 0 && rules.fee.who.includes(who) ? { name: rules.fee.name, cents: rules.fee.cents, when: rules.fee.when, per: rules.fee.per, keep: rules.fee.keep } : null,
     package: partner && rules.package ? { ...rules.package, otherDate: partner } : null,
     payHost: rules.paidTo === 'host',
@@ -298,6 +369,7 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
     name: text(record(raw.package).name, 'Package name'), jersey: record(raw.package).jersey === true,
     sizes: record(raw.package).jersey === true ? list((record(raw.package).sizes as unknown[] || []).map(name => ({ name })), 'Jersey sizes', 20).map(row => text(row.name, 'Jersey size', 20)) : [],
   } : null;
+  const family = raw.family ? record(raw.family) : null;
   const groups = list(raw.groups, 'Groups', 12).map(row => {
     const name = text(row.name, 'Group name');
     const included = some(row.included, keys, `${name}, events in the price`, 0);
@@ -306,15 +378,25 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
     const add = row.addOn ? record(row.addOn) : null;
     const together = add ? extras.filter(key => Array.isArray(add.events) && add.events.includes(key)) : [];
     const one = row.oneEvent ? record(row.oneEvent) : null;
+    const third = family && row.family ? record(row.family) : null;
+    const oneCents = cents(row.oneCents, `${name}, price`);
+    const packageCents = pack && row.packageCents != null ? cents(row.packageCents, `${name}, package price`) : null;
+    const familyPrice = third ? {
+      oneCents: cents(third.oneCents, `${name}, family price`),
+      packageCents: packageCents != null && third.packageCents != null ? cents(third.packageCents, `${name}, family price of the package`) : null,
+    } : null;
+    if (familyPrice && (familyPrice.oneCents > oneCents || (familyPrice.packageCents ?? 0) > (packageCents ?? 0))) {
+      throw no('bad_rules', `${name}: the family price is more than the price. Make it lower, or take it out.`, 400);
+    }
     return {
       key: keyed(row.key, name), name, who: some(row.who, WHO, `${name}, who it is for`, 1), levels: some(row.levels, LEVELS, `${name}, levels`, 1), included, extras,
-      oneCents: cents(row.oneCents, `${name}, price`),
-      packageCents: pack && row.packageCents != null ? cents(row.packageCents, `${name}, package price`) : null,
+      oneCents, packageCents,
       addOn: together.length ? { events: together, oneCents: cents(add!.oneCents, `${name}, one price for the add-on`), packageCents: cents(add!.packageCents, `${name}, one price for the add-on on both dates`) } : null,
       oneEvent: one ? {
         who: some(one.who, WHO, `${name}, who pays less for one event`, 1), oneCents: cents(one.oneCents, `${name}, price for one event`),
         packageCents: pack && one.packageCents != null ? cents(one.packageCents, `${name}, package price for one event`) : null,
       } : null,
+      family: familyPrice,
     };
   });
   unique(groups.map(group => group.key), 'Groups');
@@ -325,6 +407,11 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
   });
   const fee = raw.fee ? record(raw.fee) : null;
   const levelOf = record(raw.levelOf);
+  const from = family ? (family.from == null ? 3 : family.from) : 3;
+  if (family && (typeof from !== 'number' || !Number.isInteger(from) || from < 2 || from > 9)) throw no('bad_rules', 'Family price: say from which person of a family it starts, from the 2nd to the 9th.', 400);
+  const familyExtra = family?.extra ? {
+    oneCents: cents(record(family.extra).oneCents, 'Extra event at the family price'), packageCents: cents(record(family.extra).packageCents, 'Extra event in a package at the family price'),
+  } : null;
   return {
     preset: raw.preset == null ? null : oneOf(raw.preset, PRESETS, 'Rule set'),
     events, groups, extraPrices: { adp: extra('adp'), member: extra('member'), visiting: extra('visiting') },
@@ -333,6 +420,8 @@ export function cleanRules(input: unknown, schools: readonly string[]): Tourname
       when: oneOf(fee.when, ['extras', 'always'] as const, 'When the fee is added'), per: oneOf(fee.per, ['sign_up', 'event'] as const, 'How often the fee is added'), keep: fee.keep === true,
     } : null,
     package: pack,
+    // `applied` is never taken from a page. Only the server marks one sign-up.
+    family: family ? { from: from as number, extra: familyExtra } : null,
     levelOf: Object.fromEntries(BELTS.map(belt => [belt, oneOf(levelOf[belt], ['beginner', 'intermediate', 'advanced'] as const, `${BELT_NAMES[belt]} belts`)])) as TournamentRules['levelOf'],
     paidTo: raw.paidTo == null ? null : oneOf(raw.paidTo, ['lvlup', 'host', 'ata'] as const, 'Who gets the money'),
     visitors: raw.visitors === true,
@@ -365,7 +454,9 @@ const LEADERS: AddOn = { events: CREATIVE, oneCents: 1000, packageCents: 2000 };
 /** Athlete Development with one event: what Tigers and Beginners pay. */
 const lone = (oneCents: number, packageCents: number | null): OneEvent => ({ who: ['adp'], oneCents, packageCents });
 type Row = Omit<TournamentGroup, 'addOn' | 'oneEvent' | 'packageCents'> & Partial<TournamentGroup>;
-const group = (row: Row): TournamentGroup => ({ packageCents: null, addOn: null, oneEvent: null, ...row });
+const group = (row: Row): TournamentGroup => ({ packageCents: null, addOn: null, oneEvent: null, family: null, ...row });
+/** The third person of a family, as the old system had it. */
+const third = (oneCents: number): FamilyPrice => ({ oneCents, packageCents: oneCents * 2 });
 
 const SHEET: Record<Preset, TournamentRules> = {
   intra_school: {
@@ -379,16 +470,21 @@ const SHEET: Record<Preset, TournamentRules> = {
     ],
     extraPrices: { adp: flat(0), member: flat(0), visiting: flat(0) },
     // LVLUP runs it: no fee.
-    fee: null, package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
+    // The old system had no family price for it.
+    fee: null, package: null, family: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
   invitational: {
     preset: 'invitational', events: EVENTS,
     groups: [
-      group({ key: 'tigers_beginners', name: 'Tigers & Beginners', who: EVERYBODY, levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 4000, packageCents: 8000 }),
-      group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['adp', 'member'], levels: ['tiger_leaders'], included: TRADITIONAL, extras: CREATIVE, oneCents: 4000, packageCents: 8000, addOn: LEADERS }),
-      group({ key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: SPECIAL, oneCents: 6000, packageCents: 12000, oneEvent: lone(4000, 8000) }),
+      group({ key: 'tigers_beginners', name: 'Tigers & Beginners', who: EVERYBODY, levels: ['tigers', 'beginner'], included: ['forms', 'weapons'], extras: [], oneCents: 4000, packageCents: 8000, family: third(2500) }),
+      // The add-on of the Tiger Leaders has no family price.
+      group({ key: 'tiger_leaders', name: 'Tiger Leaders', who: ['adp', 'member'], levels: ['tiger_leaders'], included: TRADITIONAL, extras: CREATIVE, oneCents: 4000, packageCents: 8000, addOn: LEADERS, family: third(2500) }),
+      group({ key: 'traditional', name: 'Traditional', who: EVERYBODY, levels: ['intermediate', 'advanced'], included: TRADITIONAL, extras: SPECIAL, oneCents: 6000, packageCents: 12000, oneEvent: lone(4000, 8000), family: third(3500) }),
     ],
     extraPrices: { adp: flat(1500), member: flat(2000), visiting: flat(2000) },
+    // The third person of a family, and everybody of that family after: $25 or $35 in place of $40 or $60, and
+    // $10 for each extra event. Twice that for the package. Never for a visiting school.
+    family: { from: 3, extra: flat(1000) },
     // LVLUP runs it, so nothing is paid to ATA's sign-up site and there is no fee. Not for visitors either.
     fee: null,
     package: { name: '2-Invitational Package', jersey: true, sizes: JERSEY_SIZES },
@@ -407,7 +503,7 @@ const SHEET: Record<Preset, TournamentRules> = {
     // because the school has paid ATA by then. No group here is for visiting schools, but staff can add a guest
     // by hand with a reason, and the school pays ATA for that guest too.
     fee: { name: 'ATA sign-up fee', cents: 500, who: EVERYBODY, when: 'always', per: 'sign_up', keep: true },
-    package: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
+    package: null, family: null, levelOf: LEVEL_OF, paidTo: 'lvlup', visitors: false, visitorSchool: null,
   },
 };
 

@@ -1680,7 +1680,7 @@
     ui.pipelineLive = null; ui.sessionsLiveLoaded = false; ui.liveSessions = null; ui.liveSessionsError = ''; ui.crmToday = null; ui.crmTodayError = '';
     ui.liveLeads = null; ui.liveLeadsTotal = 0; ui.hqLive = null; ui.liveEvents = null; ui.liveThreads = null; ui.liveBilling = null; ui.audSchool = 'all'; ui.spendSchool = '';
     ui.crmVitals = null; ui.homeRosters = {}; // the numbers and class lists of the place before, as when another school is picked
-    if (ui.center) { ui.center.open = null; ui.center.unread = 0; }
+    if (ui.center) { ui.center.open = null; ui.center.thread = null; ui.center.unread = 0; }
     if (!liveSignedIn()) return;
     if (center() && ui.tab === 'inbox') center().reload(centerCtx());
     pullForSchool();
@@ -8507,7 +8507,7 @@
   function composeFab() {
     if (liveDesk()) return ''; // it covered names and buttons. The menu, a student, a class and Messages each have their own.
     if (!can('messaging')) return '';
-    if (ui.tab === 'inbox' && ui.inboxView === 'family' && ui.center && ui.center.open) return ''; // it would cover the reply box
+    if (ui.tab === 'inbox' && (ui.inboxView === 'family' || ui.inboxView === 'history') && ui.center && ui.center.open) return ''; // it would cover the reply box
     if (ui.composeOpen) return '';
     return '<button type="button" class="compose-fab" data-act="compose-open" aria-label="Compose">' +
       composeIcon() + '<span>Compose</span></button>';
@@ -8866,17 +8866,13 @@
   /** The preview studio's log. The live desk uses CrmMessageCenter and never shows this. */
   function historyView() {
     var chCur = ui.histChannel || 'all';
-    var dirCur = ui.histDir || 'all';
-    var filtered = sampleHistory().filter(function (it) {
-      return (chCur === 'all' || it.channel === chCur) && (dirCur === 'all' || it.direction === dirCur);
-    });
+    var filtered = sampleHistory().filter(function (it) { return chCur === 'all' || it.channel === chCur; });
     function chipRow(act, cur, opts) {
       return '<div class="chips">' + opts.map(function (o) {
         return '<button type="button" class="chip' + (cur === o[0] ? ' on' : '') + '" data-act="' + act + '" data-val="' + o[0] + '" aria-pressed="' + (cur === o[0] ? 'true' : 'false') + '">' + esc(o[1]) + '</button>';
       }).join('') + '</div>';
     }
     return chipRow('hist-channel', chCur, [['all', 'Texts and emails'], ['email', 'Emails'], ['sms', 'Texts']]) +
-      chipRow('hist-dir', dirCur, [['all', 'In and out'], ['sent', 'Out'], ['received', 'In']]) +
       '<p class="lede">Sample messages for the preview studio. Nothing is sent.</p>' +
       (filtered.length ? filtered.map(histCard).join('') : '<div class="card"><p class="meta">No messages match these filters.</p></div>');
   }
@@ -12663,7 +12659,7 @@
       if (ui.tab === 'people' && ui.peopleView === 'metrics') tabHash.people = '#metrics';
       if (ui.tab === 'inbox') {
         ui.inboxView = center() ? 'history' : 'compose';
-        if (center()) { tabHash.inbox = '#messages-history'; if (ui.center) ui.center.open = null; pullInbox(); }
+        if (center()) { tabHash.inbox = '#messages-history'; if (ui.center) { ui.center.open = null; ui.center.thread = null; } pullInbox(); }
       }
       if (tabHash[ui.tab]) {
         go(tabHash[ui.tab]);
@@ -13022,7 +13018,6 @@
       return;
     }
     if (act === 'hist-channel') { ui.histChannel = el.getAttribute('data-val') || 'all'; render(); return; }
-    if (act === 'hist-dir') { ui.histDir = el.getAttribute('data-val') || 'all'; render(); return; }
     if (act === 'connect') { ui.connect = true; render(); return; }
     if (act === 'connect-off') { uiLib.setDataMode('demo'); ui.connect = false; ui.liveMembers = null; toast('ok', 'Back on Demo. The sample studio stays on this device.'); return; }
     if (act === 'clock') { clockShift(); return; }

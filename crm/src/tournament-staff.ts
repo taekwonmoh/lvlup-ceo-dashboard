@@ -5,10 +5,10 @@
  *   POST /v1/tournaments/switch                          { on }  owners only
  *   GET  /v1/events/:id/tournament                       the rules, the ready-made sets, and last time's
  *   PUT  /v1/events/:id/tournament                       { version, active, rules, partnerEventId }
- *   POST /v1/events/:id/tournament/quote                 { memberId | guest, entry?, plan? }  writes nothing
- *   POST /v1/events/:id/tournament/sign-up               { memberId | guest, entry, reason?, plan?, waitlist? }
+ *   POST /v1/events/:id/tournament/quote                 { memberId | guest, entry?, plan?, familyPrice? }  writes nothing
+ *   POST /v1/events/:id/tournament/sign-up               { memberId | guest, entry, reason?, plan?, familyPrice?, waitlist? }
  *   GET  /v1/events/:id/tournament/roster                who competes in what, and the counts
- *   POST /v1/events/:id/tournament/entries/:signUp       { entry, reason, plan?, preview? }
+ *   POST /v1/events/:id/tournament/entries/:signUp       { entry, reason, plan?, familyPrice?, preview? }
  *   POST /v1/events/:id/tournament/entries/:signUp/handled  { owedCents }  the difference on the screen was collected or given back
  *   POST /v1/events/:id/tournament/choose-by             { day }  the last day families may choose their events
  *   POST /v1/events/:id/tournament/paid/check            { list }  "Already paid, package": what every line would do. Writes nothing
@@ -20,6 +20,10 @@
  *
  * Nothing here charges or refunds. Only notice/send sends something, and only behind its switch. The price of a change is shown as a difference, and
  * a person takes it at the register or refunds it in Billing.
+ *
+ * `familyPrice`: the lower price for the third person of a family. Left out, the CRM counts (tournament-family.ts)
+ * for a new sign-up, and a change keeps what the person has. Staff can say true or false, with a reason when it is
+ * not what the CRM counts: a brother or sister on another family account, or one the old system gave it to.
  *
  * Changing the rules never changes what somebody already agreed to. A change to one sign-up is priced
  * with the rules saved with it, so only what changed makes a difference.
@@ -40,13 +44,14 @@ import {
   agree, beltLabel, beltOf, BELT_CHOICES, ROSTER_BELTS, choiceOf, dueHere, ENTRY_COLUMNS, entryFrom, entryView, lockEntries, personView, saveEntry, seatSecondDate, slimEntry, studentFacts, visitorFacts,
   type AgreedEntry, type Facts, type Partner,
 } from './tournament-entries.ts';
+import { familyPriceMoved, hasFamilyPrice } from './tournament-family.ts';
 import { costOf, differenceAfter, keepPaidFee, loadDifferences, noFeeAfterPaid, noLateFee, NO_REFUND, openNow, packageHeld, rulesForChange, tournamentMoney, type TournamentMoney } from './tournament-money.ts';
 import { noticeOn, previewNotice, sendNotice } from './tournament-notice.ts';
 import { agreePaid, checkList, guestNames, isActive, LIST_COLUMNS, lastDay, loadPrepaid, oneName, paidAsChoices, paidForOne, paidListOn, paidView, readList, sameName, saveList, saveOne, savePicks, takeOff, type Prepaid } from './tournament-paid.ts';
 import type { OutboundDeps, OutboundEnv } from './outbound.ts';
 import { loadPortalRanks } from './member-portal-rank.ts';
 import {
-  BELT_NAMES, cleanRules, JERSEY_SIZES, LEVEL_NAMES, PRESET_NAMES, PRESETS, presetRules, WHO_NAMES, type TournamentRules, type Who,
+  BELT_NAMES, cleanRules, familyPriced, familyPriceName, JERSEY_SIZES, LEVEL_NAMES, PRESET_NAMES, PRESETS, presetRules, WHO_NAMES, withFamilyPrice, type TournamentRules, type Who,
 } from './tournament-rules.ts';
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -220,15 +225,26 @@ async function personFrom(pool: SqlPool, actor: Actor, rules: TournamentRules, b
   return { memberId: null, guest, facts };
 }
 
+/** What staff said about the family price. Null: they said nothing, so the CRM counts. */
+const familyAsked = (value: unknown): boolean | null => (typeof value === 'boolean' ? value : null);
+/** For the page: does this tournament have a family price for this person, what the CRM counts, and what is used. */
+const familyWords = (rules: TournamentRules, who: Who, counted: boolean, used: boolean) =>
+  (rules.family && who !== 'visiting' ? { name: familyPriceName(rules), from: rules.family.from, counted, used } : null);
+
 async function quote(pool: SqlPool, actor: Actor, event: EventRow, body: Record<string, unknown>): Promise<Answer> {
   const saved = await activeRules(pool, event.id);
   const reason = reasonOf(body.reason);
   const person = await personFrom(pool, actor, saved.rules, body, body.plan ? reason || 'Looking at the price' : reason);
   const choice = choiceOf(body.entry);
-  const entry = choice.events.length ? agree(saved.rules, person.facts, choice, { partner: saved.partner, staff: { reason: reason || 'Looking at the price' } }) : null;
+  const counted = await hasFamilyPrice(pool, saved.rules, event.id, person.memberId, person.facts.who);
+  const family = familyAsked(body.familyPrice) ?? counted;
+  const entry = choice.events.length ? agree(saved.rules, person.facts, choice, { partner: saved.partner, staff: { reason: reason || 'Looking at the price' }, family }) : null;
   return {
     status: 200,
-    body: { person: personView({ rules: saved.rules, open: true, partner: saved.partner }, person.facts, true), price: entry && { lines: entry.lines, totalCents: entry.totalCents, paidTo: entry.paidTo }, charged: false },
+    body: {
+      person: personView({ rules: withFamilyPrice(saved.rules, family && person.facts.who !== 'visiting'), open: true, partner: saved.partner }, person.facts, true),
+      price: entry && { lines: entry.lines, totalCents: entry.totalCents, paidTo: entry.paidTo }, family: familyWords(saved.rules, person.facts.who, counted, family), charged: false,
+    },
   };
 }
 
@@ -237,8 +253,14 @@ async function signUp(input: Input, actor: Actor, event: EventRow): Promise<Answ
   const saved = await activeRules(pool, event.id);
   const reason = reasonOf(body.reason);
   const person = await personFrom(pool, actor, saved.rules, body, reason);
+  // Counted now for the price, and once more after the event is locked, right before the sign-up is saved.
+  const counted = await hasFamilyPrice(pool, saved.rules, event.id, person.memberId, person.facts.who);
+  const asked = saved.rules.family && person.facts.who !== 'visiting' ? familyAsked(body.familyPrice) : null;
+  if (asked != null && asked !== counted && !reason) {
+    throw refuse(409, 'reason_required', `That is not what the CRM counts for this family: ${counted ? 'two others are signed up, so this is the third' : 'there are not two others signed up at the usual price'}. Write a short reason to use it anyway.`);
+  }
   const entry = agree(saved.rules, person.facts, choiceOf(body.entry), {
-    partner: saved.partner, staff: { reason }, visitingSchool: person.guest?.school, birthDate: person.guest?.birthDate,
+    partner: saved.partner, staff: { reason }, visitingSchool: person.guest?.school, birthDate: person.guest?.birthDate, family: asked ?? counted,
   });
   const second = entry.package ? await loadEvent(pool, actor, saved.partner!.id) : null;
   let room = Infinity;
@@ -259,6 +281,10 @@ async function signUp(input: Input, actor: Actor, event: EventRow): Promise<Answ
         }
       },
       save: async (client, id, status) => {
+        // The event is locked here. Somebody else of the family who was added or taken off a moment ago changes the price.
+        if (asked == null && await hasFamilyPrice(client, saved.rules, event.id, person.memberId, person.facts.who) !== counted) {
+          throw familyPriceMoved('Nobody was added. Close this person, open them again, and look at the new price.');
+        }
         if (!second) return saveEntry(client, id, entry, { by: actor.email });
         if (status !== 'registered' || room < 1) {
           throw refuse(409, 'event_full', `The package needs a spot at both tournaments, and ${status !== 'registered' ? event.name : second.name} is full. Nobody was added. You can still sign them up for one.`);
@@ -293,6 +319,9 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
   const student = (await pool.query(`select member_id::text as id from event_registrations where id = $1 and event_id = $2 and member_id is not null`, [asked, event.id])).rows[0];
   const read = student ? (await studentFacts(pool, today.rules, [String(student.id)])).get(String(student.id)) : undefined;
   return withTx(pool, async client => {
+    // A first pick of events counts the family, so it waits for anybody who is signing up right now. The event
+    // comes before the sign-up, the order every other writer takes. A tournament with no family price is as before.
+    if (today.rules.family) await client.query(`select 1 from events where id = $1 for update`, [event.id]);
     const spot = (await client.query(
       `select r.id::text as id, r.member_id::text as member_id, r.status, r.source, ${MONEY_HOME} as home from event_registrations r left join members m on m.id = r.member_id left join leads l on l.id = r.lead_id where r.id = $1 and r.event_id = $2`, [asked, event.id])).rows[0];
     if (!spot || spot.status === 'cancelled') throw refuse(404, 'not_found', 'That sign-up was not found, or it was canceled.');
@@ -321,7 +350,12 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     // The first events of a sign-up that was already paid for, or that came from the old system: no fee for each
     // person shows up after it.
     const first = paid || spot.source != null ? noFeeAfterPaid(today.rules) : today.rules;
-    let after = agree(before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : first, who, choice, more);
+    // The family price somebody has stays with every later change. Only staff saying so, with the reason of this
+    // change, gives it or takes it away. Somebody with no events yet is counted now, as a new sign-up is.
+    const counted = before ? familyPriced(before.rules) : await hasFamilyPrice(client, today.rules, event.id, spot.member_id ?? null, who.who);
+    const said = familyAsked(body.familyPrice);
+    const base = before ? noLateFee(rulesForChange(before.rules, today.rules, choice), today.rules, before) : first;
+    let after = agree(base, who, choice, { ...more, ...(before && said == null ? {} : { family: said ?? counted }) });
     const earlier = (await loadDifferences(client, [paying]))(paying);
     const open = openNow(earlier, money, before && costOf(before));
     // The fee they paid. One that came with a change nobody took the money for yet is not in it.
@@ -335,7 +369,7 @@ async function change(input: Input, actor: Actor, event: EventRow): Promise<Answ
     const answer = {
       before: before && entryView(before), after: entryView(after), differenceCents: paid ? owedCents : before ? dueHere(after) - dueHere(before) : 0, owedCents, paid: !!paid, ...(held && notBackCents > 0 ? { noRefund: NO_REFUND } : {}),
       paidCents: moneyReaches(actor, event.locationId || spot.home) ? paid?.leftCents ?? 0 : null,
-      fromGymdesk: spot.source != null, bothDates: before?.package === true, charged: false,
+      fromGymdesk: spot.source != null, bothDates: before?.package === true, family: familyWords(base, who.who, counted, familyPriced(after.rules)), charged: false,
     };
     if (preview) return { status: 200, body: { ...answer, saved: false } };
     await saveEntry(client, paying, after, { by: actor.email, otherDate: row?.other_date ?? null });
