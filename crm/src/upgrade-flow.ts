@@ -25,7 +25,7 @@ import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
-import { THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
+import { prepaidDifference, THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
 
 export { IN_FORCE_SQL };
 
@@ -363,13 +363,16 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (!kind) return note;
   if (kind === 'tiger_leaders' && c.toLocationId === 'deforest') return { stop: stopWith(409, 'upgrade_not_here', WORDS.notHere) };
   if (kind === 'legacy' && !c.mayPrice) return { stop: stopWith(409, 'upgrade_manager_only', WORDS.managerOnly) };
-  // One membership for one student. A membership more than one student is on is not decided: Change membership as it was.
-  if (c.students.length !== 1) return note;
   // Standard 3x: the upgrade price starts from the Standard 2x price (upgrade-3x-base.ts). Null for every other plan.
   const threeX = kind === 'adp' || kind === 'tiger_leaders' || kind === 'merge' ? await threeXPlan(db, c.fromPlanId) : null;
+  // The owner: "3x not avail at tigers level." Nobody makes this change, no typed price gets around it,
+  // and it is asked before the rule for a shared membership so that one is refused too.
+  if (threeX && kind === 'tiger_leaders') return { stop: stopWith(409, 'three_x_no_tigers', THREE_X_WORDS.noTigers) };
+  // One membership for one student. A membership more than one student is on is not decided: Change membership as it was.
+  if (c.students.length !== 1) return note;
   if (threeX && kind === 'merge') return { stop: stopWith(409, 'three_x_merge', THREE_X_WORDS.merge(student?.name || 'This student')) };
-  // Prepaid at the 3x price: the extra for each paid period was set for a 2x student, so an owner decides.
-  if (threeX && prepaid) return { stop: stopWith(409, 'prepaid_ask_owner', WORDS.prepaidAskOwner) };
+  // Prepaid on 3x: the family pays the difference for the time left (below). The prices are this school's, so a move is an owner's.
+  if (threeX && prepaid && c.toLocationId !== threeX.locationId) return { stop: stopWith(409, 'prepaid_ask_owner', THREE_X_WORDS.prepaidSchool) };
 
   const paidInFullOn = await featureOn(db as Sql, 'upgrade_paid_in_full');
   if (prepaid && (kind === 'legacy' || kind === 'tl_to_adp' || kind === 'merge' || !paidInFullOn)) {
@@ -522,7 +525,10 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   const prepaidDues: DueDraft[] = [];
   let saveStop: Result | null = null;
   if (prepaid) {
-    const extras = UPGRADE_ADD_CENTS[kind as 'adp' | 'tiger_leaders'];
+    const set = UPGRADE_ADD_CENTS[kind as 'adp' | 'tiger_leaders'];
+    // A prepaid Standard 3x student pays the difference between ADP and 3x for each pay period left, never less than nothing.
+    const gap = threeX ? { monthly: await prepaidDifference(db, threeX, 'monthly', set.monthly), every_4_weeks: await prepaidDifference(db, threeX, 'every_4_weeks', set.every_4_weeks) } : null;
+    const extras: Record<UpgradeRhythm, number | null> = gap ? { monthly: gap.monthly?.extraCents ?? null, every_4_weeks: gap.every_4_weeks?.extraCents ?? null } : set;
     const proposed = {
       monthly: facts.paidThroughOn ? prepaidPeriodsLeft(c.effectiveOn, facts.paidThroughOn, 'monthly') : null,
       every_4_weeks: facts.paidThroughOn ? prepaidPeriodsLeft(c.effectiveOn, facts.paidThroughOn, 'every_4_weeks') : null,
@@ -534,7 +540,13 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       paidThroughOn: facts.paidThroughOn, extra: { monthly: extras.monthly, every_4_weeks: extras.every_4_weeks }, proposed,
       rhythm: picked?.rhythm ?? null, periodsLeft: picked?.periodsLeft ?? null, choice: picked?.choice ?? null,
       extraTotalCents: total, lumpCents: total == null ? null : lessFifteenCents(total), canChoose: true,
+      ...(gap ? { threeX: {
+        monthly: gap.monthly, every_4_weeks: gap.every_4_weeks,
+        message: picked && gap[picked.rhythm] ? THREE_X_WORDS.prepaidHow(dollars(gap[picked.rhythm]!.extraCents), dollars(gap[picked.rhythm]!.adpCents), dollars(gap[picked.rhythm]!.threeXCents), paysWords(picked.rhythm)) : '',
+      } } : {}),
     };
+    // The picked way of paying has no one 2x price and one 3x price at this school: nothing is guessed.
+    if (gap && picked && !gap[picked.rhythm]) return { stop: stopWith(409, 'three_x_prepaid_no_price', THREE_X_WORDS.prepaidNoPrice(oftenWords(picked.rhythm))) };
     if (ask.prepaidBad || !picked) saveStop = stopWith(409, 'prepaid_details_required', WORDS.prepaidDetails);
     if (ask.prepaidBad) return { stop: saveStop! };
     // With an end date on file, no more pay periods are sold than fit before it. More would be charged next to a bill that runs.

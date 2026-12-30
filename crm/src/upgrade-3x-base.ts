@@ -1,7 +1,9 @@
 /**
  * A Standard 3x student who upgrades. The owner, December 29, 2026: "Both should pay 279."
  *
- * The set upgrade amount (upgrade-rules.ts) goes on top of what the same student would pay on
+ * The same day: "3x not avail at tigers level." A 3x student is never upgraded to Tiger Leaders.
+ *
+ * For the Athlete Development Program, the set upgrade amount (upgrade-rules.ts) goes on top of what the same student would pay on
  * Standard 2x: same school, same way of paying, same discount on the bill. It never goes on top of
  * the 3x price. So a 3x student and a 2x student pay the same after the upgrade.
  *
@@ -31,7 +33,14 @@ export const THREE_X_WORDS = {
   school: 'This student is on Standard 3x and changes school with this upgrade. The Standard 2x price cannot be worked out. A manager types the agreed price.',
   none: 'This student is on Standard 3x. This school has no Standard 2x price for this way of paying. A manager types the agreed price.',
   many: 'This student is on Standard 3x. This school has more than one Standard 2x price for this way of paying. A manager types the agreed price.',
+  /** The owner, December 29, 2026: "3x not avail at tigers level." */
+  noTigers: 'Standard 3x is not offered at the Tiger Leaders level. A Standard 3x student cannot be upgraded to Tiger Leaders. Nothing was saved.',
   merge: (student: string) => `${student} is on Standard 3x and has an ADP add-on bill. Change the membership to Standard 2x first. Then put the two bills on one.`,
+  prepaidSchool: 'This student is prepaid on Standard 3x and changes school with this upgrade. Ask an owner how this upgrade is paid.',
+  prepaidNoPrice: (often: string) => `This school has no one Standard 2x price and one Standard 3x price for paying ${often}. The difference cannot be worked out. Count the prepaid time another way, or ask an owner.`,
+  prepaidHow: (extra: string, adp: string, three: string, often: string) => (extra === '$0.00'
+    ? `This student prepaid Standard 3x. Athlete Development is ${adp} ${often} and Standard 3x is ${three}, so there is nothing more to pay for the prepaid time.`
+    : `This student prepaid Standard 3x. Each pay period costs the difference: Athlete Development ${adp} ${often} less Standard 3x ${three} is ${extra}.`),
   /** Said on the upgrade step, next to the new tuition. */
   how: (twoXCents: string) => `This student is on Standard 3x. The upgrade price starts from the Standard 2x price, ${twoXCents}, so it is the same as for a 2x student.`,
   lower: (from: string, to: string) => `This bill goes down from ${from} to ${to}. A Standard 3x student pays the same after the upgrade as a 2x student.`,
@@ -63,17 +72,46 @@ export async function twoXBase(db: Reader, three: ThreeXPlan, bill: { toLocation
   if (!three.listed) return noBase(THREE_X_WORDS.agreed);
   // The bill is the 3x list price with the discount saved on the bill, and nothing else. Any other amount was agreed by hand.
   if (three.interval !== bill.rhythm || !(three.listCents > 0) || bill.paysCents !== applyImportedDiscount(three.listCents, bill.discountBps)) return noBase(THREE_X_WORDS.agreed);
+  const list = await listPrice(db, three, bill.rhythm, 2);
+  if (list.cents == null) return noBase(list.why === 'many' ? THREE_X_WORDS.many : THREE_X_WORDS.none);
+  return { cents: applyImportedDiscount(list.cents, bill.discountBps), listCents: list.cents, planName: list.planName, why: '' };
+}
+
+type ListPrice = { cents: number; planName: string; why: '' } | { cents: null; planName: null; why: 'none' | 'many' };
+
+/**
+ * The one price the school sells Standard for today, in this size and this way of paying, in the program of
+ * the 3x plan. The same name without the size settles it. Without one, every row must agree on the price.
+ */
+async function listPrice(db: Reader, three: ThreeXPlan, rhythm: string, perWeek: 2 | 3): Promise<ListPrice> {
   const rows = (await db.query(
     `/* upgrade-3x */ select p.name, p.amount_cents from plans p join class_access_plans c on c.name_key = public.class_name_key(p.name)
       where p.location_id = $1 and ${ON_THE_LIST} and p.interval::text = $2 and p.program::text = $3 and p.amount_cents > 0
-        and c.plan_group = 'standard' and c.per_week = 2 ${FRESH} order by p.name, p.id`,
-    [three.locationId, bill.rhythm, three.program],
+        and c.plan_group = 'standard' and c.per_week = $4 ${FRESH} order by p.name, p.id`,
+    [three.locationId, rhythm, three.program, perWeek],
   )).rows.filter(row => guessCategory(row.name) !== 'mini_tigers');
-  if (!rows.length) return noBase(THREE_X_WORDS.none);
-  // The same name without the size is the same membership in the other size. Without one, every 2x row must agree on the price.
+  if (!rows.length) return { cents: null, planName: null, why: 'none' };
   const twins = rows.filter(row => sizeless(String(row.name)) === sizeless(three.planName));
   const from = twins.length ? twins : rows;
-  if (new Set(from.map(row => Number(row.amount_cents))).size !== 1) return noBase(THREE_X_WORDS.many);
-  const listCents = Number(from[0].amount_cents);
-  return { cents: applyImportedDiscount(listCents, bill.discountBps), listCents, planName: String(from[0].name), why: '' };
+  if (new Set(from.map(row => Number(row.amount_cents))).size !== 1) return { cents: null, planName: null, why: 'many' };
+  return { cents: Number(from[0].amount_cents), planName: String(from[0].name), why: '' };
+}
+
+export type PrepaidDifference = { extraCents: number; adpCents: number; threeXCents: number; twoXCents: number };
+
+/**
+ * A prepaid Standard 3x student who moves to the Athlete Development Program. The owner, December 29, 2026:
+ * "yes, charge the difference for the time left." For one pay period that is what ADP costs (the Standard 2x
+ * price plus the set amount) less the Standard 3x price, from the prices the school sells today. Never below
+ * zero: nothing is given back. Null: the school has no one 2x price or no one 3x price for this way of paying.
+ *
+ * The list prices are used as they are, with no discount from the bill, the way the set extra of any other
+ * prepaid student is the same for every family.
+ */
+export async function prepaidDifference(db: Reader, three: ThreeXPlan, rhythm: 'monthly' | 'every_4_weeks', addCents: number): Promise<PrepaidDifference | null> {
+  const two = await listPrice(db, three, rhythm, 2);
+  const own = await listPrice(db, three, rhythm, 3);
+  if (two.cents == null || own.cents == null) return null;
+  const adpCents = two.cents + addCents;
+  return { extraCents: Math.max(0, adpCents - own.cents), adpCents, threeXCents: own.cents, twoXCents: two.cents };
 }

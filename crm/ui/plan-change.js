@@ -403,8 +403,8 @@
         // The totals are the server's, and only for the rhythm and the number it was asked about.
         var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && typeof pre.lumpCents === 'number';
         html += ask('How do we count the rest of the prepaid year?') +
-          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + money(extra.monthly) + ' each.', up.rhythm === 'monthly') +
-          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + money(extra.every_4_weeks) + ' each.', up.rhythm === 'every_4_weeks');
+          upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + (extra.monthly == null ? 'No price to count with here.' : money(extra.monthly) + ' each.'), up.rhythm === 'monthly') +
+          upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + (extra.every_4_weeks == null ? 'No price to count with here.' : money(extra.every_4_weeks) + ' each.'), up.rhythm === 'every_4_weeks');
         if (up.rhythm) {
           html += upBox(ctx, 'up-periods', 'Pay periods left', up.periods, ' inputmode="numeric" autocomplete="off" maxlength="2"') +
             p(fits != null && pre.paidThroughOn ? fits + ' whole pay periods fit before ' + day(pre.paidThroughOn) + '. Change the number if the family agreed to something else.' : 'Type how many pay periods are left.', 'meta');
@@ -414,6 +414,7 @@
               upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known ? ' ' + money(pre.extraTotalCents) + ' less 15 percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
           }
         }
+        if (live && pre.threeX && pre.threeX.message && pre.rhythm === up.rhythm) html += p(pre.threeX.message, 'meta');
         html += priceBox('Bill after the prepaid time ends') + p('A school lead or an owner takes each of these payments. Nothing is charged by itself.', 'meta');
       }
     }
