@@ -81,7 +81,9 @@ export async function isLegacyMembership(db: Reader, membershipId: string): Prom
 }
 
 export const LEGACY_PRICE_WORDS = {
-  set: `Legacy tuition is $${(LEGACY_FOUR_WEEK_CENTS / 100).toFixed(2)} every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.`,
+  // Read when it is said, not when this file loads. upgrade-rules.ts and this file reach each other through
+  // billing-plan.ts, and whichever loads first must not need the other's numbers yet.
+  get set() { return `Legacy tuition is $${(LEGACY_FOUR_WEEK_CENTS / 100).toFixed(2)} every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.`; },
   change: 'This is a Legacy membership. Only an owner changes its price. Nothing was changed.',
   askOwner: 'Only an owner sets a Legacy price that is not $299.00 every 4 weeks. Ask an owner to make this change.',
 };
