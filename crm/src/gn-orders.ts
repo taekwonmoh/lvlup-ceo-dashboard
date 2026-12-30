@@ -355,10 +355,10 @@ async function saveOrder(client: Sql, draft: Draft, plan: Plan, status: 'checkin
     const care = child.care;
     kids.set(child.ref, String((await client.query(
       `insert into gn_order_kids (order_id, n, first_name, last_name, birth_date, age, after_school_member_id, asked_kid_id, asked_member_id, allergies, no_allergies_on, emergency_name, emergency_phone, pickup, may_not,
-                                  waiver_signed_at, waiver_signer, waiver_version, waiver_text_hash)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, case when $16::text is not null then now() end, $16, $17, $18) returning id`,
+                                  waiver_signed_at, waiver_signer, waiver_version, waiver_text_hash, medical_notes)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, case when $16::text is not null then now() end, $16, $17, $18, $19) returning id`,
       [orderId, n + 1, child.first, child.last, child.birthDate, child.age, plan.afterSchool.get(child.ref) ?? null, child.kidId, child.memberId, care?.allergies ?? null, care?.noAllergies ? draft.today : null,
-        care?.emergencyName ?? null, care?.emergencyPhone ?? null, JSON.stringify(care?.pickup ?? []), JSON.stringify(care?.mayNot ?? []), waiver?.signer ?? null, waiver?.version ?? null, waiver?.hash ?? null])).rows[0].id));
+        care?.emergencyName ?? null, care?.emergencyPhone ?? null, JSON.stringify(care?.pickup ?? []), JSON.stringify(care?.mayNot ?? []), waiver?.signer ?? null, waiver?.version ?? null, waiver?.hash ?? null, care?.medicalNotes ?? null])).rows[0].id));
   }
   for (const [n, { child, session, price }] of plan.items.entries()) {
     await client.query(
@@ -534,6 +534,19 @@ async function childOnFile(client: Sql, order: CampOrder, child: Record<string, 
       [order.locationId, child.first_name, child.last_name, child.birth_date, child.age, order.buyer.name, order.buyer.phone, isPerson(order.buyer.email) ? order.buyer.email : null, order.recordedBy])).rows[0].id;
     kid = (await client.query(`${KID} where k.id = $1`, [id])).rows[0] as KidRow;
     await audit(client, { by: order.recordedBy, action: 'gn_kid_added', entity: 'gn_kid', id: String(id), locationId: order.locationId, text: 'Added this child with a booking.', more: { orderId: order.id } });
+  } else if (!kid.member_id) {
+    // A child already on file keeps staff edits. An empty parent contact is filled only when staff typed the booking with the
+    // caller on the phone. Online, anybody can type a child's name and a parent's phone number: that person's name or email
+    // never becomes the parent on file by itself (gn-told.ts). The payment keeps who paid, and staff see it there.
+    const fill: string[] = [], values: unknown[] = [kid.id], desk = order.channel === 'desk';
+    if (desk && !String(kid.parent_name ?? '').trim() && order.buyer.name) { values.push(order.buyer.name); fill.push(`parent_name = $${values.length}`); }
+    if (desk && !String(kid.parent_phone ?? '').trim() && order.buyer.phone) { values.push(order.buyer.phone); fill.push(`parent_phone = $${values.length}`); }
+    if (desk && !String(kid.parent_email ?? '').trim() && isPerson(order.buyer.email)) { values.push(order.buyer.email); fill.push(`parent_email = $${values.length}`); }
+    if (!kid.birth_date && child.birth_date) { values.push(child.birth_date); fill.push(`birth_date = $${values.length}`); }
+    if (fill.length) {
+      await client.query(`update gn_kids set ${fill.join(', ')}, parent_by = coalesce(parent_by, $${values.length + 1}), parent_at = coalesce(parent_at, clock_timestamp()), updated_at = clock_timestamp() where id = $1`, [...values, order.recordedBy]);
+      kid = (await client.query(`${KID} where k.id = $1`, [kid.id])).rows[0] as KidRow;
+    }
   }
   await client.query(`update gn_order_kids set kid_id = $2, made_kid = $3 where id = $1`, [child.id, kid.id, isNew]);
   await keepOrHold(client, kid, { ...child, kid_id: String(kid.id), made_kid: isNew }, { care: careOf(child), before: null, by: order.recordedBy, buyerName: order.buyer.name, desk: order.channel === 'desk', waivers: signaturesOf(child, order.locationId) });
