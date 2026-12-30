@@ -111,7 +111,7 @@ test('what is open: the weekday, every class day, the ages, the price, and spots
   // A camp answer is as before: its own ages and no class fields.
   const week = await addWeek();
   const camp = (await open('&kind=summer_week')).sessions.find((row: any) => row.sessionId === week);
-  assert.deepEqual([camp.minAge, camp.maxAge, camp.weekly, camp.classDates], [7, null, undefined, undefined]);
+  assert.deepEqual([camp.minAge, camp.maxAge, camp.weekly, camp.classDates], [6, null, undefined, undefined]);
 });
 
 test('paying: the class’s own price, the card fee on top, no tax, nothing off for two children, and income in classes', async () => {
@@ -310,7 +310,7 @@ test('migration 305 and its undo on a database that already has camps, prices an
     assert.deepEqual(await counts(), before, 'no record was touched');
     // This Worker on the database from before: camps answer as ever, and Movement Academy is simply off.
     assert.deepEqual((await switches()).goninjaW, { summer_week: true, no_school_day: false, parent_night_out: false, movement_academy: false });
-    assert.deepEqual((await open('')).sessions.map((row: any) => [row.sessionId, row.minAge, row.maxAge]), [[week, 7, null]]);
+    assert.deepEqual((await open('')).sessions.map((row: any) => [row.sessionId, row.minAge, row.maxAge]), [[week, 6, null]]);
     assert.equal((await roster(week)).kids.length, 1);
     // A second undo changes nothing.
     await pool.query(sql('undo/305_gn_movement_academy.sql'));

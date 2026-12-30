@@ -43,6 +43,7 @@ export const FEATURE_KEYS = [
   'message_typed_recipient',
   'message_recipient_log',
   'message_attach',
+  'price_sheet',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

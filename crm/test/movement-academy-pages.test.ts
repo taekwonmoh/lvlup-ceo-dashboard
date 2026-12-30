@@ -160,5 +160,7 @@ test('the young-child words follow the ages of the class, and the camps keep the
   assert.equal(say('Uma', '', '5', '2027-01-11', { min: 5, max: 6 }), '');
   assert.equal(say('Uma', '2018-01-01', '', '2027-01-11', { min: 5, max: 6 }), 'Uma is 9. The website books ages 5 to 6 for this class. You can add Uma here.');
   assert.equal(say('Uma', '', '5', '2027-06-14'), 'Uma is under 7. The website books from age 7. You can add Uma here.');
-  assert.deepEqual([root.CrmGnKid.agesWords({ min: 8, max: 12 }), root.CrmGnKid.agesWords({ min: 7, max: null }), root.CrmGnKid.agesWords({ min: null, max: null })], ['ages 8 to 12', 'ages 7 and up', '']);
+  assert.equal(say('Uma', '', '6', '2027-06-14', null, 6), '');
+  assert.equal(say('Uma', '', '5', '2027-06-14', null, 6), 'Uma is under 6. The website books from age 6. You can add Uma here.');
+  assert.deepEqual([root.CrmGnKid.agesWords({ min: 8, max: 12 }), root.CrmGnKid.agesWords({ min: 6, max: null }), root.CrmGnKid.agesWords({ min: null, max: null })], ['ages 8 to 12', 'ages 6 and up', '']);
 });

@@ -4,7 +4,7 @@
  *   - Nobody signs up straight into the Athlete Development Program, Tiger Leaders or Legacy. Every
  *     road that makes a membership for somebody new refuses those plans and leaves them off its list.
  *     Change membership still offers them: that is how a student is upgraded.
- *   - The Legacy price is the owner's alone: any Legacy tuition but $299.00 every 4 weeks, and any
+ *   - The Legacy price is the owner's alone: any Legacy tuition but $289.00 every 4 weeks or $299.00 a month, and any
  *     change of what a Legacy student pays.
  */
 import { after, before, beforeEach, test } from 'node:test';
@@ -172,12 +172,15 @@ const ownerOnly = (out: { status: number; body: any }, status: number, message: 
 };
 const CHANGE = 'This is a Legacy membership. Only an owner changes its price. Nothing was changed.';
 
-test('the pure rule: a new Legacy student pays the set price every 4 weeks, and a Legacy student keeps what they pay', () => {
+test('the pure rule: a new Legacy student pays the set price for their rhythm, and a Legacy student keeps what they pay', () => {
   const becomes = (newCents: number, newCadence: string) => legacyPriceNeedsOwner({ wasLegacy: false, newCents, newCadence, nowCents: 19900, nowCadence: 'every_4_weeks' });
-  assert.equal(becomes(29900, 'every_4_weeks'), false);
-  assert.equal(becomes(29899, 'every_4_weeks'), true);
-  assert.equal(becomes(29901, 'every_4_weeks'), true);
-  assert.equal(becomes(29900, 'monthly'), true);
+  assert.equal(becomes(28900, 'every_4_weeks'), false);
+  assert.equal(becomes(28899, 'every_4_weeks'), true);
+  assert.equal(becomes(28901, 'every_4_weeks'), true);
+  assert.equal(becomes(29900, 'every_4_weeks'), true, 'the monthly price on a 4-week bill');
+  assert.equal(becomes(29900, 'monthly'), false);
+  assert.equal(becomes(28900, 'monthly'), true, 'the 4-week price on a monthly bill');
+  assert.equal(becomes(14450, 'every_2_weeks'), true, 'no set price for another rhythm');
   const stays = (newCents: number, newCadence: string, nowCents: number | null = 25000) => legacyPriceNeedsOwner({ wasLegacy: true, newCents, newCadence, nowCents, nowCadence: 'every_4_weeks' });
   assert.equal(stays(25000, 'every_4_weeks'), false);
   assert.equal(stays(29900, 'every_4_weeks'), true, 'back to the set price is a change too');
@@ -242,14 +245,14 @@ test('the price of a Legacy bill: only an owner changes it on the billing schedu
   assert.equal(w.charges.length, 0);
 });
 
-test('with the upgrade step off, a move to Legacy at anything but $299.00 every 4 weeks still takes an owner', async () => {
+test('with the upgrade step off, a move to Legacy at anything but the set price still takes an owner', async () => {
   await flag('upgrade_flow', false);
   const kid = await w.kid({ name: 'Ned', cents: 19900, cadence: 'every_4_weeks', dueOn: DUE });
-  const SET = 'Legacy tuition is $299.00 every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.';
-  for (const amountCents of [25000, 31000]) ownerOnly(await change(manager, kid, { toPlanId: legacy, amountCents, preview: true }), 409, SET);
-  const set = await change(manager, kid, { toPlanId: legacy, amountCents: 29900, preview: true });
+  const SET = 'Legacy tuition is $289.00 every 4 weeks or $299.00 a month. Only an owner sets another Legacy price. Nothing was saved.';
+  for (const amountCents of [25000, 29900, 31000]) ownerOnly(await change(manager, kid, { toPlanId: legacy, amountCents, preview: true }), 409, SET);
+  const set = await change(manager, kid, { toPlanId: legacy, amountCents: 28900, preview: true });
   assert.equal(set.status, 200, JSON.stringify(set.body));
-  assert.equal(set.body.amountCents, 29900);
+  assert.equal(set.body.amountCents, 28900);
   const mine = await change(owner, kid, { toPlanId: legacy, amountCents: 25000, preview: true });
   assert.equal(mine.status, 200, JSON.stringify(mine.body));
   assert.equal(await count('membership_transfers'), 0);

@@ -85,11 +85,10 @@ export const WORDS = {
   otherRhythm: (often: string) => (often
     ? `This family pays ${often}. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.`
     : 'This bill has no rhythm on file. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.'),
-  legacyMonthly: 'This family pays monthly. Legacy tuition is set for every 4 weeks. A manager types the agreed price.',
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
   priceRight: 'Ask a manager to set a special price.',
-  legacyOwnerPrice: (cents: number) => `Legacy tuition is ${dollars(cents)} every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.`,
+  legacyOwnerPrice: (cents: number, often = 'every 4 weeks') => `Legacy tuition is ${dollars(cents)} ${often}. Only an owner sets another Legacy price. Nothing was saved.`,
   legacyOwnerTypes: 'There is no set Legacy price for this bill. Only an owner types the agreed Legacy price. Nothing was saved.',
   badAmount: 'Enter the agreed price as dollars and cents.',
   badAccess: 'Class access cannot start after the new price starts. Pick the same day or an earlier one.',
@@ -440,10 +439,10 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (merge && c.typed != null && c.typed !== merge.totalCents) return { stop: stopWith(409, 'merge_mismatch', WORDS.mergeTyped(merge.totalCents)) };
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
   // The Legacy price is the owner's alone. Any price typed that is not the set Legacy tuition, higher or lower, and any
-  // typed price where there is no set one (a monthly family), takes an owner, whoever may type other prices.
+  // typed price where there is no set one (another rhythm), takes an owner, whoever may type other prices.
   const ownerPrice = kind === 'legacy' && !isOwner(c.actor);
   if (ownerPrice && c.typed != null && c.typed !== rule) {
-    return { stop: stopWith(409, 'legacy_owner_price', rule != null ? WORDS.legacyOwnerPrice(rule) : WORDS.legacyOwnerTypes, { askOwner: true, askManager: true }) };
+    return { stop: stopWith(409, 'legacy_owner_price', rule != null ? WORDS.legacyOwnerPrice(rule, paysWords(cadence)) : WORDS.legacyOwnerTypes, { askOwner: true, askManager: true }) };
   }
   // "Owners should be able to change the monthly price, and only owners." Where the upgrade has a set price (the student's own
   // standard price plus the set amount), any other price takes an owner, whoever may type other prices. Where there is no set
@@ -456,8 +455,7 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
       : mergeWhy ? mergeWhy
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
-          : kind === 'legacy' && upgradeRhythm(cadence) === 'monthly' ? WORDS.legacyMonthly
-            : WORDS.otherRhythm(oftenWords(cadence));
+          : WORDS.otherRhythm(oftenWords(cadence));
     // For Legacy the one who types is an owner, and nobody else is asked for a price.
     const said = kind === 'legacy' ? why.replace('A manager types the agreed price.', 'An owner types the agreed price.') : why;
     return { stop: stopWith(409, 'price_required', said, { currentAmountCents: standardCents, planAmountCents: null, askManager: ownerPrice || !c.mayPrice, ...(ownerPrice ? { askOwner: true } : {}) }) };

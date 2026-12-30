@@ -6,8 +6,8 @@
  *     Leaders and Legacy are upgrades. A new student starts on a Standard membership, and is
  *     upgraded from their profile with Change membership. That road has the fee.
  *   - "Owners should be able to change the monthly price, and only owners." Legacy tuition is
- *     $299.00 every 4 weeks. Any other Legacy price, and any change of the price of a membership
- *     that is Legacy already, takes an owner.
+ *     $289.00 every 4 weeks or $299.00 a month. Any other Legacy price, and any change of the price of a
+ *     membership that is Legacy already, takes an owner.
  *
  * Neither rule is behind a switch. One place decides what an upgraded program is: the plan group in
  * class_access_plans (adp, tigers, legacy), or a plan name that says so. The upgrade step of Change
@@ -17,7 +17,7 @@ import type { Actor } from './auth.ts';
 import { cadenceOf } from './billing-plan.ts';
 import { CrmError } from './errors.ts';
 import { platformRoleOf } from './scope.ts';
-import { LEGACY_FOUR_WEEK_CENTS, upgradeRhythm } from './upgrade-rules.ts';
+import { LEGACY_CENTS, upgradeRhythm } from './upgrade-rules.ts';
 
 /** A membership named for ADP, Tiger Leaders or Legacy, the way Change membership reads a plan name (assertPlanModel). */
 export const TIER_NAME = /tiger[-\s]?leader|\blegacy\b|\badp\b|accelerated|athlete development/i;
@@ -80,17 +80,21 @@ export async function isLegacyMembership(db: Reader, membershipId: string): Prom
   return row?.legacy === true;
 }
 
+const money = (cents: number) => '$' + (cents / 100).toFixed(2);
+/** The two set Legacy prices, in words. */
+const legacySetWords = () => `${money(LEGACY_CENTS.every_4_weeks)} every 4 weeks or ${money(LEGACY_CENTS.monthly)} a month`;
+
 export const LEGACY_PRICE_WORDS = {
   // Read when it is said, not when this file loads. upgrade-rules.ts and this file reach each other through
   // billing-plan.ts, and whichever loads first must not need the other's numbers yet.
-  get set() { return `Legacy tuition is $${(LEGACY_FOUR_WEEK_CENTS / 100).toFixed(2)} every 4 weeks. Only an owner sets another Legacy price. Nothing was saved.`; },
+  get set() { return `Legacy tuition is ${legacySetWords()}. Only an owner sets another Legacy price. Nothing was saved.`; },
   change: 'This is a Legacy membership. Only an owner changes its price. Nothing was changed.',
-  askOwner: 'Only an owner sets a Legacy price that is not $299.00 every 4 weeks. Ask an owner to make this change.',
+  get askOwner() { return `Only an owner sets a Legacy price that is not ${legacySetWords()}. Ask an owner to make this change.`; },
 };
 
 /**
  * Whether this Legacy price takes an owner. A student who is Legacy already: any change of what
- * they pay or how often. A student who becomes Legacy: anything but the set price every 4 weeks.
+ * they pay or how often. A student who becomes Legacy: anything but the set price for their rhythm.
  */
 export function legacyPriceNeedsOwner(input: {
   wasLegacy: boolean; newCents: number; newCadence: unknown; nowCents: number | null; nowCadence: unknown;
@@ -100,7 +104,8 @@ export function legacyPriceNeedsOwner(input: {
     const same = input.nowCents != null && input.nowCents === input.newCents && !!rhythm(input.nowCadence) && rhythm(input.nowCadence) === rhythm(input.newCadence);
     return !same;
   }
-  return !(input.newCents === LEGACY_FOUR_WEEK_CENTS && upgradeRhythm(input.newCadence) === 'every_4_weeks');
+  const rhythm = upgradeRhythm(input.newCadence);
+  return !(rhythm && input.newCents === LEGACY_CENTS[rhythm]);
 }
 
 /** The stop for a price change on a membership that is Legacy, for anybody but an owner. */

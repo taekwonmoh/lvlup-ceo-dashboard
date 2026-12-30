@@ -9,7 +9,7 @@ import { prepaidTwelveMonthCents } from '../src/conversion-enroll.ts';
 import { addDays } from '../src/hold-proration.ts';
 import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, LEGACY_FOUR_WEEK_CENTS, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee,
-  UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS, upgradeAddCents, upgradeKind, upgradeTuitionCents, yearLumpCents, yearPayments,
+  LEGACY_CENTS, LEGACY_MONTHLY_CENTS, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS, upgradeAddCents, upgradeKind, upgradeTuitionCents, yearLumpCents, yearPayments,
 } from '../src/upgrade-rules.ts';
 
 test('the set amounts are the ones the owner gave', () => {
@@ -19,7 +19,9 @@ test('the set amounts are the ones the owner gave', () => {
     tiger_leaders: { monthly: 3000, every_4_weeks: 2500 },
     tl_to_adp: { monthly: 3000, every_4_weeks: 3000 },
   });
-  assert.deepEqual([LEGACY_FOUR_WEEK_CENTS, STAFF_FEE_DISCOUNT_MAX_CENTS, BACKGROUND_CHECK_CENTS], [29900, 10000, 5000]);
+  // Legacy: $289 every 4 weeks, $299 a month (owner, Dec 29 2026).
+  assert.deepEqual([LEGACY_FOUR_WEEK_CENTS, LEGACY_MONTHLY_CENTS, STAFF_FEE_DISCOUNT_MAX_CENTS, BACKGROUND_CHECK_CENTS], [28900, 29900, 10000, 5000]);
+  assert.deepEqual(LEGACY_CENTS, { every_4_weeks: 28900, monthly: 29900 });
 });
 
 test('which change is an upgrade', () => {
@@ -46,9 +48,14 @@ test('tuition after the upgrade is the standard price plus the set amount, and a
   assert.equal(24400, 18900 + 5500);
   assert.equal(upgradeTuitionCents('tl_to_adp', 'monthly', 21900), 24900);
   assert.equal(24900, 18900 + 6000);
-  // Legacy is $299 every 4 weeks, whatever they paid. A monthly family has no set price.
-  assert.equal(upgradeTuitionCents('legacy', 'every_4_weeks', 25400), 29900);
-  assert.equal(upgradeTuitionCents('legacy', 'monthly', 25900), null);
+  // Legacy is $289 every 4 weeks and $299 a month, whatever they paid before, also when that was more.
+  assert.equal(upgradeTuitionCents('legacy', 'every_4_weeks', 25400), 28900);
+  assert.equal(upgradeTuitionCents('legacy', 'every_4_weeks', 30500), 28900);
+  assert.equal(upgradeTuitionCents('legacy', 'monthly', 25900), 29900);
+  assert.equal(upgradeTuitionCents('legacy', 'Every 4 Weeks', 25400), 28900);
+  assert.equal(upgradeTuitionCents('legacy', 'Monthly', 25900), 29900);
+  // Every 2 weeks, weekly, 6 months, a year, or no rhythm on file: no set Legacy price. Somebody types the agreed one.
+  for (const rhythm of ['every_2_weeks', 'weekly', 'every_6_months', 'yearly', '']) assert.equal(upgradeTuitionCents('legacy', rhythm, 25400), null, rhythm);
   // The bill stores the rhythm in more than one spelling.
   assert.equal(upgradeTuitionCents('adp', 'Every 4 weeks', 19900), 25400);
   assert.equal(upgradeTuitionCents('adp', 'Monthly', 19900), 25900);

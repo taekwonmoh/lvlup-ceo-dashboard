@@ -22,6 +22,8 @@
     { id: 'inbox', group: 'Families and money', title: 'Messages', icon: 'message', tab: 'inbox', hash: '#messages', where: 'rbf', hint: 'Every text and email, in and out' },
     { id: 'pos', group: 'Families and money', title: 'Shop', icon: 'bag', tab: 'pos', hash: '#pos', where: 'rmf', hint: 'Sell an item or another charge' },
     { id: 'money', group: 'Families and money', title: 'Billing', icon: 'chart', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
+    // Only while its switch is on (tabAllowed in staff.js).
+    { id: 'prices', group: 'Families and money', title: 'Price sheet', short: 'Prices', icon: 'card', tab: 'prices', hash: '#prices', where: 'rmf', hint: 'What everything costs' },
     { id: 'floor', group: 'Families and money', title: 'Failed payments', short: 'Failed', icon: 'alert', act: 'cmd-go', tab: 'floor', hash: '#failed-payments', floor: '#failed-payments', right: 'billing', where: 'rmf', hint: 'Declined payments' },
     { id: 'leads', group: 'More', title: 'Leads', icon: 'star', act: 'member-stage', hash: '#leads', where: 'mf', hint: 'New families who asked about a program' },
     { id: 'waivers', group: 'More', title: 'Waivers', icon: 'check', tab: 'waivers', hash: '#waivers', where: 'mf', hint: 'Who signed, and who did not' },
