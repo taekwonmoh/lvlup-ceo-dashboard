@@ -85,11 +85,10 @@ export const WORDS = {
   otherRhythm: (often: string) => (often
     ? `This family pays ${often}. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.`
     : 'This bill has no rhythm on file. The set upgrade prices are for monthly and every 4 weeks. A manager types the agreed price.'),
-  legacyMonthly: 'This family pays monthly. Legacy tuition is set for every 4 weeks. A manager types the agreed price.',
   noBill: 'This student has no bill now. A manager types the agreed price.',
   laterPrice: (cents: number, on: string) => `A new price of ${dollars(cents)} starts on ${dayWords(on)}. The set upgrade price cannot be worked out. A manager types the agreed price.`,
   priceRight: 'Ask a manager to set a special price.',
-  legacyOwnerPrice: (cents: number) => `Legacy tuition is ${dollars(cents)} every 4 weeks. Only an owner sets a lower Legacy price. Nothing was saved.`,
+  legacyOwnerPrice: (cents: number, often = 'every 4 weeks') => `Legacy tuition is ${dollars(cents)} ${often}. Only an owner sets a lower Legacy price. Nothing was saved.`,
   badAmount: 'Enter the agreed price as dollars and cents.',
   badAccess: 'Class access cannot start after the new price starts. Pick the same day or an earlier one.',
   accessBeforeToday: 'Class access cannot start before today. Pick today or a later day.',
@@ -418,15 +417,14 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
   if (c.typed != null && c.typed !== rule && !c.mayPrice) throw new CrmError(403, 'price_right', WORDS.priceRight);
   // Only an owner discounts Legacy. A price typed below the set Legacy tuition is a discount, whoever may type other prices.
   if (kind === 'legacy' && rule != null && c.typed != null && c.typed < rule && !isOwner(c.actor)) {
-    return { stop: stopWith(409, 'legacy_owner_price', WORDS.legacyOwnerPrice(rule)) };
+    return { stop: stopWith(409, 'legacy_owner_price', WORDS.legacyOwnerPrice(rule, paysWords(cadence))) };
   }
   if (c.typed == null && rule == null) {
     const why = prepaid ? WORDS.prepaidPrice
       : mergeWhy ? mergeWhy
       : !now ? WORDS.noBill
         : laterPrice ? WORDS.laterPrice(Number(now.rate_2027_cents), laterOn!)
-          : kind === 'legacy' && upgradeRhythm(cadence) === 'monthly' ? WORDS.legacyMonthly
-            : WORDS.otherRhythm(oftenWords(cadence));
+          : WORDS.otherRhythm(oftenWords(cadence));
     return { stop: stopWith(409, 'price_required', why, { currentAmountCents: standardCents, planAmountCents: null, askManager: !c.mayPrice }) };
   }
   const newCents = c.typed ?? rule!;

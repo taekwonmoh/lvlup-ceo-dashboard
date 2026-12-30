@@ -5,7 +5,9 @@
  *   - Upgrade fee: Athlete Development Program $349, Tiger Leaders $349, Legacy $200. Never taxed.
  *   - Tuition after the upgrade: the student's own standard price plus a set amount. ADP is $60 more
  *     a month or $55 more every 4 weeks. Tiger Leaders is $30 more a month or $25 more every 4 weeks.
- *     A Tiger Leader who moves to ADP pays $30 more either way. Legacy is $299 every 4 weeks.
+ *     A Tiger Leader who moves to ADP pays $30 more either way.
+ *   - Legacy has its own price, whatever the student paid before: $289 every 4 weeks, or $299 a month for a
+ *     student whose bill is monthly, which is a grandfathered plan (owner, Dec 30 2026).
  *   - Any other rhythm has no set price. A manager types the agreed one.
  *   - A year is 12 payments by the month and 13 payments every 4 weeks. Paid in full is the year less 15%.
  */
@@ -18,7 +20,10 @@ export const UPGRADE_ADD_CENTS = {
   tiger_leaders: { monthly: 3000, every_4_weeks: 2500 },
   tl_to_adp: { monthly: 3000, every_4_weeks: 3000 },
 } as const;
-export const LEGACY_FOUR_WEEK_CENTS = 29900 as const;
+export const LEGACY_FOUR_WEEK_CENTS = 28900 as const;
+export const LEGACY_MONTHLY_CENTS = 29900 as const;
+/** Legacy tuition by rhythm. The upgrade step and the price sheet both read this. */
+export const LEGACY_CENTS = { every_4_weeks: LEGACY_FOUR_WEEK_CENTS, monthly: LEGACY_MONTHLY_CENTS } as const;
 export const STAFF_FEE_DISCOUNT_MAX_CENTS = 10000 as const;
 export const BACKGROUND_CHECK_CENTS = 5000 as const;
 
@@ -51,7 +56,7 @@ export function upgradeAddCents(kind: string, cadence: unknown): number | null {
 export function upgradeTuitionCents(kind: string, cadence: string, baseCents: number): number | null {
   const rhythm = upgradeRhythm(cadence);
   if (!rhythm) return null;
-  if (kind === 'legacy') return rhythm === 'every_4_weeks' ? LEGACY_FOUR_WEEK_CENTS : null;
+  if (kind === 'legacy') return LEGACY_CENTS[rhythm];
   const add = upgradeAddCents(kind, cadence);
   if (add == null || !Number.isInteger(baseCents) || baseCents <= 0) return null;
   return baseCents + add;

@@ -39,7 +39,7 @@ import { loadMerchantFee } from './pos-method.ts';
 import type { Sql } from './query.ts';
 import { presetRules } from './tournament-rules.ts';
 import {
-  LEGACY_FOUR_WEEK_CENTS, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS, yearPayments,
+  LEGACY_CENTS, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS, yearPayments,
 } from './upgrade-rules.ts';
 
 export function isPriceSheetPath(method: string, parts: string[]): boolean {
@@ -133,8 +133,8 @@ export type Upgrade = {
   kind: 'adp' | 'tiger_leaders' | 'legacy'; name: string; feeCents: number;
   /** Added to the member's own price. Null for Legacy, which has one price. */
   add: { monthlyCents: number; fourWeekCents: number } | null;
-  /** Legacy: the price every 4 weeks. */
-  fourWeekCents: number | null;
+  /** Legacy: its own price every 4 weeks, and by the month for a student whose bill is monthly. Null for the others. */
+  fourWeekCents: number | null; monthlyCents: number | null;
   /** The most any staff login may take off the fee. 0: an owner only. */
   staffOffMaxCents: number; feeOff: string;
   includes: string[];
@@ -168,7 +168,7 @@ export function lvlupMemberships(plans: PlanRow[], promos: Array<Promo & { progr
     return {
       kind, name: UPGRADE_NAMES[kind], feeCents: UPGRADE_FEE_CENTS[kind],
       add: kind === 'legacy' ? null : { monthlyCents: UPGRADE_ADD_CENTS[kind].monthly, fourWeekCents: UPGRADE_ADD_CENTS[kind].every_4_weeks },
-      fourWeekCents: kind === 'legacy' ? LEGACY_FOUR_WEEK_CENTS : null,
+      fourWeekCents: kind === 'legacy' ? LEGACY_CENTS.every_4_weeks : null, monthlyCents: kind === 'legacy' ? LEGACY_CENTS.monthly : null,
       staffOffMaxCents: staff ? STAFF_FEE_DISCOUNT_MAX_CENTS : 0,
       feeOff: staff ? 'Any staff' : 'An owner only',
       includes: includesOf(bucket, null, true), forSale: of(bucket),
@@ -203,10 +203,11 @@ export function lvlupChecks(rows: PlanRow[]): string[] {
   const fourWeek = (list: Membership[]) => list.flatMap(one => one.ways).filter(way => way.interval === 'every_4_weeks');
   const base = sheet.standard.ways.find(way => way.interval === 'every_4_weeks')?.cells[0]?.[0];
   for (const up of sheet.upgrades) {
+    for (const way of up.forSale.flatMap(one => one.ways)) {
+      const set = up.kind === 'legacy' && (way.interval === 'every_4_weeks' || way.interval === 'monthly') ? LEGACY_CENTS[way.interval] : null;
+      if (set != null && way.cents !== set) out.push(`Legacy: the catalog sells "${way.planName}" at ${usd(way.cents)} ${way.pays}. The upgrade step sets ${usd(set)}.`);
+    }
     for (const way of fourWeek(up.forSale)) {
-      if (up.kind === 'legacy' && way.cents !== LEGACY_FOUR_WEEK_CENTS) {
-        out.push(`Legacy: the catalog sells "${way.planName}" at ${usd(way.cents)} every 4 weeks. The upgrade step sets ${usd(LEGACY_FOUR_WEEK_CENTS)}.`);
-      }
       if (up.add && base && way.cents !== base.cents + up.add.fourWeekCents) {
         out.push(`${up.name}: the catalog sells "${way.planName}" at ${usd(way.cents)} every 4 weeks. ${sheet.standard.sizes[0].name} plus ${usd(up.add.fourWeekCents)} is ${usd(base.cents + up.add.fourWeekCents)}.`);
       }

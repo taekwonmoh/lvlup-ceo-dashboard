@@ -100,7 +100,8 @@
     var then = up.add
       ? '<div class="ps-row"><span class="ps-what">Every 4 weeks</span><span class="ps-amt"><strong>Their price + ' + esc(usd(up.add.fourWeekCents)) + '</strong></span></div>' +
         '<div class="ps-row"><span class="ps-what">Monthly</span><span class="ps-amt"><strong>Their price + ' + esc(usd(up.add.monthlyCents)) + '</strong></span></div>'
-      : '<div class="ps-row"><span class="ps-what">Every 4 weeks</span><span class="ps-amt"><strong>' + esc(usd(up.fourWeekCents)) + '</strong></span></div>';
+      : '<div class="ps-row"><span class="ps-what">Every 4 weeks</span><span class="ps-amt"><strong>' + esc(usd(up.fourWeekCents)) + '</strong></span></div>' +
+        (up.monthlyCents != null ? '<div class="ps-row"><span class="ps-what">Monthly<span class="ps-fine">A student on a grandfathered monthly plan</span></span><span class="ps-amt"><strong>' + esc(usd(up.monthlyCents)) + '</strong></span></div>' : '');
     var offWords = up.staffOffMaxCents ? 'Any staff can take up to ' + usd(up.staffOffMaxCents) + ' off the fee. More than that: an owner.' : 'Only an owner can take money off the fee.';
     var promos = up.promos.map(function (promo) {
       var parts = [];

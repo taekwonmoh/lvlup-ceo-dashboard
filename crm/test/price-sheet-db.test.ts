@@ -8,6 +8,7 @@ import pg from 'pg';
 import { signToken } from '../src/auth.ts';
 import { FEATURE_KEYS } from '../src/feature-flags.ts';
 import { migrate } from '../src/migrate.ts';
+import { LEGACY_CENTS, upgradeTuitionCents } from '../src/upgrade-rules.ts';
 import { handleWorkerRequest } from '../worker/src/app.ts';
 import { bootstrapDatabase } from './bootstrap.ts';
 
@@ -156,7 +157,10 @@ test('upgrades are the amounts the upgrade step charges, with who may take money
   const by = Object.fromEntries(body.lvlup.upgrades.map((up: any) => [up.kind, up]));
   assert.deepEqual([by.adp.feeCents, by.adp.add, by.adp.staffOffMaxCents], [34900, { monthlyCents: 6000, fourWeekCents: 5500 }, 10000]);
   assert.deepEqual([by.tiger_leaders.feeCents, by.tiger_leaders.add, by.tiger_leaders.staffOffMaxCents], [34900, { monthlyCents: 3000, fourWeekCents: 2500 }, 10000]);
-  assert.deepEqual([by.legacy.feeCents, by.legacy.add, by.legacy.fourWeekCents, by.legacy.staffOffMaxCents, by.legacy.feeOff], [20000, null, 29900, 0, 'An owner only']);
+  // Legacy has its own price for each rhythm, the same two the upgrade step charges.
+  assert.deepEqual([by.legacy.fourWeekCents, by.legacy.monthlyCents], [LEGACY_CENTS.every_4_weeks, LEGACY_CENTS.monthly]);
+  assert.deepEqual([upgradeTuitionCents('legacy', 'every_4_weeks', 22400), upgradeTuitionCents('legacy', 'monthly', 18900)], [28900, 29900]);
+  assert.deepEqual([by.legacy.feeCents, by.legacy.add, by.legacy.fourWeekCents, by.legacy.monthlyCents, by.legacy.staffOffMaxCents, by.legacy.feeOff], [20000, null, 28900, 29900, 0, 'An owner only']);
   assert.equal(by.adp.forSale[0].ways[0].cents, 27900);
   assert.deepEqual(by.adp.promos, []);
 });
@@ -207,7 +211,10 @@ test('the family discount, the intro credit, the card fee and the calendar come 
 test('what does not match is said to a login that sees money, and to nobody else', async () => {
   assert.deepEqual((await sheet('waunakee')).body.lvlup.checks, []);
   const { checks } = (await sheet('waunakee', { owner: true })).body.lvlup;
-  assert.ok(checks.some((line: string) => /Legacy: the catalog sells "2027 Legacy" at \$289 every 4 weeks\. The upgrade step sets \$299\./.test(line)), checks.join('\n'));
+  assert.ok(!checks.some((line: string) => /^Legacy/.test(line)), 'the catalog and the upgrade step agree on $289: ' + checks.join('\n'));
+  await pool.query(`update plans set amount_cents = 29900 where location_id = 'waunakee' and name = '2027 Legacy'`);
+  assert.ok((await sheet('waunakee', { owner: true })).body.lvlup.checks.some((line: string) => /Legacy: the catalog sells "2027 Legacy" at \$299 every 4 weeks\. The upgrade step sets \$289\./.test(line)));
+  await pool.query(`update plans set amount_cents = 28900 where location_id = 'waunakee' and name = '2027 Legacy'`);
   assert.ok(checks.some((line: string) => /family enrollment.*10% off the 2nd child and 20% off the 3rd/.test(line)));
   assert.ok(!checks.some((line: string) => /Athlete Development: the catalog/.test(line)), 'ADP is Standard 2x plus $55');
   await pool.query(`update family_discount_rules set percent_off = 25 where location_id = 'waunakee'`);
