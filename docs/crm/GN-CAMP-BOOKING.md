@@ -21,11 +21,38 @@ Code: `crm/src/gn-orders.ts` (money), `gn-book.ts` (website), `gn-booking-staff.
 | Money back, Summer Camp | All of it, card fee too, when the child is taken off **14 or more days** before the first day (Central calendar days, 14 counts). After that no money back, and the family can move to another week. A child who was moved less than 14 days before has no refund later |
 | Money back, No School Day Camp and Parent Night Out | All of it, card fee too, when the child is taken off **24 hours or more before the start time** (Central, also over a clock change). With less than 24 hours: no money, and one **free credit** for another date of the same program. After the start: nothing, unless a manager gives it. When the start time is not set, the hours count from midnight at the start of that day, and staff read that |
 | Money back, always | When we cancel, all of it. Staff press the refund. It never happens by itself. The child is taken off first, and the money comes off that child's own line. One function answers all of this for every page: `owedBack` in `gn-prices.ts`. It is also so for a child who was taken off **earlier** and got nothing or a credit: when we cancel that date later, see "We canceled a date" |
-| Ages | 7 to 17 for all three. The website refuses a younger child and says to call or text. Any staff login with the desk can add a younger child by hand, at the usual or the After School price. Children from GymDesk keep their places |
+| Ages | Summer Camp is 6 to 17. No School Day Camp and Parent Night Out stay 7 to 17. The website refuses a younger child and says to call or text. Any staff login with the desk can add a younger child by hand, at the usual or the After School price. Children from GymDesk keep their places. The youngest age is `MIN_AGE` in `gn-prices.ts`. A date with its own `gn_sessions.min_age` keeps that age; camp dates are saved with that column empty, so the program age is the one that counts. After School is a different sign-up and keeps its own ages (4 to 17). If a Summer Camp row was given `min_age` 7 by hand, see "Summer Camp from age 6" below before the new Worker goes live |
 | Passes | None are sold. The ones that were sold are honored by the GymDesk load |
 | Dates | Parent Night Out Feb 13, Apr 10, Apr 30, and Aug 7, at both locations. No school days in Waunakee only. Start times of the nights, and all end times, are not known yet: every page says "Time to be announced" or "End time to be announced" |
 | An answer nobody knows | The payment is "being checked". The spots are kept, and the card is never charged again |
 | Website booking closes | When the first day starts. Staff can book for a caller until the camp is over |
+
+## Summer Camp from age 6
+
+The live booking page reads `minAge` from `GET /v1/public/camp-booking/open`. It does not keep its own youngest age. Deploying the Worker is what lets a 6-year-old through, at Waunakee and at Verona.
+
+Look first. This only reads:
+
+```sql
+select location_id, kind, min_age, max_age, count(*) as n
+from gn_sessions
+where kind = 'summer_week'
+group by 1, 2, 3, 4
+order by 1, 2, 3, 4;
+```
+
+Camp weeks are saved with `min_age` empty. If every Summer Camp row is empty, nothing is written to the database. If a Summer Camp row has `min_age` 7, that row keeps 7 after the Worker deploy, because a date's own age wins over the program age. Then, and only then, run this by hand in the SQL editor. **Never `npm run migrate` on production.**
+
+```sql
+begin;
+set local role crm_owner;
+update gn_sessions
+   set min_age = null, updated_at = clock_timestamp()
+ where kind = 'summer_week' and min_age = 7;
+commit;
+```
+
+Leave No School Day Camp, Parent Night Out, Movement Academy, and After School as they are.
 
 ## Movement Academy: weekly classes
 
@@ -87,7 +114,7 @@ The website keeps its maintenance notice for each program that is not `true` her
 ```json
 {
   "on": true, "locationId": "goninjaW", "school": "Waunakee", "today": "2027-01-04",
-  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 7, "maxAge": 17, "refundWords": "...",
+  "programs": [{ "kind": "summer_week", "name": "Summer Camp", "on": true, "minAge": 6, "maxAge": 17, "refundWords": "...",
     "early": [{ "until": "2027-02-28", "percentOff": 10, "words": "10% off through Feb 28, 2027" }],
     "goodToKnow": ["..."] }],
   "sessions": [{ "sessionId": "uuid", "kind": "summer_week", "name": "Summer Camp Week 1", "when": "Jun 14 to Jun 18, 2027",
