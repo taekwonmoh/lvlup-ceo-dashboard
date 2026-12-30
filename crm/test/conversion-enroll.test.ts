@@ -164,6 +164,8 @@ function makeMock(seed: { leads?: Row[]; plans?: Row[]; enrollments?: Row[] } = 
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
 
@@ -672,6 +674,8 @@ test('plain convertTrial still creates a member with NO billing and charged:fals
     // The same-day intro credit is off here. It has its own file, intro-credit-db.test.ts.
     if (q.startsWith('select is_on, amount_cents from intro_credit_settings')) return { rows: [], rowCount: 0 };
     if (/payment_splits|payer_payment_methods/.test(sql)) return { rows: [], rowCount: 0 }; // no split payments here
+    // The age rule for Standard 3x reads the plan's name. No plan here is 3x.
+    if (sql.includes('/* three-x-age */')) return { rows: [], rowCount: 0 };
     throw new Error('unexpected sql: ' + sql);
   };
   const client = { query, release: () => {} };

@@ -10,6 +10,7 @@
  * so SMS_DELIVERY_ENABLED and OUTBOUND_MODE (including redirect) apply unchanged.
  * Nothing here charges a card.
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { codeToKeep } from './family-referrals.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
@@ -283,6 +284,8 @@ export async function publicEnrollComplete(
   if (!guardian.first || !guardian.last) throw new CrmError(400, 'bad_guardian', 'Enter your first and last name.');
   if (!child.first) throw new CrmError(400, 'bad_student', 'Enter the student’s name.');
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CrmError(400, 'bad_email', 'Enter a valid email.');
+  // A request staff finish. A birthday typed here that says under 8 stops a Standard 3x link now.
+  await assertThreeXAge(pool as unknown as Sql, { planId: isUuid(claims.plan) ? claims.plan : null, students: [{ name: child.first, birthDate: birthDay(body.birthDate) || null }], audience: 'family', noBirth: 'allow' });
   await saveEnrollmentRequest(pool as unknown as Sql, {
     locationId: claims.school, planId: isUuid(claims.plan) ? claims.plan : null, term: 'monthly', leadId: claims.leadId,
     guardian: { ...guardian, email, phone: normalizeDeliveryAddress(body.phone) },

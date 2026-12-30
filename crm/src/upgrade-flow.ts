@@ -25,7 +25,7 @@ import {
   BACKGROUND_CHECK_CENTS, feeDiscountAllowed, lessFifteenCents, prepaidPeriodsLeft, STAFF_FEE_DISCOUNT_MAX_CENTS, staffMayDiscountFee, UPGRADE_ADD_CENTS, UPGRADE_FEE_CENTS,
   IN_FORCE_SQL, upgradeKind, upgradeRhythm, upgradeTuitionCents, yearPayments, type UpgradeRhythm,
 } from './upgrade-rules.ts';
-import { prepaidDifference, THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
+import { lessBps, prepaidDifference, prepaidTermOff, THREE_X_WORDS, threeXPlan, twoXBase } from './upgrade-3x-base.ts';
 
 export { IN_FORCE_SQL };
 
@@ -536,12 +536,17 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     const picked = ask.prepaid;
     const extra = picked ? extras[picked.rhythm] : null;
     const total = picked && extra != null ? picked.periodsLeft * extra : null;
+    // All at once: less 15 percent. For a prepaid Standard 3x student, less the discount of the term they prepaid, 10 percent for 6 months and 15 for 12.
+    const termOff = threeX ? prepaidTermOff(threeX) : null;
+    const lumpOf = (cents: number): number | null => (!threeX ? lessFifteenCents(cents) : termOff ? lessBps(cents, termOff.bps) : null);
     prepaidBlock = {
       paidThroughOn: facts.paidThroughOn, extra: { monthly: extras.monthly, every_4_weeks: extras.every_4_weeks }, proposed,
       rhythm: picked?.rhythm ?? null, periodsLeft: picked?.periodsLeft ?? null, choice: picked?.choice ?? null,
-      extraTotalCents: total, lumpCents: total == null ? null : lessFifteenCents(total), canChoose: true,
+      extraTotalCents: total, lumpCents: total == null ? null : lumpOf(total), canChoose: true,
       ...(gap ? { threeX: {
         monthly: gap.monthly, every_4_weeks: gap.every_4_weeks,
+        /** The prepaid term the plan names and its discount, for paying all at once. Null: the plan does not say. */
+        termMonths: termOff?.months ?? null, lumpPercent: termOff ? termOff.bps / 100 : null,
         message: picked && gap[picked.rhythm] ? THREE_X_WORDS.prepaidHow(dollars(gap[picked.rhythm]!.extraCents), dollars(gap[picked.rhythm]!.adpCents), dollars(gap[picked.rhythm]!.threeXCents), paysWords(picked.rhythm)) : '',
       } } : {}),
     };
@@ -552,8 +557,10 @@ export async function planUpgrade(db: Reader, c: FlowContext): Promise<FlowAnswe
     // With an end date on file, no more pay periods are sold than fit before it. More would be charged next to a bill that runs.
     const fits = picked ? proposed[picked.rhythm] : null;
     if (picked && fits != null && picked.periodsLeft > fits) return { stop: stopWith(409, 'prepaid_too_many', WORDS.prepaidTooMany(fits, facts.paidThroughOn!)) };
-    if (picked && extra != null && picked.periodsLeft > 0) {
-      if (picked.choice === 'lump') prepaidDues.push({ kind: 'prepaid_lump', seq: 1, of: 1, dueOn: c.today, amountCents: lessFifteenCents(picked.periodsLeft * extra) });
+    if (picked && extra != null && extra > 0 && picked.periodsLeft > 0) {
+      const lump = picked.choice === 'lump' ? lumpOf(picked.periodsLeft * extra) : null;
+      if (picked.choice === 'lump' && lump == null) return { stop: stopWith(409, 'three_x_prepaid_no_term', THREE_X_WORDS.prepaidNoTerm) };
+      if (picked.choice === 'lump') prepaidDues.push({ kind: 'prepaid_lump', seq: 1, of: 1, dueOn: c.today, amountCents: lump! });
       else {
         for (let k = 0; k < picked.periodsLeft; k += 1) {
           const dueOn = k === 0 ? c.effectiveOn : stepBill(c.effectiveOn, picked.rhythm, null, k)!;

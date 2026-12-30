@@ -13,6 +13,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chicagoToday } from '../src/dates.ts';
+import { THREE_X_AGE_WORDS } from '../src/three-x-age.ts';
 import { THREE_X_WORDS, threeXPlan, twoXBase } from '../src/upgrade-3x-base.ts';
 import { WORDS } from '../src/upgrade-flow.ts';
 import { UPGRADE_ADD_CENTS } from '../src/upgrade-rules.ts';
@@ -237,10 +238,18 @@ test('a prepaid 3x student to ADP pays the difference for the time left, never l
   await w.pool.query(`update crm_feature_flags set enabled = true where key = 'upgrade_paid_in_full'`);
   const through = plus(120);
   const next = new Date(Date.parse(through) + 86400000).toISOString().slice(0, 10);
-  const a = await kid3('waunakee', { dueOn: next });
+  // Three 3x students: one prepaid 6 months, one 12 months, and one whose plan does not say. And a 2x student.
+  const SIX = THREE + ' - 6 months prepaid';
+  const YEAR = THREE + ' - 12 months prepaid';
+  await group(SIX, 'standard', 3);
+  await group(YEAR, 'standard', 3);
+  const a = await w.kid({ planName: SIX, cents: 150000, cadence: 'every_6_months', dueOn: next });
+  const year = await w.kid({ planName: YEAR, cents: 290000, cadence: 'yearly', dueOn: next });
+  const bare = await kid3('waunakee', { dueOn: next });
   const b = await kid2('waunakee', { dueOn: next });
-  await w.pool.query(`update memberships set prepaid = true, paid_through_on = $2::date where id = any($1::uuid[])`, [[a.membership, b.membership], through]);
-  await w.pool.query(`update imported_billing_schedules set paid_through_on = $2::date where id = any($1::uuid[])`, [[a.schedule, b.schedule], through]);
+  const all = [a, year, bare, b];
+  await w.pool.query(`update memberships set prepaid = true, paid_through_on = $2::date where id = any($1::uuid[])`, [all.map(kid => kid.membership), through]);
+  await w.pool.query(`update imported_billing_schedules set paid_through_on = $2::date where id = any($1::uuid[])`, [all.map(kid => kid.schedule), through]);
   const [two, three] = PRICES.waunakee;
   const add = UPGRADE_ADD_CENTS.adp.every_4_weeks;
   const price3 = (cents: number) => w.pool.query(`update plans set amount_cents = $1 where location_id = 'waunakee' and name = $2 and interval = 'every_4_weeks'`, [cents, THREE]);
@@ -264,13 +273,23 @@ test('a prepaid 3x student to ADP pays the difference for the time left, never l
   for (const who of [manager, owner]) {
     const seen = ok(await ask(who, a, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } })).upgrade;
     assert.deepEqual(seen.prepaid.extra, { monthly: null, every_4_weeks: 1000 });
-    // All at once is less 15 percent, as for every prepaid upgrade: 4 x $10.00 = $40.00, then $34.00.
-    assert.deepEqual([seen.prepaid.extraTotalCents, seen.prepaid.lumpCents], [4000, 3400]);
+    // All at once is less the discount they prepaid for. 6 months is 10 percent: 4 x $10.00 = $40.00, then $36.00.
+    assert.deepEqual([seen.prepaid.extraTotalCents, seen.prepaid.lumpCents, seen.prepaid.threeX.termMonths, seen.prepaid.threeX.lumpPercent], [4000, 3600, 6, 10]);
     assert.equal(seen.prepaid.threeX.message, THREE_X_WORDS.prepaidHow('$10.00', money(two + add), money(three - 1000), 'every 4 weeks'));
     // The upgrade fee is the same fee.
     assert.deepEqual([seen.fee.listCents, seen.fee.dueCents], [34900, 34900]);
   }
   stop(await ask(manager, a, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 5, choice: 'extra' } }), 'prepaid_too_many');
+  // 12 months is 15 percent: $40.00, then $34.00.
+  const twelve = ok(await ask(manager, year, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } })).upgrade.prepaid;
+  assert.deepEqual([twelve.extraTotalCents, twelve.lumpCents, twelve.threeX.termMonths, twelve.threeX.lumpPercent], [4000, 3400, 12, 15]);
+  // A plan that does not say 6 or 12 months: all at once is not worked out, and each pay period still is.
+  const unsure = ok(await ask(manager, bare, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'extra' } })).upgrade.prepaid;
+  assert.deepEqual([unsure.extraTotalCents, unsure.lumpCents, unsure.threeX.termMonths], [4000, null, null]);
+  stop(await ask(manager, bare, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } }), 'three_x_prepaid_no_term', THREE_X_WORDS.prepaidNoTerm);
+  // The 2x prepaid student keeps 15 percent for all at once, whatever the term: 4 x $55.00 = $220.00, then $187.00.
+  const old = ok(await ask(manager, b, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } })).upgrade.prepaid;
+  assert.deepEqual([old.extraTotalCents, old.lumpCents], [22000, 18700]);
 
   // The 2x prepaid student pays the set extra, as before, and is told nothing about sizes.
   const plain = ok(await ask(manager, b)).upgrade.prepaid;
@@ -280,6 +299,10 @@ test('a prepaid 3x student to ADP pays the difference for the time left, never l
   await price3(two + add + 2000);
   const over = ok(await ask(manager, a, { prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } })).upgrade.prepaid;
   assert.deepEqual([over.extra.every_4_weeks, over.extraTotalCents, over.lumpCents], [0, 0, 0]);
+  // Saved with nothing more to pay: the fee is the only payment, and no payment of $0.00 is made.
+  ok(await ask(manager, year, { agreed: true, prepaid: { rhythm: 'every_4_weeks', periodsLeft: 4, choice: 'lump' } }, {}));
+  assert.deepEqual((await w.pool.query(`select d.kind, d.amount_cents from membership_upgrade_dues d join membership_upgrades u on u.id = d.upgrade_id where u.membership_id = $1`, [year.membership])).rows
+    .map(due => [due.kind, Number(due.amount_cents)]), [['fee', 34900]]);
 
   // Saved: four payments of $10.00 to take, one every 4 weeks, and the fee. Nothing is charged by itself.
   await price3(three - 1000);
@@ -403,13 +426,49 @@ test('a change that is not an upgrade takes the catalog price: 3x to 2x, 2x to 3
   const down = ok(await change(manager, a, { toPlanId: await id(TWO), preview: true }));
   assert.deepEqual([down.amountCents, down.nowCents, down.upgrade ?? null], [22400, 27900, null]);
   const b = await kid2('waunakee');
+  await w.pool.query(`update members set birth_date = '2010-03-04' where id = any($1::uuid[])`, [[b.member]]);
   const up = await change(manager, b, { toPlanId: await id(THREE), preview: true });
   assert.deepEqual([up.body.error?.code, up.body.currentAmountCents, up.body.planAmountCents], ['price_required', 22400, 27900], JSON.stringify(up.body));
   const c = await w.kid({ planName: '2027 Athlete Development Program', cents: 27900, cadence: 'every_4_weeks', dueOn: DUE });
+  await w.pool.query(`update members set birth_date = '2010-03-04' where id = $1`, [c.member]);
   for (const [name, cents] of [[TWO, 22400], [THREE, 27900]] as const) {
     const back = await change(owner, c, { toPlanId: await id(name), amountCents: cents, preview: true });
     assert.deepEqual([back.status, back.body.amountCents, back.body.upgrade ?? null], [200, cents, null], name + ' ' + JSON.stringify(back.body).slice(0, 300));
   }
+});
+
+test('Change membership: a student under 8 is never moved to Standard 3x, with the upgrade step on or off, and one with no birth date waits for it', async () => {
+  const id = async (name: string) => (await w.one(`select id::text as id from plans where location_id = 'waunakee' and name = $1 and interval = 'every_4_weeks'`, [name])).id as string;
+  const years = (n: number, days = 0) => { const d = new Date(TODAY + 'T00:00:00Z'); d.setUTCFullYear(d.getUTCFullYear() - n); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+  const bornOn = (kid: Kid, day: string | null) => w.pool.query(`update members set birth_date = $2::date where id = $1`, [kid.member, day]);
+  const refused = (out: { status: number; body: any }, message: string) => assert.deepEqual([out.status, out.body.error?.code, out.body.error?.message], [409, 'three_x_age', message], JSON.stringify(out.body));
+  const three = await id(THREE);
+  for (const flowOn of [true, false]) {
+    await w.pool.query(`update crm_feature_flags set enabled = $1 where key = 'upgrade_flow'`, [flowOn]);
+    const young = await kid2('waunakee', { name: 'Ana' });
+    await bornOn(young, years(8, 1));
+    for (const who of [desk, manager, owner]) {
+      refused(await change(who, young, { toPlanId: three, preview: true }), THREE_X_AGE_WORDS.staff('Ana Sample'));
+      refused(await change(who, young, { toPlanId: three, amountCents: 27900 }), THREE_X_AGE_WORDS.staff('Ana Sample'));
+    }
+    assert.equal(Number((await bill(young)).amount_cents), 22400);
+    // A Tiger Leader under 8 is not moved to 3x either.
+    const leader = await w.kid({ name: 'Bea', planName: '2027 Tiger Leaders', cents: 24900, cadence: 'every_4_weeks', dueOn: DUE });
+    await bornOn(leader, years(6));
+    refused(await change(owner, leader, { toPlanId: three, amountCents: 27900, preview: true }), THREE_X_AGE_WORDS.staff('Bea Sample'));
+    // No birth date on file: refused until somebody adds it.
+    const unknown = await kid2('waunakee', { name: 'Cal' });
+    refused(await change(owner, unknown, { toPlanId: three, amountCents: 27900, preview: true }), THREE_X_AGE_WORDS.staffNoBirth('Cal Sample'));
+    // 8 today: the change goes on as it always did.
+    await bornOn(unknown, years(8));
+    const out = await change(owner, unknown, { toPlanId: three, amountCents: 27900, preview: true });
+    assert.deepEqual([out.status, out.body.amountCents], [200, 27900], JSON.stringify(out.body));
+    // A young student already on 3x keeps it, and can still leave it for 2x.
+    const onIt = await kid3('waunakee', { name: 'Dee' });
+    await bornOn(onIt, years(6));
+    assert.equal(ok(await change(manager, onIt, { toPlanId: await id(TWO), preview: true })).amountCents, 22400);
+  }
+  assert.equal(Number((await w.one(`select count(*)::int as n from membership_transfers`)).n), 0);
 });
 
 test('the two reads on their own: only a Standard plan with 3 classes a week is 3x', async () => {

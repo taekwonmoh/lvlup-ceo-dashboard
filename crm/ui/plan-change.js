@@ -401,7 +401,7 @@
         var fits = pre.proposed && up.rhythm ? pre.proposed[up.rhythm] : null;
         var count = periodsOf(up);
         // The totals are the server's, and only for the rhythm and the number it was asked about.
-        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && typeof pre.lumpCents === 'number';
+        var known = live && pre.rhythm === up.rhythm && pre.periodsLeft === count && typeof pre.extraTotalCents === 'number' && (typeof pre.lumpCents === 'number' || !!pre.threeX);
         html += ask('How do we count the rest of the prepaid year?') +
           upPick(ctx, 'up-rhythm', 'monthly', 'By month. 12 payments a year. ' + (extra.monthly == null ? 'No price to count with here.' : money(extra.monthly) + ' each.'), up.rhythm === 'monthly') +
           upPick(ctx, 'up-rhythm', 'every_4_weeks', 'Every 4 weeks. 13 payments a year. ' + (extra.every_4_weeks == null ? 'No price to count with here.' : money(extra.every_4_weeks) + ' each.'), up.rhythm === 'every_4_weeks');
@@ -411,7 +411,7 @@
           if (count !== null) {
             html += ask('How does the family pay the extra?') +
               upPick(ctx, 'up-choice', 'extra', 'Each pay period.' + (known ? ' ' + count + ' payments of ' + money(extra[up.rhythm]) + '. Total ' + money(pre.extraTotalCents) + '.' : ''), up.choice === 'extra') +
-              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known ? ' ' + money(pre.extraTotalCents) + ' less 15 percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
+              upPick(ctx, 'up-choice', 'lump', 'All at once.' + (known && typeof pre.lumpCents === 'number' ? ' ' + money(pre.extraTotalCents) + ' less ' + (pre.threeX && pre.threeX.lumpPercent ? pre.threeX.lumpPercent : 15) + ' percent is ' + money(pre.lumpCents) + '.' : ''), up.choice === 'lump');
           }
         }
         if (live && pre.threeX && pre.threeX.message && pre.rhythm === up.rhythm) html += p(pre.threeX.message, 'meta');

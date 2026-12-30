@@ -41,6 +41,7 @@ export const THREE_X_WORDS = {
   prepaidHow: (extra: string, adp: string, three: string, often: string) => (extra === '$0.00'
     ? `This student prepaid Standard 3x. Athlete Development is ${adp} ${often} and Standard 3x is ${three}, so there is nothing more to pay for the prepaid time.`
     : `This student prepaid Standard 3x. Each pay period costs the difference: Athlete Development ${adp} ${often} less Standard 3x ${three} is ${extra}.`),
+  prepaidNoTerm: 'The membership this student is on does not say whether they prepaid 6 months or 12 months, so the discount for paying all at once cannot be worked out. Pick each pay period, or ask an owner.',
   /** Said on the upgrade step, next to the new tuition. */
   how: (twoXCents: string) => `This student is on Standard 3x. The upgrade price starts from the Standard 2x price, ${twoXCents}, so it is the same as for a 2x student.`,
   lower: (from: string, to: string) => `This bill goes down from ${from} to ${to}. A Standard 3x student pays the same after the upgrade as a 2x student.`,
@@ -97,6 +98,22 @@ async function listPrice(db: Reader, three: ThreeXPlan, rhythm: string, perWeek:
   return { cents: Number(from[0].amount_cents), planName: String(from[0].name), why: '' };
 }
 
+/**
+ * The discount a prepaid family got for paying ahead. The owner, December 29, 2026: "They would get the same
+ * discount that they prepaid for: 10% if they paid for 6 months, and 15% if they prepaid 12 months." Read from
+ * the plan they are on: how it is paid, or the months in its name. Null: the plan does not say, and nothing is guessed.
+ */
+export function prepaidTermOff(three: Pick<ThreeXPlan, 'planName' | 'interval'>): { months: 6 | 12; bps: 1000 | 1500 } | null {
+  const name = three.planName.toLowerCase();
+  const six = three.interval === 'every_6_months' || /(^|[^a-z0-9])(6|six)[\s-]*months?([^a-z]|$)/.test(name);
+  const twelve = three.interval === 'yearly' || /(^|[^a-z0-9])(12|twelve)[\s-]*months?([^a-z]|$)|(^|[^a-z])(yearly|annual|1 year|one year)([^a-z]|$)/.test(name);
+  if (six === twelve) return null;
+  return six ? { months: 6, bps: 1000 } : { months: 12, bps: 1500 };
+}
+
+/** Less the prepaid discount, to the cent, half up. */
+export const lessBps = (cents: number, bps: number) => Math.floor((cents * (10000 - bps) + 5000) / 10000);
+
 export type PrepaidDifference = { extraCents: number; adpCents: number; threeXCents: number; twoXCents: number };
 
 /**
@@ -106,7 +123,8 @@ export type PrepaidDifference = { extraCents: number; adpCents: number; threeXCe
  * zero: nothing is given back. Null: the school has no one 2x price or no one 3x price for this way of paying.
  *
  * The list prices are used as they are, with no discount from the bill, the way the set extra of any other
- * prepaid student is the same for every family.
+ * prepaid student is the same for every family. Paid all at once, the difference is less the discount of the
+ * family's own prepaid term (prepaidTermOff), and not the 15 percent every other prepaid upgrade gets.
  */
 export async function prepaidDifference(db: Reader, three: ThreeXPlan, rhythm: 'monthly' | 'every_4_weeks', addCents: number): Promise<PrepaidDifference | null> {
   const two = await listPrice(db, three, rhythm, 2);

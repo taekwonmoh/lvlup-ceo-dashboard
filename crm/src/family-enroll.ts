@@ -50,6 +50,7 @@
  * stay the richer per-program/location variant and are not forked here. Still one
  * tuition charge per student; the sibling discount changes the single rate.
  */
+import { assertThreeXAge } from './three-x-age.ts';
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { ensureBillingSchedule } from './billing-schedule.ts';
 import { findCardPayload } from './card-guard.ts';
@@ -375,6 +376,7 @@ export async function enrollFamily(
     const item = members[i] || ({} as FamilyMemberInput);
     const person = cleanPerson(item.person);
     const plan = await loadPlan(pool, String(item.planId ?? ''), actor);
+    await assertThreeXAge(pool, { planId: String(plan.id), students: [{ name: person.first, birthDate: person.birthDate }], audience: kind === 'staff' ? 'staff' : 'family', noBirth: 'refuse' });
     if (kind === 'staff' && !canSeeLocation(actor, String(plan.location_id))) {
       throw new CrmError(404, 'not_found', 'Not found.');
     }
