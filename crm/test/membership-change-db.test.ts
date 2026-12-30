@@ -433,7 +433,10 @@ test('a plan named with ADP or Legacy and Unlimited is a real membership', async
   const kid = await w.kid({ name: 'Uma', cents: 18900, dueOn: DUE });
   for (const name of ['2027 ADP Unlimited', 'Legacy Unlimited']) {
     const plan = await w.plan('waunakee', name, 27900);
-    const out = await change(manager, kid, { toPlanId: plan, amountCents: 27900, preview: true });
+    // The price of a Legacy membership is the owner's alone (Dec 29 2026), so the manager is stopped there and the owner goes on.
+    const legacy = /legacy/i.test(name);
+    if (legacy) assert.equal((await change(manager, kid, { toPlanId: plan, amountCents: 27900, preview: true })).body.error?.code, 'legacy_owner_price');
+    const out = await change(legacy ? owner : manager, kid, { toPlanId: plan, amountCents: 27900, preview: true });
     assert.equal(out.status, 200, name + ' ' + JSON.stringify(out.body));
   }
   const stored = (await w.one(
@@ -612,7 +615,9 @@ test('a student with no bill is not put on a full price by the change alone: a m
   assert.equal((await w.rows('select 1 from membership_transfers')).length, 0);
   // A student still on a trial has no bill and gets none from a change, so nobody is asked.
   const trial = await w.kid({ name: 'Tia', cents: 18900, dueOn: DUE, schedule: false, status: 'trial' });
-  assert.equal((await change(desk, trial, { toPlanId: adp, preview: true })).status, 200);
+  assert.equal((await change(desk, trial, { toPlanId: await w.plan('waunakee', 'Basic', 17900), preview: true })).status, 200);
+  // A trial is somebody new, and nobody starts in an upgraded program (Dec 29 2026).
+  assert.equal((await change(desk, trial, { toPlanId: adp, preview: true })).body.error?.code, 'upgrade_only');
   // With the manager's price the change is saved as before.
   const saved = await change(manager, kid, { toPlanId: adp, amountCents: 20900 });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
