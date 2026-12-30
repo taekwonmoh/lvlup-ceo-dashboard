@@ -54,6 +54,8 @@ type OnFile = Barred & Added & { askId?: AskId };
 export type KidView = {
   kidId: string | null; memberId: string | null; version: string | null; first: string; last: string; age: number | null; birthDate: string | null;
   allergies: Array<{ text: string; from: From }>; noAllergiesOn: string | null;
+  /** Dietary restrictions, medications, or other medical notes. Staff only. */
+  medicalNotes: string | null;
   parents: Array<{ name: string; phone: string; email?: string } & OnFile>;
   pickup: Array<Person & { from: From } & OnFile>; mayNot: MayNot[]; emergency: Array<Person & { from: From } & Barred>;
   grade: string | null; school: string | null; arrives: string | null; days: string[] | null;
@@ -129,6 +131,7 @@ export async function loadKids(db: Db, actor: Actor, today: string, want: { kidI
       first: words(member?.first_name ?? row?.first_name), last: words(member?.last_name ?? row?.last_name),
       age: ageOn(birthDate, today) ?? (row?.age == null ? null : Number(row.age)), birthDate,
       allergies, noAllergiesOn: allergies.length ? null : row?.no_allergies_on ?? null,
+      medicalNotes: row?.medical_notes ? words(row.medical_notes) || null : null,
       parents: (family.length ? family : typed).map(({ email, ...person }) => (isDesk(actor) ? { ...person, email } : person)),
       pickup: [...mine<Person & { from: From }>('pickup'), ...list<Person & Stamp>(row?.pickup).map(({ by, at, ...person }) => ({ ...person, from: 'goninja' as const, ...added(by, at) }))],
       mayNot: list<MayNot>(row?.may_not),
@@ -284,7 +287,7 @@ export async function guardPagePickup(db: Db, actor: Actor, familyId: string, ne
 /** Column and new value, only what was sent. */
 type Facts = Map<string, unknown>;
 const LABELS: Record<string, string> = {
-  allergies: 'allergies and medical', no_allergies_on: 'allergies and medical', pickup: 'who can pick up', may_not: 'who may NOT pick up', grade: 'grade', school: 'school',
+  allergies: 'allergies and medical', no_allergies_on: 'allergies and medical', medical_notes: 'medical notes', pickup: 'who can pick up', may_not: 'who may NOT pick up', grade: 'grade', school: 'school',
   arrives: 'how they get here', days: 'days', emergency_name: 'emergency contact', emergency_phone: 'emergency contact', waiver_on: 'waiver', waiver_note: 'waiver', waivers: 'waiver', note: 'note',
   first_name: 'name', last_name: 'name', birth_date: 'birth date', age: 'age', parent_name: 'parent', parent_phone: 'parent', parent_email: 'parent',
 };
@@ -357,6 +360,7 @@ export function readFacts(actor: Actor, body: Record<string, unknown>, today: st
     facts.set(WAIVER_AT, body.waiverAt);
   }
   text('note', 'note', 4000, 'The note');
+  if (has('medicalNotes')) facts.set('medical_notes', readText(body.medicalNotes, 1000, 'Medical notes'));
   if (WHO.some(has)) {
     needDesk(actor, 'change a child’s name or parent');
     for (const [key, column, label] of [['first', 'first_name', 'first name'], ['last', 'last_name', 'last name']] as const) {

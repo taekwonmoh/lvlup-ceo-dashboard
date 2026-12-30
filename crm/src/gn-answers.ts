@@ -18,7 +18,7 @@ import { readWords } from './party-book.ts';
 import { PARTY_TEXT } from './party-words.ts';
 import type { Sql } from './query.ts';
 
-export type Care = { allergies: string | null; noAllergies: boolean; emergencyName: string | null; emergencyPhone: string | null; pickup: Person[]; mayNot: MayNot[] };
+export type Care = { allergies: string | null; noAllergies: boolean; emergencyName: string | null; emergencyPhone: string | null; pickup: Person[]; mayNot: MayNot[]; medicalNotes: string | null };
 export type Signed = { signer: string; version: string; hash: string };
 /** Which child a refusal is about. */
 export type About = { ref?: string; first: string; last?: string };
@@ -59,7 +59,7 @@ function mayNotName(value: unknown, about: About, before: MayNot[]): string {
 export function readCare(value: unknown, about: About, options: { before?: Care; mustAnswer?: boolean } = {}): Care {
   const body = isObject(value) ? value : {}, before = options.before;
   const has = (key: string) => body[key] !== undefined;
-  const care: Care = before ? { ...before } : { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [] };
+  const care: Care = before ? { ...before, medicalNotes: before.medicalNotes ?? null } : { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [], medicalNotes: null };
   if (has('allergies') || has('noAllergies')) {
     const said = readWords(body.allergies, 500, 'Allergies') || null;
     if (body.noAllergies === true && said) throw bad(about, 'allergies_needed', `Write the allergies of ${about.first}, or choose “No allergies”, not both.`);
@@ -67,6 +67,7 @@ export function readCare(value: unknown, about: About, options: { before?: Care;
     care.allergies = said;
     care.noAllergies = body.noAllergies === true;
   }
+  if (has('medicalNotes')) care.medicalNotes = tidy(readWords(body.medicalNotes, 1000, 'Medical notes')) || null;
   if (has('emergencyName')) care.emergencyName = tidy(readWords(body.emergencyName, 80, 'The emergency contact')) || null;
   if (has('emergencyPhone')) care.emergencyPhone = phoneOf(body.emergencyPhone, about, 'The emergency phone number');
   if (has('pickup')) {
@@ -105,6 +106,7 @@ export const missingOf = (care: Care, waiver: { needed: boolean; signed: boolean
 /** The answers in a row of gn_order_kids. */
 export const careOf = (child: Record<string, any>): Care => ({
   allergies: child.allergies ?? null, noAllergies: !!child.no_allergies_on, emergencyName: child.emergency_name ?? null, emergencyPhone: child.emergency_phone ?? null, pickup: child.pickup ?? [], mayNot: child.may_not ?? [],
+  medicalNotes: child.medical_notes ? tidy(child.medical_notes) || null : null,
 });
 /** A signature counts for one location: each one is another company, with its own waiver. */
 export type Signature = { at: string; on: Date; signer: string; version: string };
@@ -165,7 +167,7 @@ export const saysAll = (text: string | null, answer: string | null): boolean => 
 
 /** Which answers somebody has seen. A page that saves sends it back, so an older page never puts an older answer on the child. */
 export const careVersion = (care: Care): string => createHash('sha256').update(JSON.stringify([
-  care.allergies, care.noAllergies, care.emergencyName, care.emergencyPhone, care.pickup.map(person => [person.name, person.phone, person.relation]), care.mayNot.map(person => [person.name, person.note]),
+  care.allergies, care.noAllergies, care.emergencyName, care.emergencyPhone, care.pickup.map(person => [person.name, person.phone, person.relation]), care.mayNot.map(person => [person.name, person.note]), care.medicalNotes ?? null,
 ])).digest('hex').slice(0, 16);
 
 /** The names staff took off the two lists of a child. */
@@ -227,6 +229,15 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
       }
     }
   }
+  // Medical notes are optional. A blank box on a later booking does not wipe what is on file.
+  // A family that sends new words replaces its own earlier words. Staff can still edit the child.
+  if (answers.medicalNotes && answers.medicalNotes !== (before?.medicalNotes ?? null) && answers.medicalNotes !== tidy(kid.medical_notes)) {
+    set.medical_notes = answers.medicalNotes;
+    words.push('medical notes');
+  } else if (before && answers.medicalNotes !== before.medicalNotes && !answers.medicalNotes && before.medicalNotes && tidy(kid.medical_notes) === before.medicalNotes) {
+    set.medical_notes = null;
+    words.push('medical notes');
+  }
   const contact = (care: Pick<Care, 'emergencyName' | 'emergencyPhone'> | null) => `${lower(care?.emergencyName)}|${care?.emergencyPhone ?? ''}`;
   if (answers.emergencyPhone && contact(answers) !== contact(before) && contact(answers) !== `${lower(kid.emergency_name)}|${kid.emergency_phone ?? ''}`) {
     const earlier = kid.emergency_phone && kid.emergency_phone !== before?.emergencyPhone && kid.emergency_phone !== answers.emergencyPhone ? `Another emergency contact: ${tidy(`${kid.emergency_name ?? ''} ${kid.emergency_phone}`)}` : null;
@@ -284,6 +295,6 @@ export async function keepAnswers(client: Sql, kid: KidRow, said: Keep): Promise
     [kid.id, said.by, ...columns.map(column => set[column])]);
   await audit(client, {
     by: said.by, action: 'gn_kid_answered', entity: 'gn_kid', id: String(kid.id), locationId: String(kid.location_id), text: `The family told us: ${words.join(', ')}.`,
-    more: { changes: Object.fromEntries(columns.filter(column => column !== 'no_allergies_by' && column !== 'taken_off').map(column => [column, { from: kid[column] ?? null, to: set[column] ?? null }])) },
+    more: { changes: Object.fromEntries(columns.filter(column => column !== 'no_allergies_by' && column !== 'taken_off' && column !== 'medical_notes').map(column => [column, { from: kid[column] ?? null, to: set[column] ?? null }])) },
   });
 }

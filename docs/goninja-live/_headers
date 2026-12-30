@@ -1,0 +1,11 @@
+/p/*
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex, nofollow
+
+/h/*
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex, nofollow
+
+/after-school-join*
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex, nofollow

@@ -151,14 +151,15 @@ The website keeps its maintenance notice for each program that is not `true` her
 { "key": "16 to 64 letters, digits, _ or -", "locationId": "goninjaW",
   "buyer": { "name": "Jordan Sample", "email": "a@b.c", "phone": "608-555-0123" },
   "children": [{ "ref": "a", "first": "Riley", "last": "Sample", "birthDate": "2019-05-02", "sessionIds": ["uuid"], "afterSchool": false,
-    "care": { "allergies": "Peanuts", "noAllergies": false, "emergencyName": "Pat Sample", "emergencyPhone": "608-555-0124",
+    "care": { "allergies": "Peanuts", "noAllergies": false, "medicalNotes": "Dairy-free lunch. Inhaler in the bag.", "emergencyName": "Pat Sample", "emergencyPhone": "608-555-0124",
       "pickup": [{ "name": "Pat Sample", "phone": "608-555-0124", "relation": "Grandparent" }], "mayNot": [{ "name": "...", "note": "..." }] } }],
   "waiver": { "version": "2027-01-04-1", "signerName": "Jordan Sample", "agreed": true },
   "agreed": true, "expectedTotalCents": 3602, "opaqueData": { "dataDescriptor": "COMMON.ACCEPT.INAPP.PAYMENT", "dataValue": "..." }, "captchaToken": "" }
 ```
 - `key` is one press of Pay. The same key again gives the same answer and never charges twice. Make a new key only after `declined`, or after an error (4xx) that says nothing was charged.
 - `agreed` is the refund rule. The page shows `refund.words` next to the box.
-- For each child: the allergy question must be answered, with words in `allergies` or `noAllergies: true`. Writing "None" in the words is refused, so ask for the choice. The emergency name and phone are needed. `pickup` and `mayNot` can be empty. A `mayNot` name needs a first and last name (`full_name_needed`, with `ref` and the `name` it means): "Dad" and "Avery parent" for the child Avery stop nobody at the door. A real name that looks like such a word, Marc Parent, is taken. The parent who pays can pick up, except when the child was here before with another parent. New pickup people and "may NOT pick up" names for such a child wait too (see "Answers that wait for a call"). The page says so next to the boxes.
+- For each child: the allergy question must be answered, with words in `allergies` or `noAllergies: true`. Writing "None" in the words is refused, so ask for the choice. The emergency name and phone are needed. `pickup` and `mayNot` can be empty. `medicalNotes` is optional: dietary restrictions, medications, or other medical notes, up to 1000 letters. A blank box on a later booking does not wipe notes already on file. The confirmation and the quote never include medical notes. Staff see them on the roster. A signed-in family can ask `GET /prefill` for the parent name, email, phone, and each child's birth date and medical notes, then confirm them at checkout.
+- Parent or guardian full name, email, and mobile phone are required on `buyer`. They are saved on the payment and, when the child has none on file, on the child. A `mayNot` name needs a first and last name (`full_name_needed`, with `ref` and the `name` it means): "Dad" and "Avery parent" for the child Avery stop nobody at the door. A real name that looks like such a word, Marc Parent, is taken. The parent who pays can pick up, except when the child was here before with another parent. New pickup people and "may NOT pick up" names for such a child wait too (see "Answers that wait for a call"). The page says so next to the boxes.
 - `waiver` covers every child in this payment. It can be left out and signed later on the private page.
 - Never send a card number. Only the token from the payment company's form.
 
@@ -404,7 +405,7 @@ Nothing changes for a family in part 1. Do the parts in this order.
 
 1. **Branches.** The CRM part goes out with release 5 (`claude/crm-release-5`), together with the short party links. When `main` moves again, merge it first and raise the page tag. Run every test on the final merge.
    The website is another branch with its own merge. Keep `PROVIDER` in its `js/cutover.js` at `'gymdesk'`: `'crm'` opens an older camp form that knows nothing of these prices, spots, and questions.
-2. **Database.** 212, 220, 221, 222, and 223 are in production already. Two files are new: `224_gn_booking.sql`, then `225_gn_book_email.sql`. The Worker that is live today works with both. Every switch and every date is off.
+2. **Database.** 212, 220, 221, 222, and 223 are in production already. Two files are new: `224_gn_booking.sql`, then `225_gn_book_email.sql`. Later, `309_gn_camp_medical_notes.sql` adds optional `medical_notes` on `gn_kids` and `gn_order_kids`. The Worker that is live today works with both. Every switch and every date is off.
    Paste each one into the Supabase SQL editor by hand, one at a time. **Never `npm run migrate` on production**: it would also run files that were left out on purpose, like 156.
 
    ```sql

@@ -498,6 +498,7 @@ test('a barred parent or helper is nowhere a person who can pick up: not on the 
   assert.equal(/Pickup: [^.]*Pat Reed/.test(page.text()), false);
   const paper = page.text(page.html().split('class="gn-print"')[1]);
   assert.match(paper, /Pat Reed \(parent\), may NOT pick up/);
+  assert.match(paper, /May NOT pick up: Pat Reed/);
   assert.match(paper, /Pat Reed \(Parent\), may NOT pick up/);
   const spot = { 'data-key': 'session-' + page.S.sessions[0].kids[0].spotId };
   await page.press('gk-here', spot);

@@ -1,0 +1,5 @@
+/p/* /party-rsvp 200
+/h/* /party-host 200
+/birthday /birthday-parties 301
+/parties /birthday-parties 301
+/camps /summer-camp 301

@@ -199,7 +199,7 @@ async function hasTwin(client: Sql, kidId: string): Promise<boolean> {
 }
 
 type Row = Record<string, any>;
-const NOBODY: Care = { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [] };
+const NOBODY: Care = { allergies: null, noAllergies: false, emergencyName: null, emergencyPhone: null, pickup: [], mayNot: [], medicalNotes: null };
 const contactOf = (care: Care) => `${tidy(care.emergencyName).toLowerCase()}|${digits(care.emergencyPhone)}`;
 /** Allergies other bookings of this child say. A page that takes its own answer back does not take theirs. */
 const alsoSaid = async (client: Sql, kid: KidRow, orderKidId: unknown): Promise<string[]> => (await client.query(
@@ -223,7 +223,7 @@ export async function keepOrHold(client: Sql, kid: KidRow, row: Row, said: { car
   const filed = waiversOf(kid), unsigned = said.waivers.filter(one => !filed[one.at]?.on), parents = unsigned.length && !own ? await parentNames(client, kid) : [];
   const signs = unsigned.filter(one => parents.some(name => sameName(name, one.signer)));
   await keepAnswers(client, kid, {
-    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [] }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [] } : null, aboutNot: care.mayNot,
+    answers: { ...NOBODY, allergies: care.allergies, noAllergies: own && care.noAllergies, pickup: fewer ? stays : [], medicalNotes: care.medicalNotes }, before: before || fewer ? { ...NOBODY, pickup: fewer ? applied!.pickup : [], mayNot: before?.mayNot ?? [], medicalNotes: before?.medicalNotes ?? null } : null, aboutNot: care.mayNot,
     by, from: said.buyerName, studentSays: await studentAllergies(client, kid.member_id), waivers: signs,
   });
   // Only what is new is asked about, and what waited already. The rest was answered, or it counted.

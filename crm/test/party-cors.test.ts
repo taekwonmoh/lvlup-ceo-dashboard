@@ -15,7 +15,7 @@ test("Go Ninja's website can use the party paths from the browser", async () => 
   for (const origin of ['https://goninja.net', 'https://www.goninja.net', 'https://letsgoninja.com', 'https://www.letsgoninja.com']) {
     const before = await send('OPTIONS', `${PARTY}/pay`, origin);
     assert.ok(before.status < 300);
-    assert.deepEqual([allowed(before), before.headers.get('access-control-allow-headers')], [origin, 'content-type']);
+    assert.deepEqual([allowed(before), before.headers.get('access-control-allow-headers')], [origin, 'authorization, content-type']);
     assert.match(before.headers.get('access-control-allow-methods') || '', /GET, POST/);
     const times = await send('GET', `${PARTY}/open-times?locationId=goninjaW`, origin);
     assert.deepEqual([times.status, allowed(times), await times.json()], [200, origin, { on: false, locationId: 'goninjaW' }]);
