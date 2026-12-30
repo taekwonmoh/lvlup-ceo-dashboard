@@ -48,7 +48,7 @@ const LIST_MAX = 200;
  * `allowed` is the reader's own schools, or null for every school. `mark` is set only for a
  * conversation with no school on a side: the ending of the texts that belong to that side.
  */
-type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null; mark: string };
+export type Anchor = { channel: Channel; address: string; locationId: string | null; allowed: string[] | null; mark: string };
 
 export function isConversationPath(method: string, parts: string[]): boolean {
   if (parts[0] !== 'v1' || parts[1] !== 'messages' || parts[2] !== 'conversations') return false;
@@ -225,14 +225,10 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
      ) t order by at desc, id limit ${LIST_MAX}`,
     [anchor.channel, anchor.address, anchor.locationId, anchor.mark],
   )).rows as Record<string, unknown>[];
-  const shown = await shownAddresses(pool, actor, [anchor]);
   return {
     status: 200,
     body: {
-      conversation: {
-        id, ...await describe(pool, anchor), address: shown(anchor.channel, anchor.address), deliveryOn: channelLive(env, anchor.channel),
-        ...(anchor.channel === 'email' && await newsletterRowOn(pool) ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
-      },
+      conversation: await conversationFor(pool, actor, anchor, id, env),
       messages: rows.reverse().map(({ pictured, ...row }) => ({
         ...row, ...(pictured ? { pictured: textShown(actor, anchor.locationId, String(pictured)) } : {}), subject: textShown(actor, anchor.locationId, row.subject), body: textShown(actor, anchor.locationId, row.body),
       })),
@@ -240,7 +236,16 @@ async function readConversation(pool: Sql, actor: Actor, id: string, env: Outbou
   };
 }
 
-async function markRead(pool: Sql, anchor: Anchor): Promise<void> {
+/** Who one phone or email at a school is, as the reply box needs it. `id` is any message of theirs this login may read. */
+export async function conversationFor(pool: Sql, actor: Actor, anchor: Anchor, id: string, env: OutboundEnv) {
+  const shown = await shownAddresses(pool, actor, [anchor]);
+  return {
+    id, ...await describe(pool, anchor), address: shown(anchor.channel, anchor.address), deliveryOn: channelLive(env, anchor.channel),
+    ...(anchor.channel === 'email' && await newsletterRowOn(pool) ? { newsletters: await newsletterState(pool, anchor.address) } : {}),
+  };
+}
+
+export async function markRead(pool: Sql, anchor: Anchor): Promise<void> {
   await pool.query(
     `update inbound_messages i set read_at = now()
       where channel = $1 and lower(from_address) = $2 and location_id is not distinct from $3 and read_at is null
@@ -306,6 +311,8 @@ async function reply(input: Input, actor: Actor, id: string) {
     fields: {},
     renderedOverride: { subject, text: rendered.text, textBody: rendered.text, ...email },
     recordText: true,
+    // The login that wrote it, so the thread can say who answered.
+    recordNote: { by: actor.email },
     ...(email ? { sendOnce: true } : {}),
     now,
   }, depsFor(pool, env, input.deps));

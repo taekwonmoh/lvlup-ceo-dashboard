@@ -4602,6 +4602,54 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .mc-msg.in { align-self: flex-start; }
 .mc-msg p { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-assign { display: flex; flex-direction: column; gap: 12px; }
+/* All messages as threads: one row per person or family. White, system type. A phone shows the list or the open
+   thread. From an iPad on its side upward the list stays beside the thread. */
+.mt-wrap { background: #fff; color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif; min-width: 0; }
+.mt-wrap button, .mt-wrap select, .mt-wrap textarea, .mt-wrap input { font-family: inherit; }
+.mt-side, .mt-main { min-width: 0; }
+.mt-wrap.has-open .mt-side { display: none; }
+.mt-wrap:not(.has-open) .mt-main { display: none; }
+.mt-note { margin: 0 0 12px; }
+.mt-note .textbtn { display: inline; padding: 8px 4px; min-height: 0; width: auto; color: var(--accent); font-weight: 600; }
+.mt-wrap .mc-head .big { flex: 0 0 auto; width: auto; }
+.mt-wrap .mc-head > div { flex: 1 1 240px; }
+.mt-row { padding: 14px 8px; min-height: 44px; }
+.mt-row.on { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.mt-flag { flex: none; padding: 2px 10px; border-radius: 999px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.mt-from { font-weight: 700; }
+.mt-from.them { color: var(--green); }
+.mt-from.us { color: var(--accent); }
+.mt-from.sys { color: var(--muted); }
+.mt-row.unread .mt-from { font-weight: 800; }
+.mt-system { margin-left: auto; }
+.mt-thread { max-height: min(60vh, 720px); background: #fff; }
+.mt-tag { display: block; margin: 0 0 4px; font-size: 12px; font-weight: 700; letter-spacing: .01em; color: var(--muted); overflow-wrap: anywhere; }
+.mt-tag.txt::before, .mt-tag.email::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--green); }
+.mt-tag.email::before { background: var(--accent); }
+.mt-sys { align-self: center; max-width: 100%; padding: 4px 12px; border: 1px dashed var(--line); border-radius: 999px; color: var(--muted); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
+.mt-sys-tag { font-weight: 700; text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+.mt-to { margin: 0 0 12px; }
+.mt-to .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-empty { margin: 48px 0; text-align: center; }
+@media (max-width: 699px) {
+  .mt-wrap .mc-msg { max-width: 92%; }
+  .mt-system { margin-left: 0; }
+  .mt-wrap .mc-head .big { flex: 1 1 100%; }
+  .mt-row .mc-row-top { flex-wrap: wrap; }
+  .mt-row .mc-row-top strong { flex: 1 1 100%; }
+  .mt-row .mc-row-top .meta { margin-left: auto; }
+}
+@media (min-width: 1000px) {
+  .mt-wrap { display: grid; grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); gap: 0 24px; align-items: start; }
+  .mt-wrap.has-open .mt-side, .mt-wrap:not(.has-open) .mt-main { display: block; }
+  .mt-side { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; padding-right: 4px; }
+  .mt-main { border-left: 1px solid var(--line); padding-left: 24px; min-height: 320px; }
+  .mt-main .mc-back { display: none; }
+  .mt-side .mc-filters { gap: 10px 12px; }
+  .mt-side .mc-school { flex: 1 1 100%; }
+  .mt-side .mt-system { margin-left: 0; }
+  .mt-thread { max-height: calc(100vh - 430px); min-height: 240px; }
+}
 .pos-saved { display: grid; gap: 8px; margin: 10px 0; }
 .pos-saved-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; align-items: baseline; width: 100%; min-height: 44px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .pos-saved-row.on { border-color: var(--accent, #0a5cff); box-shadow: inset 0 0 0 1px var(--accent, #0a5cff); }

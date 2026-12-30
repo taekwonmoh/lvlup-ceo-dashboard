@@ -6,7 +6,8 @@ import { bootDesk, type Reply } from './live-desk-harness.ts';
 const ok = (body: unknown): Reply => ({ status: 200, body });
 const IN = 'in_00000000-0000-4000-8000-000000000001';
 const AT = '2026-12-24T18:00:00.000Z';
-const ROW = { id: 'in:1', direction: 'received', channel: 'sms', party: '+16085550196', from: '+16085550196', to: null, unmatched: true, locationId: 'waunakee', conversationId: IN, subjectOrPreview: 'Do you have a class tonight?', body: 'Do you have a class tonight?', status: 'received', at: AT };
+const ROW = { id: IN, name: null, relation: null, student: null, memberId: null, locationId: 'waunakee', channels: ['sms'], addresses: 1, unmatched: true, unanswered: true, unread: 1,
+  last: { from: 'them', channel: 'sms', address: '+16085550196', preview: 'Do you have a class tonight?', subject: null, status: 'received', at: AT } };
 const WHO = { id: IN, channel: 'sms', address: '+16085550196', name: null, relation: null, memberId: null, student: null, locationId: 'waunakee', optedOut: false, deliveryOn: true };
 const HITS = [
   { id: 'm-1', familyId: 'f-1', familyName: 'Fir family', locationId: 'waunakee', name: 'Wren Fir', membership: null, rank: null, status: 'active', parent: 'Remy Fir', kind: 'student' },
@@ -23,7 +24,7 @@ function open(o: { on?: boolean; who?: object; rows?: object[]; refuse?: boolean
     if (path === '/v1/crm-flags') return ok({ flags: { message_attach: o.on !== false, message_leads: true } });
     if (path === '/v1/messages/unread') return ok({ count: 0 });
     if (path === '/v1/messages/conversations') return ok({ conversations: [] });
-    if (path === '/v1/messages/history') { asked.push(query ? query.toString() : ''); return ok({ items: query?.get('unmatched') === '1' ? (o.rows || [ROW]) : [], nextBefore: null }); }
+    if (path === '/v1/messages/people') { asked.push(query ? query.toString() : ''); return ok({ threads: query?.get('view') === 'unmatched' ? (o.rows || [ROW]) : [], nextBefore: null }); }
     if (path === '/v1/members/search') { asked.push('search ' + (query ? query.toString() : '')); return ok({ members: HITS, more: false }); }
     if (body && path.startsWith('/v1/messages/conversations/')) {
       posts.push({ path, body });
@@ -38,22 +39,22 @@ function open(o: { on?: boolean; who?: object; rows?: object[]; refuse?: boolean
   return { desk, asked, posts };
 }
 
-test('Not matched is one filter: it asks for incoming messages with nobody on file and marks each row', async () => {
+test('Not matched is one filter: it asks for conversations with nobody on file and marks each row', async () => {
   const { desk, asked } = open();
   await desk.settle();
-  assert.match(desk.html(), /data-act="mc-dir" data-val="unmatched"[^>]*>Not matched</);
-  desk.click('mc-dir', { 'data-val': 'unmatched' });
+  assert.match(desk.html(), /data-act="mc-view" data-val="unmatched"[^>]*>Not matched</);
+  desk.click('mc-view', { 'data-val': 'unmatched' });
   await desk.settle();
   const last = new URLSearchParams(asked.filter(q => !q.startsWith('search')).at(-1));
-  assert.deepEqual([last.get('direction'), last.get('unmatched')], ['received', '1']);
-  const row = desk.html().split('class="mc-row"')[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-  assert.match(row, /\(608\) 555-0196 .*Text · Not matched · Waunakee/);
+  assert.deepEqual([last.get('view'), last.get('direction')], ['unmatched', null]);
+  const row = desk.html().split('class="mc-row mt-row')[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(row, /\(608\) 555-0196 .*Text · Not on file · Waunakee · Not matched/);
 });
 
 test('an empty Not matched list says so in one line', async () => {
   const { desk } = open({ rows: [] });
   await desk.settle();
-  desk.click('mc-dir', { 'data-val': 'unmatched' });
+  desk.click('mc-view', { 'data-val': 'unmatched' });
   await desk.settle();
   assert.match(desk.html(), /Nothing is waiting to be matched\. Every incoming message here has a person and a school\./);
   assert.ok(!desk.html().includes('Show sent messages'));
@@ -62,7 +63,7 @@ test('an empty Not matched list says so in one line', async () => {
 test('with the switch on, staff search for the person, pick them, and the conversation is theirs', async () => {
   const { desk, asked, posts } = open();
   await desk.settle();
-  desk.click('mc-dir', { 'data-val': 'unmatched' });
+  desk.click('mc-view', { 'data-val': 'unmatched' });
   await desk.settle();
   desk.click('mc-open', { 'data-id': IN });
   await desk.settle();
@@ -93,7 +94,7 @@ test('with the switch on, staff search for the person, pick them, and the conver
 test('a lead is attached by its own id, and a refusal is said in words', async () => {
   const lead = open();
   await lead.desk.settle();
-  lead.desk.click('mc-dir', { 'data-val': 'unmatched' });
+  lead.desk.click('mc-view', { 'data-val': 'unmatched' });
   await lead.desk.settle();
   lead.desk.click('mc-open', { 'data-id': IN });
   await lead.desk.settle();
@@ -107,7 +108,7 @@ test('a lead is attached by its own id, and a refusal is said in words', async (
 
   const no = open({ refuse: true });
   await no.desk.settle();
-  no.desk.click('mc-dir', { 'data-val': 'unmatched' });
+  no.desk.click('mc-view', { 'data-val': 'unmatched' });
   await no.desk.settle();
   no.desk.click('mc-open', { 'data-id': IN });
   await no.desk.settle();
@@ -123,7 +124,7 @@ test('a lead is attached by its own id, and a refusal is said in words', async (
 test('with the switch off, or for somebody we know, there is no card', async () => {
   const off = open({ on: false });
   await off.desk.settle();
-  off.desk.click('mc-dir', { 'data-val': 'unmatched' });
+  off.desk.click('mc-view', { 'data-val': 'unmatched' });
   await off.desk.settle();
   off.desk.click('mc-open', { 'data-id': IN });
   await off.desk.settle();
@@ -132,7 +133,7 @@ test('with the switch off, or for somebody we know, there is no card', async () 
   for (const who of [{ memberId: 'm-1', student: 'Wren Fir' }, { leadId: 'l-1', name: 'Robin Lee', relation: 'Lead' }, { name: 'Coach Reed', relation: 'Instructor' }]) {
     const known = open({ who });
     await known.desk.settle();
-    known.desk.click('mc-dir', { 'data-val': 'unmatched' });
+    known.desk.click('mc-view', { 'data-val': 'unmatched' });
     await known.desk.settle();
     known.desk.click('mc-open', { 'data-id': IN });
     await known.desk.settle();
