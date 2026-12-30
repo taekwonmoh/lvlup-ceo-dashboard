@@ -7,7 +7,7 @@
  *     a month or $55 more every 4 weeks. Tiger Leaders is $30 more a month or $25 more every 4 weeks.
  *     A Tiger Leader who moves to ADP pays $30 more either way.
  *   - Legacy has its own price, whatever the student paid before: $289 every 4 weeks, or $299 a month for a
- *     student whose bill is monthly, which is a grandfathered plan (owner, Dec 30 2026).
+ *     student whose bill is monthly, which is a grandfathered plan (owner, Dec 29 2026).
  *   - Any other rhythm has no set price. A manager types the agreed one.
  *   - A year is 12 payments by the month and 13 payments every 4 weeks. Paid in full is the year less 15%.
  */

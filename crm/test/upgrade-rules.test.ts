@@ -19,7 +19,7 @@ test('the set amounts are the ones the owner gave', () => {
     tiger_leaders: { monthly: 3000, every_4_weeks: 2500 },
     tl_to_adp: { monthly: 3000, every_4_weeks: 3000 },
   });
-  // Legacy: $289 every 4 weeks, $299 a month (owner, Dec 30 2026).
+  // Legacy: $289 every 4 weeks, $299 a month (owner, Dec 29 2026).
   assert.deepEqual([LEGACY_FOUR_WEEK_CENTS, LEGACY_MONTHLY_CENTS, STAFF_FEE_DISCOUNT_MAX_CENTS, BACKGROUND_CHECK_CENTS], [28900, 29900, 10000, 5000]);
   assert.deepEqual(LEGACY_CENTS, { every_4_weeks: 28900, monthly: 29900 });
 });
