@@ -29,7 +29,7 @@ import {
   campAnswer, campClaimKey, campConfirmation, chargeCamp, isSamePress, loadCampOrder, orderPlaces, pickupWords, placeView, quoteCamp, readCampOrder, samePress, type Buyer, type CampOrder, type OrderChild, type Place,
 } from './gn-orders.ts';
 import {
-  agesOf, agesWords, bookingOff, bookSettings, CampRefusal, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, refundRules, refundText, refundWords, stepWords, type BookSettings,
+  agesOf, agesWords, bookingOff, bookSettings, CampRefusal, DISPLAY_MIN_AGE, goodToKnow, hasCredits, inTime, loadPrices, MAX_AGE, MIN_AGE, onWebsite, owedBack, priceOf, programsOn, publicAgesOf, refundRules, refundText, refundWords, stepWords, type BookSettings,
 } from './gn-prices.ts';
 import { findSessions, readSession, type Session } from './gn-sessions.ts';
 import { keepOrHold, whoCounts } from './gn-told.ts';
@@ -128,7 +128,8 @@ export function checkAges(children: OrderChild[], sessions: Iterable<Session>): 
     for (const session of all.filter(one => child.sessionIds.includes(one.id))) {
       const age = ageOn(child.birthDate, session.from)!, ages = agesOf(session);
       if (age >= ages.min && (ages.max == null || age <= ages.max)) continue;
-      const what = isWeekly(session.kind) ? `${session.name} is for ${agesWords(ages)}` : `${KIND_NAMES[session.kind]} is for ${agesWords(ages)}`;
+      const shown = publicAgesOf(session);
+      const what = isWeekly(session.kind) ? `${session.name} is for ${agesWords(shown)}` : `${KIND_NAMES[session.kind]} is for ${agesWords(shown)}`;
       throw bad('bad_age', `${what}. ${child.first} is ${age} on ${isWeekly(session.kind) ? 'the day of the first class' : session.from === session.to ? 'that day' : 'the first day'}. Text us at ${PARTY_TEXT}, and we will look at it with you.`, child.ref);
     }
   }
@@ -170,7 +171,7 @@ async function open({ pool, env, today, now, search }: Ctx): Promise<Answer> {
     body: {
       on: kinds.length > 0, locationId, school: partyPlace(locationId).school, today,
       programs: KINDS.filter(one => !kind || one === kind).map(one => ({
-        kind: one, name: KIND_NAMES[one], on: on[one], minAge: MIN_AGE[one], maxAge: MAX_AGE, goodToKnow: goodToKnow(one), refundWords: refundWords(one, settings.refundDays),
+        kind: one, name: KIND_NAMES[one], on: on[one], minAge: MIN_AGE[one], displayMinAge: DISPLAY_MIN_AGE[one], maxAge: MAX_AGE, goodToKnow: goodToKnow(one), refundWords: refundWords(one, settings.refundDays),
         early: book.steps(locationId, one).filter(step => step.until >= today).map(step => ({ ...step, words: stepWords(step) })),
       })),
       sessions: sessions.flatMap(session => {

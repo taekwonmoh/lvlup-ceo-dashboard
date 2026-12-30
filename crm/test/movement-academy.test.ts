@@ -6,7 +6,7 @@ import { chicagoInstant, chicagoToday } from '../src/dates.ts';
 import { bookedWords } from '../src/gn-book-email.ts';
 import { checkAges } from '../src/gn-book.ts';
 import {
-  agesOf, agesWords, CLASS_REFUND_HOURS, hasCredits, inTime, MIN_AGE, onWebsite, owedBack, priceOf, stillBooks, refundRules, refundWords, goodToKnow, type PaidFor, type PriceBook, type RuleDate,
+  agesOf, agesWords, CLASS_REFUND_HOURS, DISPLAY_MIN_AGE, hasCredits, inTime, MIN_AGE, onWebsite, owedBack, priceOf, publicAgesOf, stillBooks, refundRules, refundWords, goodToKnow, type PaidFor, type PriceBook, type RuleDate,
 } from '../src/gn-prices.ts';
 import { classCount, isKind, isWeekly, KIND_NAMES, KINDS, plusDays, weekdayWords, whenWords } from '../src/gn-words.ts';
 
@@ -44,9 +44,11 @@ test('a class says its weekday, its first and last day, and how often it meets, 
 
 test('each class has its own ages, and a 4-year-old fits a class for ages 4 to 5', () => {
   assert.equal(MIN_AGE.movement_academy, 4);
+  assert.equal(DISPLAY_MIN_AGE.movement_academy, 4);
   assert.deepEqual(agesOf(klass()), { min: 5, max: 6 });
   assert.deepEqual(agesOf(klass('2027-01-11', 8, { minAge: null, maxAge: null })), { min: 4, max: null }, 'a class with no ages yet takes the age of the program');
   assert.deepEqual(agesOf({ kind: 'summer_week', minAge: null, maxAge: null }), { min: 6, max: null });
+  assert.deepEqual(publicAgesOf({ kind: 'summer_week', minAge: null, maxAge: null }), { min: 7, max: null });
   assert.deepEqual(agesOf({ kind: 'no_school_day', minAge: null, maxAge: null }), { min: 7, max: null });
   assert.deepEqual([agesWords({ min: 5, max: 6 }), agesWords({ min: 6, max: null }), agesWords({ min: 5, max: 5 })], ['ages 5 to 6', 'ages 6 and up', 'age 5']);
   const child = (birthDate: string) => [{ ref: 'a', first: 'Riley', last: 'Sample', birthDate, age: null, sessionIds: ['c1'], afterSchool: false, care: null, kidId: null, memberId: null, special: null }];
@@ -55,10 +57,10 @@ test('each class has its own ages, and a 4-year-old fits a class for ages 4 to 5
   assert.doesNotThrow(() => checkAges(child('2021-01-12'), [little] as never), 'still 5 on the first class, 6 the day after');
   assert.throws(() => checkAges(child('2021-01-11'), [little] as never), (err: any) => err.code === 'bad_age' && /Ages 4 to 5, Mondays is for ages 4 to 5\. Riley is 6 on the day of the first class\./.test(err.message));
   assert.throws(() => checkAges(child('2023-06-01'), [little] as never), (err: any) => err.code === 'bad_age' && /Riley is 3 on/.test(err.message));
-  // Summer Camp is for ages 6 and up, with no oldest age. A no-school day stays at 7.
+  // Summer Camp books from age 6, with no oldest age. Families are told 7 and up. A no-school day stays at 7.
   const camp = { ...klass('2027-06-14', 1), kind: 'summer_week' as const, name: 'Week 1', minAge: null, maxAge: null };
   assert.doesNotThrow(() => checkAges(child('2021-01-11'), [camp] as never), 'age 6 on the first day');
-  assert.throws(() => checkAges(child('2022-01-11'), [camp] as never), (err: any) => err.code === 'bad_age' && /Summer Camp is for ages 6 and up\. Riley is 5 on that day\./.test(err.message));
+  assert.throws(() => checkAges(child('2022-01-11'), [camp] as never), (err: any) => err.code === 'bad_age' && /Summer Camp is for ages 7 and up\. Riley is 5 on that day\./.test(err.message) && !/\b6\b/.test(err.message));
   assert.doesNotThrow(() => checkAges(child('2012-01-11'), [camp] as never));
   const dayOff = { ...camp, kind: 'no_school_day' as const, name: 'Day off' };
   assert.throws(() => checkAges(child('2021-01-11'), [dayOff] as never), (err: any) => err.code === 'bad_age' && /No School Day Camp is for ages 7 and up\. Riley is 6 on that day\./.test(err.message));

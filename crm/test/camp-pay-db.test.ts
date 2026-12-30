@@ -48,7 +48,10 @@ test('what can be booked: dates, spots left, and prices, and never who is coming
   assert.equal((await pay({ children: [kid([id])] })).status, 200);
   const answer = await open('goninjaW', '&kind=summer_week');
   assert.deepEqual(answer.sessions.map((one: any) => [one.sessionId, one.left, one.full, one.priceCents, one.listCents]), [[id, 2, false, 29900, 29900], [full, 0, true, 29900, 29900]]);
-  assert.deepEqual([answer.sessions[0].start, answer.sessions[0].end, answer.sessions[0].days.length], ['07:45', '16:30', 5]);
+  assert.deepEqual([answer.sessions[0].start, answer.sessions[0].end, answer.sessions[0].days.length, answer.sessions[0].minAge], ['07:45', '16:30', 5, 6]);
+  assert.deepEqual(answer.programs.map((one: any) => [one.kind, one.minAge, one.displayMinAge]), [['summer_week', 6, 7]]);
+  const all = await open();
+  assert.deepEqual(all.programs.map((one: any) => [one.kind, one.minAge, one.displayMinAge]), [['summer_week', 6, 7], ['no_school_day', 7, 7], ['parent_night_out', 7, 7], ['movement_academy', 4, 4]]);
   assert.ok(!/Riley|Sample|jordan|Peanuts/i.test(JSON.stringify(await open())));
   assert.deepEqual((await open()).sessions.map((one: any) => [one.kind, one.afterSchoolCents]), [['no_school_day', 3500], ['summer_week', null], ['summer_week', null]]);
   assert.equal(answer.refund.words, 'Take your child off 14 or more days before the first day and you get everything back. After that there is no refund, but you can move to another date.');

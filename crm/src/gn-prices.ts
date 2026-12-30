@@ -31,17 +31,25 @@ export const LOWEST_CENTS = 100;
 export const HIGHEST_CENTS = 500_000;
 
 /**
- * Summer Camp is for ages 6 and up (owner, Dec 30, 2026). No School Day Camp and Parent Night Out stay
- * at 7. The website refuses a younger child and says to call or text. The desk can always add one by
- * hand: its pages only say that the child is younger.
+ * Summer Camp books from age 6 (owner, Dec 30, 2026). Families are told 7 and up. No School Day Camp
+ * and Parent Night Out stay at 7. The website refuses a younger child and says to call or text. The
+ * desk can always add one by hand: its pages only say that the child is younger, from age 6.
  * A Movement Academy class has its own ages (gn_sessions.min_age and max_age). The 4 here is only for a
  * class that has none yet.
  * A camp date with its own gn_sessions.min_age keeps that age. Empty uses the program age here.
  */
 export const MIN_AGE: Record<Kind, number> = { summer_week: 6, no_school_day: 7, parent_night_out: 7, movement_academy: 4 };
+/** What families are shown. Summer Camp stays "ages 7 and up" while the booking check is 6. */
+export const DISPLAY_MIN_AGE: Record<Kind, number> = { summer_week: 7, no_school_day: 7, parent_night_out: 7, movement_academy: 4 };
 export const MAX_AGE = 17;
 /** The ages of one date on its first day: its own, or the youngest of its program and no oldest. */
 export const agesOf = (session: Pick<Session, 'kind' | 'minAge' | 'maxAge'>): { min: number; max: number | null } => ({ min: session.minAge ?? MIN_AGE[session.kind], max: session.maxAge ?? null });
+/** Ages in a family-facing refusal. Summer Camp never says 6, even when the real floor is 6. */
+export const publicAgesOf = (session: Pick<Session, 'kind' | 'minAge' | 'maxAge'>): { min: number; max: number | null } => {
+  const ages = agesOf(session);
+  const shown = DISPLAY_MIN_AGE[session.kind];
+  return { min: session.kind === 'summer_week' && ages.min < shown ? shown : ages.min, max: ages.max };
+};
 /** "ages 5 to 6", "ages 7 and up" */
 export const agesWords = (ages: { min: number; max: number | null }): string => (ages.max == null ? `ages ${ages.min} and up` : ages.max === ages.min ? `age ${ages.min}` : `ages ${ages.min} to ${ages.max}`);
 
