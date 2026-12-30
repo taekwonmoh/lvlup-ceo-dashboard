@@ -40,7 +40,7 @@ const REACH = `Text ${PARTY_TEXT}, call ${PARTY_PHONE}, or email ${PARTY_EMAIL}.
 const KINDS: Record<string, string> = { camp: 'Camp', group: 'Group event', movement: 'Movement Academy', party: 'Birthday party', other: 'Go Ninja' };
 const DAY = 86_400;
 
-const SITES = new Set(['https://goninja.net', 'https://www.goninja.net']);
+const SITES = new Set(['https://goninja.net', 'https://www.goninja.net', 'https://letsgoninja.com', 'https://www.letsgoninja.com']);
 const localSite = (origin: string) => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 
 const no = (status: number, code: string, message: string, field?: string) => new CrmError(status, code, message, field ? { field } : undefined);
