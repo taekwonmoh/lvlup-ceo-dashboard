@@ -300,6 +300,8 @@ export type Sendable = {
   attachments?: NonNullable<OutboundRequest['renderedOverride']>['attachments']; pictured?: string;
   /** Set by a newsletter. */
   unsubscribeUrl?: string;
+  /** The login that wrote it. Kept on the log row, so a thread can say who sent it. */
+  by?: string;
 };
 
 /**
@@ -370,7 +372,7 @@ export async function deliverTo(
       memberId: item.target.typed ? item.target.typed.match?.memberId ?? null : item.target.lead ? null : item.target.memberId,
       ...(item.target.leadId ? { leadId: item.target.leadId } : {}),
       // Exactly what was typed, and the login that sent it.
-      ...(item.target.typed ? { recordNote: { typed: item.target.typed.raw, by: item.target.typed.by } } : {}),
+      ...(item.target.typed ? { recordNote: { typed: item.target.typed.raw, by: item.target.typed.by } } : item.by ? { recordNote: { by: item.by } } : {}),
       fields: {},
       renderedOverride: {
         subject: item.subject, text: item.text, textBody: item.text, ...(item.html ? { html: item.html } : {}),
@@ -486,7 +488,7 @@ export async function handleStaffMessages(input: Input): Promise<{ status: numbe
   const deps = depsFor(input.pool, env, input.deps);
   await audit(input.pool, input.actor, typed ? 'staff_message_typed' : 'staff_message_send', 'staff_message', sendId);
   const results: RecipientOutcome[] = held.map(row => ({ memberId: row.memberId, status: 'held', reason: row.reason, to: [] }));
-  for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, pictures ? { ...item, ...emailWithPictures(item.text, pictures) } : item, now));
+  for (const item of ready) results.push(await deliverTo(env, deps, channel, sendId, { ...item, by: input.actor.email, ...(pictures ? emailWithPictures(item.text, pictures) : {}) }, now));
   const count = (status: RecipientOutcome['status']) => results.filter(row => row.status === status).length;
   return {
     status: 200,
@@ -568,7 +570,7 @@ async function replyToThread(
   // The thread subject is stored text, not a template, so only the body is merged.
   const { ready, held } = await planRecipients(pool, channel, '', body, [threadTarget(row, channel, thread)]);
   if (!ready.length) throw new CrmError(409, held[0].reason, HELD_MESSAGE[held[0].reason]);
-  const item: Sendable = { ...ready[0], subject, ...(pictures ? emailWithPictures(ready[0].text, pictures) : {}) };
+  const item: Sendable = { ...ready[0], subject, by: actor.email, ...(pictures ? emailWithPictures(ready[0].text, pictures) : {}) };
 
   await audit(pool, actor, 'staff_message_reply', 'message_thread', threadId);
   const outcome = await deliverTo(env, depsFor(pool, env, input.deps), channel, sendId, item, now);

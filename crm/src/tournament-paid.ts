@@ -185,6 +185,8 @@ export function paidForOne(rules: TournamentRules, facts: Facts, prepaid: Prepai
   const group = groupOf(rules, facts, prepaid);
   const one = group?.oneEvent?.who.includes(facts.who) ? group.oneEvent : null;
   if (!one || prepaid.oneEvent || prepaid.coversExtras) return false;
+  // The third person of a family paid less for the whole group, not the price of one event.
+  if (rules.family && group!.family && [group!.family.oneCents, group!.family.packageCents].includes(prepaid.amountPaidCents)) return false;
   const full = one.packageCents != null && group!.packageCents != null ? group!.packageCents : group!.oneCents;
   return prepaid.amountPaidCents <= (one.packageCents ?? one.oneCents) && prepaid.amountPaidCents < full;
 }

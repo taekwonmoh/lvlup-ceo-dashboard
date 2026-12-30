@@ -369,3 +369,92 @@ test('a change on a package after its first date says that nothing goes back', a
   assert.match(page.text(), /Nothing to give back\. A 2-tournament package cannot be refunded after the first tournament\./);
   assert.doesNotMatch(page.text(), /\$\d+ to give back/);
 });
+
+test('the family price: staff see it with the other prices, change it, turn it off, and the server gets exactly that', async () => {
+  const page = await desk({ say: sent => (sent.method === 'PUT' ? ok(setup({ saved: { active: true, version: 4, rules: sent.body.rules, partnerEventId: null } })) : undefined) });
+  await page.click('tn-rules');
+  assert.match(page.text(), /Family price From the 3rd person of a family: Tigers &amp; Beginners \$25, Tiger Leaders \$25, Traditional \$35, each extra event \$10/, 'closed, it says the amounts');
+  await page.click('tn-fold', { 'data-key': 'family' });
+  assert.match(page.text(), /two others of the same family account are already signed up for this tournament at the usual price/);
+  assert.match(page.text(), /nobody is billed again and nobody gets money back by itself/);
+  assert.match(page.text(), /Traditional Usual price \$60, package \$120/);
+  assert.match(page.html(), /data-tn="groups\.2\.family\.oneCents" value="35\.00"/);
+  assert.match(page.html(), /data-tn="groups\.2\.family\.packageCents" value="70\.00"/);
+  assert.match(page.html(), /data-tn="family\.extra\.oneCents" value="10\.00"/);
+  await page.set({ 'data-tn': 'groups.0.family.oneCents', 'data-money': '' }, '$20');
+  await page.set({ 'data-tn': 'groups.0.family.packageCents', 'data-money': '' }, '');
+  await page.set({ 'data-tn': 'family.extra.oneCents', 'data-money': '' }, '12.50');
+  await page.click('tn-save');
+  let { rules } = page.sent[0].body;
+  assert.deepEqual([rules.family, rules.groups[0].family, rules.groups[2].family], [{ from: 3, extra: { oneCents: 1250, packageCents: 2000 } }, { oneCents: 2000, packageCents: null }, { oneCents: 3500, packageCents: 7000 }]);
+  // Turned off, and on again: it starts at the usual prices, so nothing is lower until somebody types it.
+  await page.click('tn-rules');
+  await page.click('tn-fold', { 'data-key': 'family' });
+  await page.set({ 'data-tn': 'family' }, false);
+  assert.match(page.text(), /Family price No family price/);
+  assert.doesNotMatch(page.html(), /data-tn="groups\.\d\.family\./);
+  await page.click('tn-save');
+  rules = page.sent[1].body.rules;
+  assert.equal(rules.family, null);
+  // A set with no family price, the Regional: nothing is shown until the box is checked.
+  await page.click('tn-rules');
+  await page.tap('tn-preset', 'Regional');
+  await page.click('tn-fold', { 'data-key': 'family' });
+  assert.doesNotMatch(page.html(), /data-tn="family\.extra/);
+  await page.set({ 'data-tn': 'family' }, true);
+  assert.match(page.html(), /data-tn="groups\.0\.family\.oneCents" value="55\.00"/);
+  assert.match(page.html(), /data-tn="family\.extra\.oneCents" value="20\.00"/);
+  await page.set({ 'data-tn': 'groups.0.family.oneCents', 'data-money': '' }, '45');
+  await page.click('tn-save');
+  rules = page.sent[2].body.rules;
+  assert.deepEqual([rules.family, rules.groups.map((group: any) => group.family)], [{ from: 3, extra: { oneCents: 2000, packageCents: 4000 } }, [{ oneCents: 4500, packageCents: null }, null, null]]);
+});
+
+test('signing up the third child of a family: the page says what the CRM counts, shows its price, and asks for a reason when staff say otherwise', async () => {
+  const third = { ...person0, groups: (person0 as any).groups.map((group: any) => (group.key === 'traditional' ? { ...group, oneCents: 3500, fullCents: 6000 } : group)), extraCents: 1000, familyPrice: { name: '3rd family member price', from: 3 } };
+  const page = await desk({ say: sent => {
+    if (sent.path === T + '/quote') {
+      const used = sent.body.familyPrice !== false;
+      return ok({
+        person: used ? third : person0, family: { name: '3rd family member price', from: 3, counted: true, used },
+        price: sent.body.entry ? { lines: [{ label: used ? 'Traditional, 3rd family member price' : 'Traditional', cents: used ? 3500 : 6000 }], totalCents: used ? 3500 : 6000, paidTo: 'lvlup' } : null,
+      });
+    }
+    if (sent.path === T + '/sign-up') return ok({ persisted: true, draft: { status: 'registered' } }, 201);
+    return undefined;
+  } });
+  await page.tap('tn-add', 'Sign up a student');
+  await page.click('roster-pick', { 'data-event': EVENT, 'data-id': ANA, 'data-name': 'Ana Alder' });
+  assert.match(page.text(), /Traditional, \$35 \(fits this student\)/, 'the price of the third one, as the server sent it');
+  assert.equal('familyPrice' in page.posts(T + '/quote')[0].body, false, 'the page does not say who is the third: the CRM counts');
+  await page.set({ 'data-tn-event': 'forms' }, true);
+  assert.match(page.html(), /data-tn-p="family" checked/);
+  assert.match(page.text(), /3rd family member price Two others of this family are signed up at the usual price, so the CRM counts this one as the 3rd family member\./);
+  assert.match(page.text(), /Traditional, 3rd family member price \$35 Total \$35/);
+  assert.doesNotMatch(page.html(), /id="tn-reason"/);
+  // Staff untick it: the usual price, and a reason is asked for.
+  await page.set({ 'data-tn-p': 'family' }, false);
+  assert.match(page.text(), /Total \$60/);
+  assert.match(page.text(), /You changed it, so write a reason\./);
+  assert.match(page.html(), /id="tn-reason"[^>]*placeholder="Why the family price, or why not"/);
+  await page.set({ 'data-tn-p': 'reason' }, 'Billed with the other household');
+  await page.click('tn-person-save');
+  const sent = page.posts(T + '/sign-up')[0].body;
+  assert.deepEqual([sent.familyPrice, sent.reason, 'price' in sent], [false, 'Billed with the other household', false]);
+});
+
+test('the roster says who has the family price, and a change keeps it without counting the family again', async () => {
+  const has = person({ entry: entry({ totalCents: 4500, familyPrice: true }) });
+  const page = await desk({ people: [has], say: sent => {
+    if (sent.path === T + '/quote') return ok({ person: person0, family: { name: '3rd family member price', from: 3, counted: false, used: sent.body.familyPrice === true }, price: null });
+    if (sent.path === `${T}/entries/${SIGN_UP}`) return ok({ before: entry({ totalCents: 4500 }), after: { ...entry({ totalCents: 4500 }), lines: [{ label: 'Traditional, 3rd family member price', cents: 3500 }], paidTo: 'lvlup' }, owedCents: 0, paid: false, family: { name: '3rd family member price', from: 3, counted: true, used: true }, saved: false });
+    return undefined;
+  } });
+  assert.match(page.text(), /Traditional · Family price/);
+  await page.tap('tn-edit', 'Change');
+  assert.equal(page.posts(T + '/quote')[0].body.familyPrice, true, 'the price they have is sent, so nothing is counted again');
+  assert.equal(page.posts(`${T}/entries/${SIGN_UP}`)[0].body.familyPrice, true);
+  assert.match(page.html(), /data-tn-p="family" checked/);
+  assert.match(page.text(), /They signed up at this price, and keep it\./);
+  assert.doesNotMatch(page.text(), /You changed it/);
+});
