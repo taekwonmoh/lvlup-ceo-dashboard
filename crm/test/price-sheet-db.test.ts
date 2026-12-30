@@ -161,6 +161,21 @@ test('upgrades are the amounts the upgrade step charges, with who may take money
   assert.deepEqual(by.adp.promos, []);
 });
 
+test('the Tiger Leaders card shows only at a school that sells Tiger Leaders', async () => {
+  const kinds = async (school: string) => (await sheet(school, { schools: [school] })).body.lvlup;
+  assert.deepEqual((await kinds('waunakee')).upgrades.map((up: any) => up.kind), ['adp', 'tiger_leaders', 'legacy']);
+  assert.deepEqual((await kinds('waunakee')).tigerLeaderToAdp, { monthlyCents: 3000, fourWeekCents: 3000 });
+  // Verona has no Tiger Leaders membership in this catalog, and an old one that is not for sale does not count.
+  await plan('verona', 'Tiger Leaders 2026', 20900, 'every_4_weeks', { group: 'tigers', offered: false });
+  const none = await kinds('verona');
+  assert.deepEqual(none.upgrades.map((up: any) => up.kind), ['adp', 'legacy']);
+  assert.equal(none.tigerLeaderToAdp, null);
+  assert.doesNotMatch(JSON.stringify(none), /Tiger Leaders/);
+  await plan('verona', '2027 Tiger Leaders', 22900, 'every_4_weeks', { group: 'tigers' });
+  assert.deepEqual((await kinds('verona')).upgrades.map((up: any) => up.kind), ['adp', 'tiger_leaders', 'legacy']);
+  await pool.query(`delete from plans where location_id = 'verona' and name like '%Tiger Leaders%'`);
+});
+
 test('a promotion that runs today shows on its upgrade, once its table and switch are there', async () => {
   await pool.query(`create table if not exists upgrade_promos (name text, programs text[], fee_off_cents integer, months_off smallint, starts_on date, ends_on date, active boolean)`);
   await pool.query(`insert into upgrade_promos values ('New Year upgrade', '{adp,tiger_leaders}', 10000, 1, '2000-12-01', '2099-01-31', true), ('Over', '{adp}', 5000, 0, null, '2000-11-30', true), ('Off', '{legacy}', 5000, 0, null, null, false)`);

@@ -175,6 +175,7 @@ export function lvlupMemberships(plans: PlanRow[], promos: Array<Promo & { progr
       promos: promos.filter(promo => promo.programs.includes(kind)).map(({ programs: _programs, ...promo }) => promo),
     };
   };
+  const tigersSold = of('tigers').length > 0;
   return {
     standard: {
       sizes: standard.map(({ key, name, perWeek, includes }) => ({ key, name, perWeek, includes })),
@@ -187,8 +188,9 @@ export function lvlupMemberships(plans: PlanRow[], promos: Array<Promo & { progr
     miniTigers: of('mini_tigers'),
     other: of('other'),
     extras: of('extra'),
-    upgrades: [upgrade('adp', 'adp'), upgrade('tiger_leaders', 'tigers'), upgrade('legacy', 'legacy')],
-    tigerLeaderToAdp: { monthlyCents: UPGRADE_ADD_CENTS.tl_to_adp.monthly, fourWeekCents: UPGRADE_ADD_CENTS.tl_to_adp.every_4_weeks },
+    // Tiger Leaders is not at every school. Its card shows only where the catalog has a Tiger Leaders membership for sale.
+    upgrades: [upgrade('adp', 'adp'), ...(tigersSold ? [upgrade('tiger_leaders', 'tigers')] : []), upgrade('legacy', 'legacy')],
+    tigerLeaderToAdp: tigersSold ? { monthlyCents: UPGRADE_ADD_CENTS.tl_to_adp.monthly, fourWeekCents: UPGRADE_ADD_CENTS.tl_to_adp.every_4_weeks } : null,
   };
 }
 
