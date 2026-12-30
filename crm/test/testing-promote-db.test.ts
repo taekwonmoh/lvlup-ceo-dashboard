@@ -50,9 +50,9 @@ before(async () => {
 });
 after(() => pool.end());
 
-test('309 applies twice, stores export columns, and the undo removes only this change', async () => {
-  const sql = readFileSync(new URL('../migrations/309_testing_promotions.sql', import.meta.url), 'utf8');
-  const undo = readFileSync(new URL('../migrations/undo/309_testing_promotions.sql', import.meta.url), 'utf8');
+test('310 applies twice, stores export columns, and the undo removes only this change', async () => {
+  const sql = readFileSync(new URL('../migrations/310_testing_promotions.sql', import.meta.url), 'utf8');
+  const undo = readFileSync(new URL('../migrations/undo/310_testing_promotions.sql', import.meta.url), 'utf8');
   await pool.query(sql);
   await pool.query(sql);
   const cols = (await pool.query(`select column_name from information_schema.columns where table_name = 'testing_promotion_results'`)).rows.map(row => row.column_name);

@@ -1,4 +1,4 @@
--- Undo 309: drop the Promote testers tables and the two rank-history columns
+-- Undo 310: drop the Promote testers tables and the two rank-history columns
 -- this migration added. Rank awards already written stay on member_rank_events.
 -- Safe to run twice.
 

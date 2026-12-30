@@ -1,4 +1,4 @@
--- 309: batch belt-test promotions and stored results for a later ATA export.
+-- 310: batch belt-test promotions and stored results for a later ATA export.
 --
 -- Staff open Promote testers on a testing event, fix exceptions, and confirm
 -- once. Each tester keeps current rank, new rank, test type, outcome, test
@@ -9,7 +9,7 @@
 -- Additive. Does not charge, does not send, and does not remove rows.
 -- Apply to the TEST CRM database only when reviewing this change.
 -- Do not apply it to production. Do not run npm run migrate against production.
--- Undo: migrations/undo/309_testing_promotions.sql.
+-- Undo: migrations/undo/310_testing_promotions.sql.
 
 alter table member_rank_events add column if not exists awarded_by text;
 alter table member_rank_events add column if not exists testing_event_id uuid;
