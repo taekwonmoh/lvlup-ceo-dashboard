@@ -31,10 +31,9 @@ export async function lessonSwitches(db: Sql): Promise<LessonSwitches> {
     const online = rows.some(row => row.key === 'private_lessons_online' && row.enabled === true);
     const setup = rows.find(row => row.key === 'private_lesson_setup');
     return { online, desk: online || setup?.enabled === true, setupKnown: !!setup };
-  } catch (err) {
-    // A database from before the switch list: everything is off, as before.
-    if ((err as { code?: string })?.code === '42P01') return { online: false, desk: false, setupKnown: false };
-    throw err;
+  } catch {
+    // The switches cannot be read: everything is off, as featureOn answers.
+    return { online: false, desk: false, setupKnown: false };
   }
 }
 

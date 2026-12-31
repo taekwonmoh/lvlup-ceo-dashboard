@@ -185,11 +185,16 @@ test('a login with one location has no location buttons to press', async () => {
   assert.equal(html().includes('#afterschool'), false);
 });
 
-test('on a phone Both stays the word Both, with no logo on the light button', async () => {
+test('on a phone Both is the two logos too, and every logo of the switch is one that reads on white', async () => {
   const { html } = await boot('#today', ninja(), {}, 375);
   assert.match(html(), /id="sd-btn-phone"[^>]*aria-label="Both\. Change to another side"/);
-  assert.match(html(), /class="sd-both">Both</);
-  assert.equal(/sd-btn-phone[\s\S]*sd-logo/.test(html().slice(html().indexOf('sd-btn-phone'), html().indexOf('sd-btn-phone') + 400)), false);
+  const phone = /id="sd-btn-phone"[\s\S]*?<\/button>/.exec(html());
+  assert.ok(phone);
+  assert.match(phone![0], /class="sd-pair"><img class="sd-logo lv" src="[^"]*\/lvlup-wordmark\.png" alt=""><img class="sd-logo go" src="[^"]*\/goninja-logo\.png" alt="">/);
+  // The switch and its list are white everywhere: no white logo, and the whole LVLUP wordmark, not the arrow alone.
+  const drawn = [...html().matchAll(/<img class="sd-logo (?:lv|go)" src="([^"]+)"/g)].map(hit => hit[1].split('/').pop());
+  assert.ok(drawn.length >= 2);
+  assert.deepEqual([...new Set(drawn)].sort(), ['goninja-logo.png', 'lvlup-wordmark.png']);
 });
 
 test('a phone has the small switch at the top, five buttons at the bottom, and the switch again in More', async () => {

@@ -252,13 +252,14 @@
   /* ---- drawing ---- */
   function arrows() { return '<svg class="ico sd-arrows" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></svg>'; }
   function mark(which) {
-    if (which === 'goninja') return '<img class="sd-logo go" src="../../images/goninja-logo-white.png" alt="">';
-    if (which === 'lvlup') return '<img class="sd-logo lv" src="../../images/lvlup-logo.png" alt="">';
+    // Every place the switch is drawn is white, so both are the logos made for a light page: the whole
+    // LVLUP wordmark in blue, and the Go Ninja logo with GO in black. The white Go Ninja logo showed only NINJA.
+    if (which === 'goninja') return '<img class="sd-logo go" src="../../images/goninja-logo.png" alt="">';
+    if (which === 'lvlup') return '<img class="sd-logo lv" src="../../images/lvlup-wordmark.png" alt="">';
     return '<span class="sd-all">All ' + (listOf('lvlup').length + listOf('goninja').length) + '</span>';
   }
-  /** Both logos, LVLUP then Go Ninja. The phone keeps the word Both: its button is light, and the Go Ninja logo is white. */
+  /** Both logos side by side, LVLUP then Go Ninja, on a phone too. */
   function bothMarks(where) {
-    if (where === 'phone') return '<strong class="sd-both">Both</strong>';
     return '<span class="sd-pair">' + mark('lvlup') + mark('goninja') + '</span>';
   }
   function about(which) {
