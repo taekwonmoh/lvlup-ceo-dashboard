@@ -1,12 +1,26 @@
-/** Photo frames follow the belt. A black belt is black, never gold. */
+/** Photo frames follow the belt. A black belt is black, never gold, and a
+ * degree black belt shows one black stripe per degree on that frame. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ANA, full, ok, PROFILE } from './live-desk-fixtures.ts';
 import { openDesk, type Reply, type Sent } from './live-desk-harness.ts';
 
+await import(new URL('../ui/belt-frame.js', import.meta.url).href);
+const framesApi = (globalThis as unknown as { CrmBeltFrame: {
+  blackBeltRank: (row: Record<string, unknown>) => boolean;
+  beltFrame: (row: Record<string, unknown>) => string;
+  blackBeltDegree: (row: Record<string, unknown>) => number;
+  degreeBarsHtml: (row: Record<string, unknown>) => string;
+} }).CrmBeltFrame;
+
 const css = readFileSync(new URL('../ui/portal.css', import.meta.url), 'utf8');
 const drawer = (page: { html: () => string }) => page.html().split('class="drawer"')[1] || '';
+const bars = (html: string) => {
+  const hit = html.match(/<span class="degree-bars" data-degree="(\d+)"[^>]*>(.*?)<\/span>/);
+  if (!hit) return 0;
+  return (hit[2].match(/<i><\/i>/g) || []).length;
+};
 
 function members(rankName: string, beltRank = rankName) {
   return {
@@ -36,17 +50,61 @@ test('a black belt photo frame is black, with no gold class', () => {
   assert.doesNotMatch(frames, /#d4a017|#fde68a|#a16207|gold/i);
 });
 
+test('degree stripes on a black frame are black, with a light hairline between them', () => {
+  assert.match(css, /\.avatar \.degree-bars \{[^}]*background:\s*#f5f5f7/);
+  assert.match(css, /\.avatar \.degree-bars i \{[^}]*background:\s*#111111/);
+  assert.match(css, /\.avatar \.degree-bars \{[^}]*gap:\s*1px/);
+});
+
+test('degree count follows the rank, including recommended and decided names', () => {
+  assert.equal(framesApi.blackBeltDegree({ rankName: '1st Degree Black Belt' }), 1);
+  assert.equal(framesApi.blackBeltDegree({ rankName: '3rd Degree Black Belt' }), 3);
+  assert.equal(framesApi.blackBeltDegree({ rankName: '5th Degree Black Belt' }), 5);
+  assert.equal(framesApi.blackBeltDegree({ rankName: '3rd Degree Black Belt - R' }), 3);
+  assert.equal(framesApi.blackBeltDegree({ rankName: '3rd Degree Black Belt Recommended' }), 3);
+  assert.equal(framesApi.blackBeltDegree({ rankName: '2nd Degree Black Belt Decided' }), 2);
+  assert.equal(framesApi.blackBeltDegree({ rankKey: 'bb5', rankName: 'Black' }), 5);
+  assert.equal(framesApi.blackBeltDegree({ rankName: 'Red / Black' }), 0);
+  assert.equal(framesApi.blackBeltDegree({ rankName: 'Orange Belt' }), 0);
+  assert.equal(framesApi.beltFrame({ rankName: 'Orange Belt' }), 'belt-gold');
+  assert.equal((framesApi.degreeBarsHtml({ rankName: '5th Degree Black Belt' }).match(/<i><\/i>/g) || []).length, 5);
+});
+
 test('a live black belt profile frames the photo in black', async () => {
   const page = await openRank('1st Degree Black Belt');
   const html = drawer(page);
   assert.match(html, /class="avatar belt-black"/);
   assert.doesNotMatch(html, /class="avatar belt-gold"/);
   assert.doesNotMatch(html, /class="avatar belt-rank-gold"/);
+  assert.equal(bars(html), 1);
 });
 
-test('Red / Black uses the same black frame', async () => {
+test('a live 3rd degree profile shows three degree stripes', async () => {
+  const page = await openRank('3rd Degree Black Belt');
+  const html = drawer(page);
+  assert.match(html, /class="avatar belt-black"/);
+  assert.equal(bars(html), 3);
+});
+
+test('a live 5th degree profile shows five degree stripes', async () => {
+  const page = await openRank('5th Degree Black Belt');
+  const html = drawer(page);
+  assert.match(html, /class="avatar belt-black"/);
+  assert.equal(bars(html), 5);
+});
+
+test('a recommended black belt keeps the degree stripe count', async () => {
+  const page = await openRank('3rd Degree Black Belt - R');
+  const html = drawer(page);
+  assert.match(html, /class="avatar belt-black"/);
+  assert.equal(bars(html), 3);
+});
+
+test('Red / Black uses the same black frame and no degree stripes', async () => {
   const page = await openRank('Red / Black');
-  assert.match(drawer(page), /class="avatar belt-black"/);
+  const html = drawer(page);
+  assert.match(html, /class="avatar belt-black"/);
+  assert.equal(bars(html), 0);
 });
 
 test('a color belt with a black stripe is not framed as a black belt', async () => {
@@ -54,6 +112,7 @@ test('a color belt with a black stripe is not framed as a black belt', async () 
   const html = drawer(page);
   assert.doesNotMatch(html, /class="avatar belt-black"/);
   assert.match(html, /class="avatar belt-white"/);
+  assert.equal(bars(html), 0);
 });
 
 test('an orange belt keeps the ordinary frame', async () => {
@@ -61,4 +120,5 @@ test('an orange belt keeps the ordinary frame', async () => {
   const html = drawer(page);
   assert.doesNotMatch(html, /class="avatar belt-black"/);
   assert.match(html, /class="avatar belt-gold"/);
+  assert.equal(bars(html), 0);
 });

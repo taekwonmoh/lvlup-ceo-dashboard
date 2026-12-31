@@ -1501,6 +1501,8 @@
       growthCells: growthCells(),
       inView: inView,
       sideSchools: sideNow() === 'both' ? null : previewSchools().map(function (row) { return row.id; }).filter(function (id) { return window.CrmSide.holds(id); }),
+      beltFrame: beltFrame,
+      degreeBars: degreeBarsHtml,
     };
   }
 
@@ -3184,29 +3186,11 @@
     return '<span class="face">' + esc(String((row && row.first) || '?').slice(0, 1)) + '</span>';
   }
   /** Photo frames follow the belt. A black belt is black, never gold. */
-  function blackBeltRank(row) {
-    var rank = String((row && row.beltRank) || '').toLowerCase();
-    var name = String((row && (row.belt || row.rank || row.rankName)) || '').toLowerCase();
-    var key = String((row && (row.rankKey || row.rankId || row.canonicalRankId)) || '').toLowerCase();
-    var text = (rank + ' ' + name).replace(/[_/]+/g, ' ');
-    if (rank === 'black') return true;
-    if (/(^|[.\s_-])bb\d/.test(key) || key === 'black' || key === 'red_black' || key === 'black_black' || key.indexOf('red_black') >= 0) return true;
-    // Color belts with a black stripe are not black belts.
-    if ((/\bblack stripe\b/.test(text) || /\bblack solid\b/.test(text)) && !/\bblack belt\b/.test(text) && key !== 'black_black') return false;
-    if (/\bred\s+black\b/.test(text) || /\bblack belt\b/.test(text) || /\bdegree black\b/.test(text)) return true;
-    if (name === 'black' || rank === 'black belt') return true;
-    if (/\b\d+(st|nd|rd|th)\s+dan\b/.test(text)) return true;
-    return false;
-  }
-  function beltFrame(row) {
-    if (!row || row.role === 'parent') return 'belt-parent';
-    var name = String(row.belt || row.rank || row.rankName || '').toLowerCase();
-    if (blackBeltRank(row)) return 'belt-black';
-    if (name.indexOf('yellow') >= 0) return 'belt-yellow';
-    if (name.indexOf('white') >= 0 || name === 'new') return 'belt-white';
-    if (name.indexOf('green') >= 0) return 'belt-green';
-    if (/\bgold\b/.test(name)) return 'belt-rank-gold';
-    return 'belt-gold';
+  function beltFrames() { return window.CrmBeltFrame; }
+  function beltFrame(row) { return beltFrames() ? beltFrames().beltFrame(row) : 'belt-gold'; }
+  function degreeBarsHtml(row) { return beltFrames() ? beltFrames().degreeBarsHtml(row) : ''; }
+  function avatarHtml(row) {
+    return '<span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + degreeBarsHtml(row) + '</span>';
   }
 
   function photoRows() {
@@ -3445,7 +3429,7 @@
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
-        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
+        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '">' + avatarHtml(row) + '<span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : nobodyHere())) + '</div>';
   }
 
@@ -5176,13 +5160,13 @@
   function memberTopCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
-      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, openMember: openMember,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, degreeBars: degreeBarsHtml, openMember: openMember,
       openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
     };
   }
   function memberTopWho(who, desk) {
     var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
-    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, beltRank: who.beltRank, rankKey: who.rankKey });
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, rankName: (desk && desk.profile && desk.profile.rank) || who.rankName, beltRank: who.beltRank, rankKey: who.rankKey });
   }
 
   /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
@@ -5236,7 +5220,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar ' + beltFrame(who) + '">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="who-head">' + avatarHtml(who) + '<div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -5273,7 +5257,7 @@
     var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     var down = ui.memberDeskError && !desk;
     var top = window.CrmMemberTop && who.role !== 'parent' && !ninja ? window.CrmMemberTop : null;
-    var oldHead = '<div class="who-head"><span class="avatar ' + beltFrame(shown) + '">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+    var oldHead = '<div class="who-head">' + avatarHtml(shown) + '<div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
       '<div class="profile-bar">' + (who.school && !ninja ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
