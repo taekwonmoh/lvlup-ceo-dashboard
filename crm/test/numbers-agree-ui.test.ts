@@ -87,6 +87,11 @@ test('the side menu shows the number of new leads on Leads only, not on Members 
   for (const width of [1440, 1100]) {
     const page = bootDesk('#today', full, width);
     await page.settle();
+    // Closed, the People group carries the count of the rows inside it.
+    const shut = page.html().slice(0, page.html().indexOf('<main'));
+    assert.match(shut, /data-group="people"[^>]*>(?:(?!<\/button>).)*<span class="nav-badge">\d+</s, 'People has the count while closed at ' + width);
+    await page.click('menu-group', { 'data-group': 'people' });
+    await page.settle();
     const html = page.html();
     const rail = html.slice(0, html.indexOf('<main'));
     const leads = /data-act="member-stage" data-stage="leads"[^>]*>(?:(?!<\/button>).)*<span class="nav-badge">(\d+)</s.exec(rail);

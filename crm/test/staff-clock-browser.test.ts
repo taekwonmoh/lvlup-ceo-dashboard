@@ -33,11 +33,15 @@ const wide = () => b.run('document.documentElement.scrollWidth <= innerWidth');
 
 test('with the switch off, the menu, the clock link and the pages are as before', { skip }, async () => {
   await b.open({ hash: '#staff-schedule', tree, width: 1440, at: NOW, on: false });
-  await b.until(`/#today|^$/.test(location.hash) || !!document.querySelector('.rail-label')`);
+  await b.until(`/#today|^$/.test(location.hash) || !!document.querySelector('.rail .railbtn')`);
   await b.pause(500);
   assert.equal(await b.run(`document.querySelectorAll('[data-tab="staff-schedule"], [data-tab="time-off"], .sft').length`), 0);
   assert.equal(await b.run(`[...document.querySelectorAll('.rail-label')].some(one => /My shift/i.test(one.textContent))`), false);
-  assert.equal(await b.run(`document.querySelector('.railbtn[href*="clock"]').getAttribute('href')`), '/#clock');
+  // The menu has one Staff row. Its page has the clock link, and the scheduler of the classic dashboard next to it.
+  assert.deepEqual(await b.run(`[document.querySelectorAll('.rail .railbtn[data-tab="staff"]').length, document.querySelectorAll('.rail a').length]`), [1, 0]);
+  await b.tap('.rail .railbtn[data-tab="staff"]');
+  await b.until(`location.hash === '#staff' && !!document.querySelector('.staff-way')`);
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.staff-way')].map(one => [one.getAttribute('href'), one.target, one.querySelector('strong').textContent])`), [['/#clock', '_blank', 'Clock in or out'], ['/classic.html#schedule', '_blank', 'Staff schedule']]);
   assert.equal(await b.run('window.__clock.writes.length'), 0);
 });
 
@@ -307,7 +311,10 @@ test('days with approved time off cannot be ticked, and Copy last week says who 
 
 test('front desk reads the posted week, asks for time off, and cannot open the rest', { skip }, async () => {
   await open('#my-schedule', { who: DESK });
-  assert.deepEqual(await b.run(`[...document.querySelectorAll('.railbtn')].map(one => one.dataset.tab).filter(one => ['my-schedule','time-off','staff-schedule','hours'].includes(one))`), ['my-schedule', 'time-off']);
+  // The shift pages are behind the one Staff row of the menu, and listed above each of them.
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.staff-ways-tabs [data-tab]')].map(one => one.dataset.tab)`), ['my-schedule', 'time-off']);
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.dataset.tab).filter(one => ['my-schedule','time-off','staff-schedule','hours','staff'].includes(one))`), ['staff']);
+  assert.equal(await b.run(`document.querySelector('.rail .railbtn[data-tab="staff"]').getAttribute('aria-current')`), 'page');
   assert.equal(await b.run(`document.querySelectorAll('button.sft-shift, .sft-add').length`), 0);
   assert.doesNotMatch(await b.text('.sft-grid'), /9a – 12p/, 'a shift that is not posted is not shown');
   for (const hash of ['#staff-schedule', '#hours']) { await open(hash, { who: DESK }); assert.match(await b.text('.sft'), /cannot open this page/); }
@@ -372,19 +379,26 @@ const FULL_MENU = { '/v1/desk/family-requests': { on: true, requests: [], emails
 test('the narrow menu of an iPad shows every word, however many pages there are', { skip }, async () => {
   for (const [width, height] of [[820, 1180], [768, 1024], [1180, 820], [1024, 768]]) for (const start of ['lvlup', 'goninja', 'both']) {
     await b.open({ hash: '#staff-schedule', tree, width, height, touch: true, at: NOW, side: { ...SIDES, start }, answers: FULL_MENU });
-    await b.until(`!!document.querySelector('.sft-grid')${start === 'lvlup' ? ` && ['family-requests', 'family-groups', 'referrals'].every(id => document.querySelector('.rail [data-tab="' + id + '"]'))` : ''}`);
+    await b.until(`!!document.querySelector('.sft-grid')${start === 'goninja' ? '' : ` && !!document.querySelector('.rail [data-group="people"]')`}`);
     const at = `${start} at ${width} by ${height}`;
     if (width > 1000) { await b.tap('.rail-toggle'); await b.pause(300); }
-    assert.ok(await b.run(`document.querySelectorAll('.rail > button, .rail > a').length`) > 9, at);
+    // Every group open, so the menu is as long as it can be.
+    await b.run(`(async () => { for (let i = 0; i < 4; i += 1) { const one = document.querySelector('.rail [data-act="menu-group"][aria-expanded="false"]'); if (!one) break; one.click(); await new Promise(done => setTimeout(done, 200)); } })()`);
+    if (start !== 'goninja') await b.until(`['family-requests', 'family-groups', 'referrals'].every(id => document.querySelector('.rail [data-tab="' + id + '"]'))`);
+    // The Go Ninja menu lost four rows: the clock and the shift pages are one Staff row now.
+    const count = await b.run(`document.querySelectorAll('.rail button, .rail a').length`);
+    assert.ok(count > (start === 'goninja' ? 5 : 14), at + ': ' + count);
     await shot(`dialog-ipad-menu-${start}-${width}`);
     assert.deepEqual(await b.run(CUT), [], at);
     // The menu scrolls instead, and the last button can be reached.
     assert.ok(await b.run(`(() => { const rail = document.querySelector('.rail'); rail.scrollTop = 99999; const last = [...rail.querySelectorAll('button, a')].filter(one => one.offsetParent).pop().getBoundingClientRect(); return last.bottom <= innerHeight + 1; })()`), at);
-    if (start === 'goninja') assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).filter(one => /Clock|shifts|schedule|Time off|Staff|Hours/.test(one))`), ['Clock', 'My shifts', 'Time off', 'Staff', 'Hours'], at);
+    // One Staff row in each menu. The clock and the four shift pages are listed above the page.
+    assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).filter(one => /Clock|shifts|Time off|Staff|Hours/.test(one))`), ['Staff'], at);
+    assert.deepEqual(await b.run(`[...document.querySelectorAll('.staff-ways-tabs .chip')].map(one => one.innerText.trim())`), ['Clock in or out', 'My schedule', 'Time off', 'Staff schedule', 'Hours'], at);
     await b.tap('.rail-toggle');
     await b.pause(300);
     assert.deepEqual(await b.run(CUT), [], 'open, ' + at);
-    if (start === 'goninja') assert.match(await b.run(`document.querySelector('.rail').innerText`), /Staff schedule/, at);
+    if (start === 'goninja') assert.match(await b.run(`document.querySelector('.rail').innerText`), /Staff/, at);
   }
 });
 
@@ -874,9 +888,11 @@ test('every page fits a phone, an iPad both ways, and a computer', { skip }, asy
   await b.open({ hash: '#staff-schedule', tree, width: 1440, at: NOW, side: { list: ['lvlup', 'goninja', 'both'], start: 'goninja', lvlup: ['waunakee', 'eastmad', 'verona', 'deforest'], goninja: ['goninjaW', 'goninjaV'], camps: [], afterSchool: [] } });
   await b.until(`document.documentElement.getAttribute('data-side') === 'goninja' && !!document.querySelector('.sft-grid')`);
   assert.deepEqual(await b.run(`[...document.querySelectorAll('.sft-chips .chip')].map(one => one.textContent)`), ['All', 'Waunakee', 'Verona']);
-  assert.equal(await b.run(`document.querySelectorAll('.railbtn[data-tab="staff-schedule"]').length`), 1);
+  assert.deepEqual(await b.run(`[document.querySelectorAll('.railbtn[data-tab="staff"][aria-current="page"]').length, document.querySelectorAll('.staff-ways-tabs [data-tab="staff-schedule"][aria-current="page"]').length]`), [1, 1]);
   await shot('goninja-staff-schedule');
   await b.open({ hash: '#staff-schedule', tree, width: 820, height: 1180, touch: true, at: NOW, who: LEAD });
   await b.until(`!!document.querySelector('.sft-grid')`);
-  assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).slice(-4)`), ['Clock', 'My shifts', 'Time off', 'Staff']);
+  // A school lead has no Hours page.
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.staff-ways-tabs .chip')].map(one => one.innerText.trim())`), ['Clock in or out', 'My schedule', 'Time off', 'Staff schedule']);
+  assert.deepEqual(await b.run(`[...document.querySelectorAll('.rail .railbtn')].map(one => one.innerText.trim()).filter(one => /Clock|shifts|Time off|Staff|Hours/.test(one))`), ['Staff']);
 });

@@ -113,7 +113,9 @@ test('the phone menu has it under More', async () => {
   const desk = boot({ width: 390 });
   await desk.settle();
   desk.click('more');
-  assert.match(desk.html(), /class="big primary" data-act="tab" data-tab="memberships">Memberships/);
+  // The page is open, so its group, Money, is open too.
+  assert.match(desk.html(), /id="menu-more-money"[^>]*aria-expanded="true"/);
+  assert.match(desk.html(), /class="big[^"]*primary[^"]*" data-act="tab" data-tab="memberships"[^>]*>(?:(?!<\/button>).)*Memberships/);
 });
 
 test('the enrollment list has one heading per membership and escapes names', () => {

@@ -7,7 +7,7 @@ Files, in the order `crm/index.html` loads them, before `staff.js`:
 | `clock-people.js` | The special cases of the schedule, in one list. `classic.html` reads the same file. |
 | `clock-rules.js` | `CrmClockRules`. No page and no network: shapes of the records, hours, paid days, who may do what. |
 | `clock-store.js` | `CrmClockStore`. One listener on `ceo/timeclock`, saves, the presses that wait for a place, and the punches that wait for the internet. |
-| `shift-desk.js` | `CrmShiftDesk`. The menu rows, the page, the boxes, keeping what somebody types. |
+| `shift-desk.js` | `CrmShiftDesk`. The pages for the Staff row of the menu (`finds()`, drawn by `staffPage` and `staffTabs` in `staff.js`), the page, the boxes, keeping what somebody types. |
 | `staff-schedule.js`, `time-off.js`, `hours.js`, `clock-setup.js` | The pages. Each calls `CrmShiftDesk.add(id, {html, acts, sets})`. |
 | `clock-kiosk.js` | Only on `crm/clock.html`. |
 | `../clock-sw.js` | Keeps `crm/clock.html` and its files for a start without internet. It reads the file names from the page itself, so a new file there needs nothing here. |
