@@ -114,3 +114,41 @@ test('taking off a booked lesson asks first, with the words of the CRM', async (
   my.handle('myl-off-yes', { getAttribute: () => 'l1' }, ctx);
   assert.deepEqual([calls[1].path, JSON.stringify(calls[1].opts.body)], ['/v1/private-lessons/desk/slots/l1/remove', '{"booked":true}']);
 });
+
+test('the staff schedule on the calendar: a day off has no add button, shifts are shown, an all-day event closes the day', () => {
+  const { my, ctx } = load(true);
+  my.show(body({
+    busy: [{ locationId: 'waunakee', day: '2027-01-17', startTime: '00:00', endTime: null, kind: 'event', title: 'Belt Test', allDay: true },
+      { locationId: 'waunakee', day: '2027-01-16', startTime: '13:00', endTime: null, kind: 'event', title: 'Tournament', allDay: false, openEnd: true }],
+    schedule: { linked: 'email', clockId: 'tc_robin', clockName: 'Robin Sample', readAt: '2027-01-12T21:00:00Z', failedAt: null, people: [],
+      off: [{ day: '2027-01-15', words: 'PTO' }], shifts: [{ day: '2027-01-13', startTime: '15:00', endTime: '20:00', locationId: 'waunakee', role: '' }] },
+  }));
+  const html = my.panel(ctx);
+  for (const words of ['Time off', 'PTO · approved on the staff schedule. No lessons this day.', 'Your shift · Waunakee', '3:00 PM to 8:00 PM', 'All day', 'Event: Belt Test', '1:00 PM on',
+    'Staff schedule: Robin Sample. A day of approved time off takes no lessons. Shifts are shown here and block nothing.']) assert.ok(html.includes(words), words);
+  assert.equal(html.includes('data-act="myl-add" data-day="2027-01-15"'), false, 'the day off');
+  assert.equal(html.includes('data-act="myl-add" data-day="2027-01-17"'), false, 'the all-day event');
+  assert.ok(html.includes('data-act="myl-add" data-day="2027-01-13"'), 'a shift closes nothing');
+  assert.ok(html.includes('data-act="myl-add" data-day="2027-01-16"'));
+  assert.equal(html.includes('myl-clock'), false, 'only a manager chooses the person');
+});
+
+test('a schedule that cannot be read, or an instructor who is not on it, is said in words; a manager picks the person', async () => {
+  const { my, ctx, calls, answers } = load(true);
+  const sched = { linked: 'none', clockId: null, clockName: null, readAt: '2027-01-12T21:00:00Z', failedAt: '2027-01-12T22:00:00Z', off: [], shifts: null,
+    people: [{ id: 'tc_a', name: '<b>Robin</b>', locationId: 'waunakee' }] };
+  my.show(body({ instructor: { ...body().instructor, own: false, manage: true }, schedule: sched }));
+  let html = my.panel(ctx);
+  assert.match(html, /role="alert">The staff schedule cannot be read right now\. Time off approved by Jan 12, 3:00 PM still blocks lessons\. Time off approved after that is not known here yet\./);
+  assert.match(html, /Not connected to the staff schedule: nobody on it has this login’s email\./);
+  assert.ok(html.includes('&lt;b&gt;Robin&lt;/b&gt; · waunakee'));
+  answers.push({ ok: true, body: { saved: true } });
+  my.handle('myl-clock-save', null, ctx);
+  assert.deepEqual([calls[0].path, calls[0].opts.method, JSON.stringify(calls[0].opts.body)], ['/v1/private-lessons/desk/instructors/i1/clock', 'PUT', '{"clockStaffId":null}']);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  my.show(body({ schedule: { ...sched, readAt: null } }));
+  html = my.panel(ctx);
+  assert.match(html, /The staff schedule has not been read yet, so approved time off does not block lessons\. Tell the owner\./);
+  my.show(body({ schedule: { ...sched, failedAt: null, linked: 'many' } }));
+  assert.match(my.panel(ctx), /more than one person on it has this login’s email/);
+});

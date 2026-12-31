@@ -5,8 +5,14 @@
  *   A lesson is blocked when, at the school that hosts it and on the same day, its time overlaps
  *     1. a class that is on the class calendar and not called off,
  *     2. a weekly class on a date the calendar does not reach yet (by its weekday and time), or
- *     3. a published event that has a start and an end time and is not canceled,
- *   or when the same instructor has another lesson then (at any school) that is already taken.
+ *     3. a published event that is not canceled (see below),
+ *   or when the same instructor has another lesson then (at any school) that is already taken,
+ *   or when the instructor has approved time off that day on the staff schedule (private-lesson-schedule.ts).
+ *
+ *   Events: one with a start and an end time blocks that time. One with only a start time blocks from
+ *   then to the end of the day. One with no time blocks the whole day. Every day from its first to its
+ *   last counts. An event for all schools (all_schools, or no school of its own) blocks every school of
+ *   its brand. An event that is not published blocks nothing.
  *   Adding a time is stricter about the instructor: any other lesson time of theirs that overlaps
  *   stops it, taken or not.
  *
@@ -23,6 +29,7 @@
 import { CrmError } from './errors.ts';
 import { seatsTaken } from './event-seats.ts';
 import { hostLocationIdForSlot, isReservedPrivateLesson } from './private-lessons.ts';
+import { instructorOffDays, offWords } from './private-lesson-schedule.ts';
 import type { Sql } from './query.ts';
 
 export type LessonTime = {
@@ -38,10 +45,13 @@ export type LessonTime = {
 };
 
 export type Block = {
-  kind: 'class' | 'event' | 'lesson' | 'no_time';
+  kind: 'class' | 'event' | 'lesson' | 'time_off' | 'no_time';
   title: string;
   start: string;
   end: string;
+  /** The whole day, or from `start` to the end of the day. */
+  allDay?: boolean;
+  openEnd?: boolean;
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -102,7 +112,10 @@ function runsOn(row: Record<string, unknown>, day: string): boolean {
   return !nth || Math.floor((date.getUTCDate() - 1) / 7) + 1 === nth;
 }
 
-export type Busy = { hostId: string; day: string; start: number; end: number; kind: 'class' | 'event'; title: string };
+export type Busy = { hostId: string; day: string; start: number; end: number; kind: 'class' | 'event'; title: string; allDay?: boolean; openEnd?: boolean };
+
+const NINJA = ['goninjaW', 'goninjaV'];
+const brandOf = (hostId: string) => (NINJA.includes(hostId) ? 'goninja' : 'lvlup');
 
 /** Everything on a school's own schedule on these days that a lesson may not overlap: rules 1, 2 and 3. */
 export async function schoolBusy(db: Sql, hosts: string[], days: string[], today: string): Promise<Busy[]> {
@@ -155,20 +168,26 @@ export async function schoolBusy(db: Sql, hosts: string[], days: string[], today
     }
   }
 
-  // 3. Published events at the school that have a clock time. A private lesson is not an event.
+  // 3. Published events. A private lesson is not an event. One for all schools counts at every school of its brand.
   const events = (await db.query(
-    `select e.location_id, e.name, e.starts_on::text as first, coalesce(e.ends_on, e.starts_on)::text as last, e.start_time, e.end_time
+    `select e.location_id, e.brand, (e.all_schools or e.location_id is null) as everywhere, e.name,
+            e.starts_on::text as first, coalesce(e.ends_on, e.starts_on)::text as last, e.start_time, e.end_time
        from events e
       where e.cancelled_at is null and e.published
-        and e.location_id = any($1::text[])
+        and (e.location_id = any($1::text[]) or ((e.all_schools or e.location_id is null) and e.brand = any($4::text[])))
         and e.instructor_id is null and e.name not ilike '%private lesson%'
         and e.starts_on <= $3::date and coalesce(e.ends_on, e.starts_on) >= $2::date`,
-    [hosts, first, last])).rows;
+    [hosts, first, last, [...new Set(hosts.map(brandOf))]])).rows;
   for (const row of events) {
-    const start = clockMinutes(row.start_time), end = clockMinutes(row.end_time);
-    if (start == null || end == null || end <= start) continue;
+    const from = clockMinutes(row.start_time), to = clockMinutes(row.end_time);
+    // No start: the whole day. A start with no end after it: from then to the end of the day.
+    const start = from ?? 0;
+    const openEnd = from != null && (to == null || to <= from);
+    const end = from != null && to != null && to > from ? to : 24 * 60;
+    const at = row.everywhere === true ? hosts.filter(host => brandOf(host) === String(row.brand) || host === row.location_id) : [String(row.location_id)];
     for (const day of sorted) {
-      if (day >= String(row.first) && day <= String(row.last)) out.push({ hostId: String(row.location_id), day, start, end, kind: 'event', title: String(row.name || 'Event') });
+      if (day < String(row.first) || day > String(row.last)) continue;
+      for (const hostId of at) out.push({ hostId, day, start, end, kind: 'event', title: String(row.name || 'Event'), ...(from == null ? { allDay: true } : openEnd ? { openEnd: true } : {}) });
     }
   }
   return out;
@@ -178,8 +197,9 @@ export async function schoolBusy(db: Sql, hosts: string[], days: string[], today
  * What blocks each of these times, in the order they were given. An empty list is a free time.
  * `adding`: every other lesson time of the instructor counts, not only the taken ones.
  * `today` is only for "this weekly class still runs".
+ * `fresh`: read the staff schedule again now. For adding, booking and moving; a listing uses a copy up to a minute old.
  */
-export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: boolean; today: string }): Promise<Block[][]> {
+export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: boolean; today: string; fresh?: boolean }): Promise<Block[][]> {
   const out: Block[][] = times.map(() => []);
   if (!times.length) return out;
   const hosts = [...new Set(times.map(time => time.hostId).filter((id): id is string => !!id))];
@@ -188,7 +208,7 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
   const add = (index: number, block: Block) => { out[index].push(block); };
   for (const busy of await schoolBusy(db, hosts, days, opts.today)) {
     times.forEach((time, index) => {
-      if (time.hostId === busy.hostId && time.day === busy.day && overlaps(time, busy)) add(index, { kind: busy.kind, title: busy.title, start: clockText(busy.start), end: clockText(busy.end) });
+      if (time.hostId === busy.hostId && time.day === busy.day && overlaps(time, busy)) add(index, { kind: busy.kind, title: busy.title, start: clockText(busy.start), end: clockText(busy.end), ...(busy.allDay ? { allDay: true } : {}), ...(busy.openEnd ? { openEnd: true } : {}) });
     });
   }
 
@@ -212,6 +232,12 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
         add(index, { kind: 'lesson', title: taken ? 'Another lesson that is booked' : 'Another lesson time', start: clockText(other.start), end: clockText(other.end) });
       });
     }
+    // Approved time off on the staff schedule: the whole day.
+    for (const off of await instructorOffDays(db, instructors, days, { fresh: opts.fresh })) {
+      times.forEach((time, index) => {
+        if (time.instructorId === off.instructorId && time.day === off.day) add(index, { kind: 'time_off', title: offWords(off.type), start: '00:00', end: '24:00', allDay: true });
+      });
+    }
   }
   return out;
 }
@@ -220,6 +246,9 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
 export function blockWords(block: Block): string {
   const when = `${shortClock(block.start)} to ${shortClock(block.end)}`;
   if (block.kind === 'class') return `${block.title} is on the class schedule from ${when}.`;
+  if (block.kind === 'time_off') return `The instructor has approved time off that day (${block.title}).`;
+  if (block.kind === 'event' && block.allDay) return `${block.title} is at the school all day.`;
+  if (block.kind === 'event' && block.openEnd) return `${block.title} is at the school from ${shortClock(block.start)} on.`;
   if (block.kind === 'event') return `${block.title} is at the school from ${when}.`;
   if (block.kind === 'lesson') return `The instructor has another lesson from ${when}.`;
   return 'This lesson has no clock time.';
@@ -257,7 +286,7 @@ export async function assertLessonFree(client: Sql, eventId: string, today: stri
   }
   const time = lessonTimeOf(row);
   if (!time) throw new CrmError(409, 'lesson_blocked', `This time cannot be booked online. Choose another one, or call the school. ${none}`);
-  const blocks = (await findBlocks(client, [time], { today }))[0];
+  const blocks = (await findBlocks(client, [time], { today, fresh: true }))[0];
   if (blocks.length) throw new CrmError(409, 'lesson_blocked', `This time is not open any more. Choose another one. ${none}`);
 }
 

@@ -1,10 +1,12 @@
--- Undo 311: the private_lessons_online switch, its settings, the uploaded instructor pictures and the
--- list of moved lessons go. Turn the switch off and publish the Worker before this one first.
+-- Undo 311: the private_lessons_online switch, its settings, the uploaded instructor pictures, the
+-- list of moved lessons, the copy of the staff schedule and the picked clock record of an instructor go. Turn the switch off and publish the Worker before this one first.
 -- No lesson time, sign-up, payment or instructor is changed. An instructor whose picture was uploaded
 -- keeps the address in photo_url; it answers "not found" after this, and the app shows initials.
 -- Safe to run twice.
 drop index if exists events_instructor_day_idx;
 drop table if exists private_lesson_moves;
+drop table if exists private_lesson_schedule_copy;
+alter table private_lesson_instructors drop column if exists clock_staff_id;
 drop table if exists private_lesson_photos;
 drop table if exists private_lesson_settings;
 do $$

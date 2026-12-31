@@ -79,13 +79,31 @@ create index if not exists private_lesson_moves_registration_idx on private_less
 -- One instructor, one day: the lesson times are looked up this way every time one is added or booked.
 create index if not exists events_instructor_day_idx on events (instructor_id, starts_on) where instructor_id is not null;
 
+-- Who the instructor is on the staff schedule (ceo/timeclock/staff/{id} in the Realtime Database), when a
+-- manager picked it. Empty: the clock record of the instructor's staff login, or the one with the same email.
+alter table private_lesson_instructors add column if not exists clock_staff_id text
+  check (clock_staff_id is null or clock_staff_id ~ '^[A-Za-z0-9_-]{1,80}$');
+
+-- The last time the staff schedule was read: approved time off, and who is on the clock (id, name, email,
+-- home school). A copy for when it cannot be read. Time off is entered on the staff schedule only; nothing
+-- writes it here by hand and nothing here is written back. One row.
+create table if not exists private_lesson_schedule_copy (
+  id boolean primary key default true check (id),
+  time_off jsonb not null default '[]'::jsonb,
+  staff jsonb not null default '[]'::jsonb,
+  read_at timestamptz,
+  failed_at timestamptz
+);
+insert into private_lesson_schedule_copy (id) values (true) on conflict (id) do nothing;
+
 alter table private_lesson_settings enable row level security;
+alter table private_lesson_schedule_copy enable row level security;
 alter table private_lesson_photos enable row level security;
 alter table private_lesson_moves enable row level security;
 
 -- Supabase grants public tables to these two roles by default.
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on private_lesson_settings, private_lesson_photos, private_lesson_moves from anon, authenticated';
+    execute 'revoke all on private_lesson_settings, private_lesson_photos, private_lesson_moves, private_lesson_schedule_copy from anon, authenticated';
   end if;
 end $$;

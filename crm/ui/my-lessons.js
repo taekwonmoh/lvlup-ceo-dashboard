@@ -11,7 +11,7 @@
   'use strict';
 
   var S = fresh();
-  function fresh() { return { state: '', body: null, words: '', from: '', pick: '', draft: null, add: null, note: '', bad: '', busy: '', ask: '', rule: null }; }
+  function fresh() { return { state: '', body: null, words: '', from: '', pick: '', draft: null, add: null, note: '', bad: '', busy: '', ask: '', rule: null, clock: null }; }
   function reset() { S = fresh(); }
   function on() { return !!root.CrmTools && root.CrmTools.flag('private_lessons_online'); }
 
@@ -105,20 +105,55 @@
   function week(esc, ctx, body, who) {
     var days = body.days.map(function (iso) {
       var rows = [];
-      body.busy.forEach(function (b) { if (b.day === iso) rows.push({ at: b.startTime, html: '<li class="myl-item myl-busy"><span class="myl-time">' + esc(clock(b.startTime) + ' to ' + clock(b.endTime)) + '</span><span class="myl-what">' + (b.kind === 'class' ? 'Class' : 'Event') + ': ' + esc(b.title) + (who.locationIds.length > 1 ? ' · ' + esc(ctx.schoolName(b.locationId)) : '') + '</span></li>' }); });
+      var sched = body.schedule || { off: [], shifts: [] };
+      var off = (sched.off || []).filter(function (o) { return o.day === iso; })[0];
+      if (off) rows.push({ at: '', html: '<li class="myl-item myl-timeoff"><span class="myl-time">Time off</span><span class="myl-what">' + esc(off.words) + ' · approved on the staff schedule. No lessons this day.</span></li>' });
+      (sched.shifts || []).forEach(function (h) { if (h.day === iso) rows.push({ at: h.startTime || '00', html: '<li class="myl-item myl-shift"><span class="myl-time">' + esc(clock(h.startTime) + ' to ' + clock(h.endTime)) + '</span><span class="myl-what">' + (who.own ? 'Your shift' : 'Shift') + (h.locationId ? ' · ' + esc(ctx.schoolName(h.locationId)) : '') + '</span></li>' }); });
+      body.busy.forEach(function (b) { if (b.day === iso) rows.push({ at: b.allDay ? '00' : b.startTime, html: '<li class="myl-item myl-busy"><span class="myl-time">' + esc(b.allDay ? 'All day' : b.openEnd || !b.endTime ? clock(b.startTime) + ' on' : clock(b.startTime) + ' to ' + clock(b.endTime)) + '</span><span class="myl-what">' + (b.kind === 'class' ? 'Class' : 'Event') + ': ' + esc(b.title) + (who.locationIds.length > 1 ? ' · ' + esc(ctx.schoolName(b.locationId)) : '') + '</span></li>' }); });
       body.lessons.forEach(function (l) { if (l.day === iso) rows.push({ at: l.startTime || '99', html: lesson(esc, ctx, l, who) }); });
       rows.sort(function (a, b) { return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; });
       var past = iso < body.today;
       return '<div class="myl-day' + (iso === body.today ? ' myl-today' : '') + '"><h4><span>' + esc(dayOf(iso, { weekday: 'short' })) + '</span> ' + esc(dayOf(iso, { month: 'short', day: 'numeric' })) + '</h4>' +
         (rows.length ? '<ul class="myl-list">' + rows.map(function (r) { return r.html; }).join('') + '</ul>' : '<p class="myl-none">Nothing yet</p>') +
-        (past ? '' : '<button type="button" class="myl-addbtn" data-act="myl-add" data-day="' + esc(iso) + '">+ Add a time</button>') + '</div>';
+        (past || off || who.locationIds.every(function (loc) { return body.busy.some(function (b) { return b.day === iso && b.allDay && b.locationId === loc; }); }) ? '' : '<button type="button" class="myl-addbtn" data-act="myl-add" data-day="' + esc(iso) + '">+ Add a time</button>') + '</div>';
     }).join('');
     return '<div class="myl-card"><div class="myl-weekhead"><h3>Week of ' + esc(dayOf(body.from, { month: 'long', day: 'numeric' })) + '</h3><div class="myl-nav">' +
       '<button type="button" class="chip" data-act="myl-week" data-to="' + esc(plus(body.from, -7)) + '">Earlier</button>' +
       '<button type="button" class="chip" data-act="myl-week" data-to="">This week</button>' +
       '<button type="button" class="chip" data-act="myl-week" data-to="' + esc(plus(body.from, 7)) + '">Later</button></div></div>' +
-      '<p class="myl-key"><span><i class="myl-dot myl-dot-open"></i>Open</span><span><i class="myl-dot myl-dot-booked"></i>Booked</span><span><i class="myl-dot myl-dot-busy"></i>Class or event</span><span><i class="myl-dot myl-dot-blocked"></i>In the way</span></p>' +
-      addForm(esc, ctx, body, who) + '<div class="myl-week">' + days + '</div></div>';
+      '<p class="myl-key"><span><i class="myl-dot myl-dot-open"></i>Open</span><span><i class="myl-dot myl-dot-booked"></i>Booked</span><span><i class="myl-dot myl-dot-busy"></i>Class or event</span><span><i class="myl-dot myl-dot-shift"></i>Shift</span><span><i class="myl-dot myl-dot-timeoff"></i>Time off</span><span><i class="myl-dot myl-dot-blocked"></i>In the way</span></p>' +
+      addForm(esc, ctx, body, who) + '<div class="myl-week">' + days + '</div>' + scheduleNote(esc, body, who) + '</div>';
+  }
+
+  function stamp(iso) { return new Date(iso).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+
+  /** How the lessons are tied to the staff schedule, and what to know when it cannot be read. */
+  function scheduleNote(esc, body, who) {
+    var sched = body.schedule;
+    if (!sched) return '';
+    var out = '';
+    if (sched.failedAt) {
+      out += '<p class="myl-bad" role="alert">' + esc(sched.readAt
+        ? 'The staff schedule cannot be read right now. Time off approved by ' + stamp(sched.readAt) + ' still blocks lessons. Time off approved after that is not known here yet.'
+        : 'The staff schedule has not been read yet, so approved time off does not block lessons. Tell the owner.') + '</p>';
+    } else if (sched.shifts === null) {
+      out += '<p class="myl-fine">Shifts could not be read just now. They are only shown here and block nothing.</p>';
+    }
+    var linked = !!sched.clockId;
+    out += '<p class="myl-fine">' + esc(linked
+      ? 'Staff schedule: ' + (sched.clockName || sched.clockId) + '. A day of approved time off takes no lessons. Shifts are shown here and block nothing. Time off and shifts are changed on the staff schedule, not here.'
+      : sched.linked === 'many'
+        ? 'Not connected to the staff schedule: more than one person on it has this login’s email. Approved time off does not block these lessons until a school lead or an owner chooses the person.'
+        : 'Not connected to the staff schedule: nobody on it has this login’s email. Approved time off does not block these lessons until a school lead or an owner chooses the person.') + '</p>';
+    if (who.manage && sched.people && sched.people.length) {
+      var now = S.clock != null ? S.clock : (sched.linked === 'picked' ? sched.clockId : '');
+      out += '<div class="myl-link"><label class="myl-label" for="myl-clock">On the staff schedule this instructor is</label><select id="myl-clock" data-myl-clock="1">' +
+        '<option value="">Found by the staff login</option>' +
+        sched.people.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === now ? ' selected' : '') + '>' + esc(p.name || p.id) + (p.locationId ? ' · ' + esc(p.locationId) : '') + '</option>'; }).join('') +
+        '</select> <button type="button" class="big" data-act="myl-clock-save"' + (S.busy ? ' disabled' : '') + '>Save</button>' +
+        (S.bad && S.ask === 'clock' ? '<p class="myl-bad" role="alert">' + esc(S.bad) + '</p>' : '') + '</div>';
+    }
+    return '<div class="myl-sched">' + out + '</div>';
   }
 
   function lesson(esc, ctx, l, who) {
@@ -146,7 +181,7 @@
       '<div><label class="myl-label" for="myl-a-length">Length</label><select id="myl-a-length" data-myl-add="length">' + lengths + '</select></div>' +
       (who.locationIds.length > 1 ? '<div><label class="myl-label" for="myl-a-school">School</label><select id="myl-a-school" data-myl-add="locationId">' + schools + '</select></div>' : '') +
       '<div><label class="myl-label" for="myl-a-weeks">Repeat</label><select id="myl-a-weeks" data-myl-add="weeks">' + weeks + '</select></div></div>' +
-      '<p class="myl-fine">A time cannot overlap a class or an event at the school, or another lesson of yours. It can start right when a class ends.</p>' +
+      '<p class="myl-fine">A time cannot overlap a class or an event at the school, or another lesson of yours, or be on a day of approved time off. It can start right when a class ends.</p>' +
       (S.bad && S.ask === 'add' ? '<p class="myl-bad" role="alert">' + esc(S.bad) + '</p>' : '') +
       '<button type="button" class="big primary" data-act="myl-add-go"' + (S.busy ? ' disabled' : '') + '>' + (S.busy === 'add' ? 'Adding' : 'Add') + '</button> ' +
       '<button type="button" class="big" data-act="myl-add-no">Close</button></div>';
@@ -156,7 +191,7 @@
     if (!body.blocked.length) return '';
     var many = body.instructors.length > 1;
     return '<div class="myl-card myl-warn"><h3>Lesson times that are in the way <span class="myl-n">' + body.blocked.length + '</span></h3>' +
-      '<p class="myl-fine">These overlap a class, an event, or another lesson. Open ones are hidden from families and cannot be booked. Booked ones are still on: move or cancel them with the family.</p><ul class="myl-list">' +
+      '<p class="myl-fine">These overlap a class, an event, or another lesson, or are on a day of approved time off. Open ones are hidden from families and cannot be booked. Booked ones are still on: move or cancel them with the family.</p><ul class="myl-list">' +
       body.blocked.map(function (l) {
         return '<li class="myl-item myl-' + (l.state === 'booked' ? 'booked' : 'blocked') + '"><span class="myl-time">' + esc(dayOf(l.day, { weekday: 'short', month: 'short', day: 'numeric' })) + ', ' + esc(l.timeWords) + '</span>' +
           '<span class="myl-what">' + (many ? esc(l.instructorName) + ' · ' : '') + (l.state === 'booked' ? 'Booked' + (l.student ? ': ' + esc(l.student) : '') : 'Open') + (l.hostLocationId ? ' · ' + esc(ctx.schoolName(l.hostLocationId)) : '') + '</span>' +
@@ -196,7 +231,7 @@
     if (!act || act.indexOf('myl-') !== 0) return false;
     var who = S.body && S.body.instructor;
     if (act === 'myl-again') { S.state = ''; ctx.render(); return true; }
-    if (act === 'myl-pick') { S.pick = el.getAttribute('data-id') || ''; S.add = null; S.note = S.bad = S.ask = ''; load(ctx, true); return true; }
+    if (act === 'myl-pick') { S.pick = el.getAttribute('data-id') || ''; S.add = null; S.clock = null; S.note = S.bad = S.ask = ''; load(ctx, true); return true; }
     if (act === 'myl-week') { S.from = el.getAttribute('data-to') || ''; S.note = ''; load(ctx, true); return true; }
     if (act === 'myl-open') return false; // a plain link to the lesson's own page
     if (!who) return true;
@@ -239,6 +274,14 @@
       return true;
     }
     if (act === 'myl-off-no') { S.ask = S.bad = ''; ctx.render(); return true; }
+    if (act === 'myl-clock-save') {
+      S.ask = 'clock';
+      var chosen = S.clock != null ? S.clock : (S.body.schedule && S.body.schedule.linked === 'picked' ? S.body.schedule.clockId : '');
+      send(ctx, 'clock', '/v1/private-lessons/desk/instructors/' + who.id + '/clock', 'PUT', { clockStaffId: chosen || null }, function (res) {
+        if (res.ok) { S.note = 'Saved.'; S.ask = ''; S.clock = null; load(ctx, true); } else S.bad = words(res, 'That could not be saved.');
+      });
+      return true;
+    }
     if (act === 'myl-rule') { S.rule = { hours: String(S.body.refundHours), days: String(S.body.moveDays) }; S.bad = ''; ctx.render(); return true; }
     if (act === 'myl-rule-no') { S.rule = null; S.bad = S.ask = ''; ctx.render(); return true; }
     if (act === 'myl-rule-save') {
@@ -259,6 +302,7 @@
     if (key && S.draft) { S.draft[key] = el.value; S.draft.dirty = true; return; }
     key = el.getAttribute('data-myl-add');
     if (key && S.add) { S.add[key] = el.value; return; }
+    if (el.getAttribute('data-myl-clock')) { S.clock = el.value; return; }
     key = el.getAttribute('data-myl-rule');
     if (key && S.rule) S.rule[key] = el.value;
   }

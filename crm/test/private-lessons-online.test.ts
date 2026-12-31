@@ -12,6 +12,7 @@ import { samplePng, sampleJpeg } from '../src/photo-bytes.ts';
 import { clockMinutes, overlaps } from '../src/private-lesson-conflicts.ts';
 import { lessonChoices } from '../src/private-lesson-family.ts';
 import { lessonRuleWords } from '../src/private-lesson-rules.ts';
+import { approvedOff, clockLink, setScheduleReader } from '../src/private-lesson-schedule.ts';
 import {
   allowRefunds, call as rawCall, clearMoney, closeDesk, ENV, FAMILY, gateway, login, MEMBER, openDesk, pool, saveCard, TODAY,
 } from './money-desk.ts';
@@ -93,6 +94,19 @@ const slots = async (who = parent) => (await call(who, 'GET', '/v1/family/privat
 const desk = (who: string, query = '') => ask(who, 'GET', '/v1/private-lessons/desk' + query);
 const add = (who: string, body: Record<string, unknown>) => ask(who, 'POST', '/v1/private-lessons/desk/slots', { instructorId: ROBIN, locationId: 'waunakee', day: inDays(10), startTime: '16:00', ...body });
 
+/** A pretend staff schedule. Nothing here reaches the real one. */
+const clock = { timeoff: {} as Record<string, unknown>, staff: {} as Record<string, unknown>, posted: {} as Record<string, unknown>, down: false, asked: [] as string[] };
+const clockReader = async (path: string) => {
+  clock.asked.push(path);
+  if (clock.down) throw new Error('down');
+  if (path === 'timeoff') return clock.timeoff;
+  if (path === 'staff') return clock.staff;
+  return clock.posted[path] ?? null;
+};
+const mondayOf = (day: string) => { const at = new Date(day + 'T12:00:00Z'); return new Date(at.getTime() - ((at.getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10); };
+/** The copy of the schedule is a minute old, so the next listing reads again. */
+const aMinuteLater = () => pool.query(`update private_lesson_schedule_copy set read_at = read_at - interval '2 minutes'`);
+
 /** Riley's family pays for a lesson with its saved card. $60 and the 3% card fee. */
 async function book(lesson: { id: string }): Promise<string> {
   const card = await saveCard(FAMILY, 'waunakee', '01');
@@ -118,11 +132,15 @@ before(async () => {
   ROBIN = await instructor('robin-sample', 'Robin Sample', await staff('robin.teach@example.test'), ['waunakee', 'verona']);
   SKY = await instructor('sky-sample', 'Sky Sample', await staff('sky.teach@example.test'), ['waunakee']);
 });
-after(closeDesk);
+after(async () => { setScheduleReader(undefined); await closeDesk(); });
 beforeEach(async () => {
   await clearMoney();
   for (const table of ['private_lesson_moves', 'event_registrations', 'event_orders', 'events', 'class_closures', 'class_sessions', 'class_templates',
-    'payment_profile_links', 'payment_profiles', 'public_rate_events', 'event_payment_settings', 'private_lesson_photos', 'private_lesson_settings']) await pool.query(`delete from ${table}`);
+    'payment_profile_links', 'payment_profiles', 'public_rate_events', 'event_payment_settings', 'private_lesson_photos', 'private_lesson_settings', 'private_lesson_schedule_copy']) await pool.query(`delete from ${table}`);
+  await pool.query(`update private_lesson_instructors set clock_staff_id = null`);
+  await pool.query(`update staff_users set clock_staff_id = null`);
+  clock.timeoff = {}; clock.staff = {}; clock.posted = {}; clock.down = false; clock.asked.length = 0;
+  setScheduleReader(clockReader);
   await pool.query(`update merchant_accounts set pass_through = true, card_fee_bps = 300, card_fee_fixed_cents = 0`);
   await pool.query(`update private_lesson_instructors set default_price_cents = 6000, default_duration_min = 30, bio = null, title = null, photo_url = null, active = true where id = any($1::uuid[])`, [[ROBIN, SKY]]);
   await flag(true);
@@ -290,7 +308,6 @@ test('a lesson cannot be added over a class or an event at that school, and can 
   await addClass(day, '19:00', '19:45', { school: 'verona' });
   await addEvent(day, '13:00', '15:00');
   await addEvent(day, '10:00', '11:00', { published: false });
-  await addEvent(day, null, null);
   const no = async (startTime: string, why: RegExp, over: Record<string, unknown> = {}) => {
     const res = await add(teacher, { startTime, ...over });
     assert.deepEqual([res.status, res.body.error.code], [409, 'lesson_blocked'], startTime);
@@ -692,4 +709,219 @@ test('the instructor cancels a booked lesson: the family chooses a full refund o
   const free = await addLesson({ starts_on: inDays(40), ends_on: inDays(40) });
   assert.deepEqual((await ask(teacher, 'POST', `/v1/private-lessons/desk/slots/${free.id}/remove`, {})).body.message, 'The lesson time was taken off.');
   assert.equal((await slots(otherParent)).some(slot => slot.id === free.id), false);
+});
+
+
+// ---------------------------------------------------------------------------
+// Events with no clock time
+// ---------------------------------------------------------------------------
+
+test('an event with no time blocks the whole day at its school, and one with only a start blocks to the end of the day', async () => {
+  const [whole, half, everywhere, noSchool, camp] = [10, 11, 12, 13, 14].map(inDays);
+  await addEvent(whole, null, null, { name: 'Belt Test' });
+  await addEvent(half, '13:00', null, { name: 'Tournament' });
+  await addEvent(everywhere, null, null, { name: 'Invitational', location_id: 'verona', all_schools: true });
+  await addEvent(noSchool, null, null, { name: 'Company Day', location_id: null });
+  await addEvent(camp, null, null, { name: 'Spring Camp', ends_on: inDays(16) });
+  const no = async (body: Record<string, unknown>, why: RegExp) => {
+    const res = await add(teacher, body);
+    assert.deepEqual([res.status, res.body.error?.code], [409, 'lesson_blocked'], JSON.stringify(body));
+    assert.match(res.body.error.message, why);
+  };
+  await no({ day: whole, startTime: '07:00' }, /Belt Test is at the school all day\. Nothing was added\./);
+  await no({ day: whole, startTime: '20:00' }, /Belt Test is at the school all day/);
+  assert.equal((await add(teacher, { day: whole, locationId: 'verona' })).status, 201, 'the event is at another school');
+  assert.equal((await add(teacher, { day: half, startTime: '12:30' })).status, 201, 'ends as the event starts');
+  await no({ day: half, startTime: '13:00' }, /Tournament is at the school from 1:00 PM on/);
+  await no({ day: half, startTime: '20:30' }, /Tournament is at the school from 1:00 PM on/);
+  await no({ day: everywhere }, /Invitational is at the school all day/);
+  await no({ day: everywhere, locationId: 'verona' }, /Invitational/);
+  await no({ day: noSchool }, /Company Day is at the school all day/);
+  await no({ day: inDays(15) }, /Spring Camp is at the school all day/);
+  await no({ day: inDays(16) }, /Spring Camp/);
+  assert.equal((await add(teacher, { day: inDays(17) })).status, 201, 'the day after the camp');
+});
+
+test('an event that is not published, was canceled, or is at Go Ninja blocks nothing, with or without a time', async () => {
+  const day = inDays(10);
+  await addEvent(day, null, null, { published: false });
+  await addEvent(day, null, null, { cancelled_at: new Date() });
+  await addEvent(day, null, null, { name: 'Ninja Day', brand: 'goninja', location_id: null, visible_to_brands: ['goninja'], show_in_lvlup_member_portal: false });
+  await addEvent(day, null, null, { name: 'Ninja Party', brand: 'goninja', location_id: 'goninjaW', all_schools: true, visible_to_brands: ['goninja'], show_in_lvlup_member_portal: false });
+  assert.equal((await add(teacher, { day })).status, 201);
+});
+
+test('a lesson under an all-day event is kept, hidden from families, refused at booking and moving, and listed for staff', async () => {
+  const soon = hoursFromNow(3);
+  const late = await addLesson({ starts_on: soon.day, ends_on: soon.day, start_time: soon.time, end_time: null });
+  const id = await book(late);
+  const under = await addLesson({ starts_on: inDays(10), ends_on: inDays(10) });
+  const booked = await addLesson({ starts_on: inDays(10), ends_on: inDays(10), start_time: '18:00', end_time: '18:30', registered: 1 });
+  const free = await addLesson({ starts_on: inDays(11), ends_on: inDays(11) });
+  await addEvent(inDays(10), null, null, { name: 'Belt Test' });
+  assert.deepEqual((await slots()).map(one => one.id).filter(one => one !== late.id), [free.id]);
+  assert.deepEqual((await quote(parent, under)).body.error.code, 'lesson_blocked');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.sent.length = 0;
+  assert.deepEqual((await pay(parent, under, { methodId: card, expectedTotalCents: 6180 })).body.error.code, 'lesson_blocked');
+  assert.equal(charges().length, 0);
+  assert.deepEqual((await call(parent, 'GET', `/v1/family/private-lessons/bookings/${id}`)).body.moveTo.map((one: any) => one.id), [free.id]);
+  assert.deepEqual((await ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/move`, { toSlotId: under.id })).body.error.code, 'lesson_blocked');
+  const view = (await desk(teacher, `?from=${inDays(10)}`)).body;
+  assert.deepEqual(view.blocked.map((row: any) => [row.id, row.state, row.blocks[0]]), [
+    [booked.id, 'booked', 'Belt Test is at the school all day.'], [under.id, 'open', 'Belt Test is at the school all day.']]);
+  assert.deepEqual(view.busy.filter((one: any) => one.day === inDays(10)).map((one: any) => [one.title, one.allDay, one.endTime]), [['Belt Test', true, null]]);
+  assert.equal((await pool.query(`select count(*)::int as n from events where cancelled_at is null and instructor_id = $1`, [ROBIN])).rows[0].n, 4, 'nothing was taken down');
+});
+
+// ---------------------------------------------------------------------------
+// The staff schedule: approved time off
+// ---------------------------------------------------------------------------
+
+test('reading the schedule: approved only, whole days, and a person is never matched by name', () => {
+  assert.deepEqual(approvedOff({
+    a: { empId: 'tc_robin', start: '2027-03-01', end: '2027-03-03', type: 'pto', status: 'approved' },
+    b: { empId: 'tc_robin', start: '2027-03-05', type: 'unpaid', status: 'approved' },
+    c: { empId: 'tc_robin', start: '2027-03-08', status: 'pending' },
+    d: { empId: 'tc_robin', start: '2027-03-09', status: 'denied' },
+    e: { empId: 'tc_robin', start: '2027-03-10' },
+    f: { empId: 'tc_robin', start: 'soon', status: 'approved' },
+    g: { empId: 'tc_robin', start: '2027-03-12', end: '2027-03-11', status: 'approved' },
+    h: null,
+  }), [{ empId: 'tc_robin', start: '2027-03-01', end: '2027-03-03', type: 'pto' }, { empId: 'tc_robin', start: '2027-03-05', end: '2027-03-05', type: 'unpaid' }]);
+  const staff = [{ id: 'tc_a', name: 'Robin Sample', email: 'robin.teach@example.test', loc: 'waunakee' }, { id: 'tc_b', name: 'Sky Sample', email: '', loc: 'waunakee' },
+    { id: 'tc_c', name: 'Twin', email: 'twin@example.test', loc: '' }, { id: 'tc_d', name: 'Twin', email: 'twin@example.test', loc: 'verona' }];
+  assert.deepEqual(clockLink({ email: 'Robin.Teach@example.test' }, staff), { id: 'tc_a', how: 'email' });
+  assert.deepEqual(clockLink({ email: 'sky.teach@example.test' }, staff), { id: null, how: 'none' }, 'the same name is not enough');
+  assert.deepEqual(clockLink({ email: 'twin@example.test' }, staff), { id: null, how: 'many' });
+  assert.deepEqual(clockLink({ email: 'twin@example.test', login: 'tc_d' }, staff), { id: 'tc_d', how: 'login' });
+  assert.deepEqual(clockLink({ email: 'twin@example.test', login: 'tc_d', picked: 'tc_b' }, staff), { id: 'tc_b', how: 'picked' });
+  assert.deepEqual(clockLink({}, staff), { id: null, how: 'none' });
+});
+
+test('approved time off blocks the instructor\'s lessons that day: not added, not booked, hidden, and listed for staff', async () => {
+  const [off, off2, asked, denied, fine] = [10, 11, 12, 13, 14].map(inDays);
+  clock.staff = { tc_robin: { name: 'Robin', email: 'Robin.Teach@example.test', loc: 'waunakee', ptoDays: 10 }, tc_sky: { name: 'Sky Sample', loc: 'waunakee' } };
+  clock.timeoff = {
+    t1: { empId: 'tc_robin', start: off, end: off2, days: 2, type: 'pto', status: 'approved' },
+    t2: { empId: 'tc_robin', start: asked, end: asked, type: 'pto', status: 'pending' },
+    t3: { empId: 'tc_robin', start: denied, end: denied, type: 'unpaid', status: 'denied' },
+    // The same name as the other instructor and no email: not that instructor.
+    t4: { empId: 'tc_sky', start: fine, end: fine, type: 'unpaid', status: 'approved' },
+  };
+  const hidden = await addLesson({ starts_on: off, ends_on: off });
+  const booked = await addLesson({ starts_on: off2, ends_on: off2, registered: 1 });
+  const open = await addLesson({ starts_on: asked, ends_on: asked });
+  const skys = await addLesson({ starts_on: fine, ends_on: fine, instructor_id: SKY, name: 'Private Lesson with Sky Sample' });
+  for (const day of [off, off2]) {
+    const res = await add(teacher, { day, startTime: '09:00' });
+    assert.deepEqual([res.status, res.body.error.code], [409, 'lesson_blocked']);
+    assert.match(res.body.error.message, /The instructor has approved time off that day \(PTO\)\. Nothing was added\./);
+  }
+  assert.equal((await add(teacher, { day: asked, startTime: '09:00' })).status, 201, 'a request that is not approved blocks nothing');
+  assert.equal((await add(teacher, { day: denied, startTime: '09:00' })).status, 201, 'a denied request blocks nothing');
+  assert.equal((await add(otherTeacher, { instructorId: SKY, day: off })).status, 201, 'another instructor is not off');
+  assert.deepEqual((await slots()).map(one => one.id).includes(hidden.id), false);
+  assert.deepEqual((await slots()).map(one => one.id).includes(open.id), true);
+  assert.deepEqual((await slots()).map(one => one.id).includes(skys.id), true, 'not connected by a name');
+  assert.deepEqual((await quote(parent, hidden)).body.error.code, 'lesson_blocked');
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.sent.length = 0;
+  assert.deepEqual((await pay(parent, hidden, { methodId: card, expectedTotalCents: 6180 })).body.error.code, 'lesson_blocked');
+  assert.equal(charges().length, 0);
+  const view = (await desk(teacher, `?from=${off}`)).body;
+  assert.deepEqual(view.blocked.map((row: any) => [row.id, row.state, row.blocks[0]]), [
+    [booked.id, 'booked', 'The instructor has approved time off that day (PTO).'], [hidden.id, 'open', 'The instructor has approved time off that day (PTO).']]);
+  assert.deepEqual([view.schedule.linked, view.schedule.clockId, view.schedule.failedAt, view.schedule.people], ['email', 'tc_robin', null, []]);
+  assert.deepEqual(view.schedule.off.filter((one: any) => [off, off2].includes(one.day)), [{ day: off, words: 'PTO' }, { day: off2, words: 'PTO' }].filter(one => view.days.includes(one.day)));
+  assert.equal(await taken(booked.id), 1, 'the booked lesson is still booked');
+  // Only time off, the people, and one person's posted week were asked for. Never PINs, punches or pay.
+  assert.deepEqual([...new Set(clock.asked)].filter(path => !/^(timeoff|staff|schedulePublished\/\d{4}-\d{2}-\d{2}\/snap\/tc_robin)$/.test(path)), []);
+  assert.equal(JSON.stringify((await pool.query(`select staff from private_lesson_schedule_copy`)).rows[0].staff).includes('ptoDays'), false);
+});
+
+test('shifts show on the instructor\'s calendar and block nothing', async () => {
+  const day = inDays(10);
+  clock.staff = { tc_robin: { name: 'Robin', email: 'robin.teach@example.test', loc: 'waunakee' } };
+  clock.posted[`schedulePublished/${mondayOf(day)}/snap/tc_robin`] = [`${day}|15:30|20:00|waunakee|Instructor`, `${inDays(40)}|09:00|12:00|verona|`];
+  assert.equal((await add(teacher, { day, startTime: '16:00' })).status, 201, 'in the middle of a shift');
+  const view = (await desk(teacher, `?from=${day}`)).body;
+  assert.deepEqual(view.schedule.shifts, [{ day, startTime: '15:30', endTime: '20:00', locationId: 'waunakee', role: 'Instructor' }]);
+  assert.deepEqual(view.lessons.map((row: any) => row.blocks), [[]]);
+  assert.equal((await slots()).length, 1);
+});
+
+test('a manager picks who the instructor is on the schedule; the instructor cannot, and a made-up id is refused', async () => {
+  const day = inDays(10);
+  clock.staff = { tc_sky: { name: 'Sky Sample', loc: 'waunakee' } };
+  clock.timeoff = { t1: { empId: 'tc_sky', start: day, end: day, type: 'unpaid', status: 'approved' } };
+  const lesson = await addLesson({ starts_on: day, ends_on: day, instructor_id: SKY, name: 'Private Lesson with Sky Sample' });
+  const path = `/v1/private-lessons/desk/instructors/${SKY}/clock`;
+  assert.equal((await desk(otherTeacher)).body.schedule.linked, 'none');
+  assert.equal((await ask(otherTeacher, 'PUT', path, { clockStaffId: 'tc_sky' })).status, 403);
+  assert.equal((await ask(frontDesk, 'PUT', path, { clockStaffId: 'tc_sky' })).status, 403);
+  assert.deepEqual((await ask(lead, 'PUT', path, { clockStaffId: 'tc_nobody' })).body.error.code, 'not_on_schedule');
+  assert.equal((await slots()).some(one => one.id === lesson.id), true);
+  const view = (await desk(lead, `?instructorId=${SKY}`)).body;
+  assert.deepEqual(view.schedule.people, [{ id: 'tc_sky', name: 'Sky Sample', locationId: 'waunakee' }]);
+  assert.equal((await ask(lead, 'PUT', path, { clockStaffId: 'tc_sky' })).status, 200);
+  assert.equal((await slots()).some(one => one.id === lesson.id), false, 'off, now that the school said who it is');
+  const after = (await desk(otherTeacher, `?from=${day}`)).body;
+  assert.deepEqual([after.schedule.linked, after.schedule.off, after.blocked.map((row: any) => row.blocks[0])], ['picked', [{ day, words: 'Unpaid' }], ['The instructor has approved time off that day (Unpaid).']]);
+  assert.equal((await ask(lead, 'PUT', path, { clockStaffId: null })).status, 200);
+  assert.equal((await slots()).some(one => one.id === lesson.id), true);
+  // The clock record stored on the staff login counts too.
+  await pool.query(`update staff_users set clock_staff_id = 'tc_sky' where email = 'sky.teach@example.test'`);
+  assert.equal((await desk(otherTeacher)).body.schedule.linked, 'login');
+  assert.equal((await slots()).some(one => one.id === lesson.id), false);
+});
+
+test('booking reads the schedule again: time off approved a moment ago stops the payment', async () => {
+  const day = inDays(10);
+  clock.staff = { tc_robin: { name: 'Robin', email: 'robin.teach@example.test', loc: 'waunakee' } };
+  const lesson = await addLesson({ starts_on: day, ends_on: day });
+  assert.equal((await slots()).length, 1);
+  clock.timeoff = { t1: { empId: 'tc_robin', start: day, end: day, type: 'pto', status: 'approved' } };
+  const card = await saveCard(FAMILY, 'waunakee', '01');
+  gateway.sent.length = 0;
+  const res = await pay(parent, lesson, { methodId: card, expectedTotalCents: 6180 });
+  assert.deepEqual([res.status, res.body.error.code], [409, 'lesson_blocked']);
+  assert.deepEqual([charges().length, await taken(lesson.id)], [0, 0]);
+});
+
+test('when the schedule cannot be read: whoever was known to be off stays blocked, and no other lesson comes down', async () => {
+  const [off, later] = [10, 12].map(inDays);
+  clock.staff = { tc_robin: { name: 'Robin', email: 'robin.teach@example.test', loc: 'waunakee' } };
+  clock.timeoff = { t1: { empId: 'tc_robin', start: off, end: off, type: 'pto', status: 'approved' } };
+  const onOff = await addLesson({ starts_on: off, ends_on: off });
+  const open = await addLesson({ starts_on: later, ends_on: later });
+  assert.deepEqual((await slots()).map(one => one.id), [open.id]);
+  clock.down = true;
+  // Approved while it cannot be read: not known.
+  clock.timeoff.t2 = { empId: 'tc_robin', start: later, end: later, type: 'pto', status: 'approved' };
+  await aMinuteLater();
+  assert.deepEqual((await slots()).map(one => one.id), [open.id], 'the known day stays hidden, the rest stays up');
+  assert.deepEqual((await quote(parent, onOff)).body.error.code, 'lesson_blocked');
+  assert.deepEqual((await add(teacher, { day: off, startTime: '09:00' })).body.error.code, 'lesson_blocked');
+  assert.equal((await quote(parent, open)).status, 200);
+  const view = (await desk(teacher)).body;
+  assert.ok(view.schedule.readAt && view.schedule.failedAt, 'staff are told since when');
+  assert.equal(view.schedule.shifts, null);
+  // It comes back: the new day is known at once.
+  clock.down = false;
+  assert.deepEqual((await slots()).map(one => one.id), []);
+  assert.equal((await desk(teacher)).body.schedule.failedAt, null);
+});
+
+test('a schedule that has never been read blocks nobody, and staff are told', async () => {
+  clock.down = true;
+  const lesson = await addLesson();
+  assert.deepEqual((await slots()).map(one => one.id), [lesson.id]);
+  const view = (await desk(teacher)).body;
+  assert.deepEqual([view.schedule.readAt, !!view.schedule.failedAt, view.schedule.linked], [null, true, 'none']);
+  await book(lesson);
+  // Outside the Worker, with no reader handed in, nothing is asked of the real schedule.
+  setScheduleReader(undefined);
+  await pool.query(`delete from private_lesson_schedule_copy`);
+  assert.equal((await desk(teacher)).body.schedule.readAt, null);
 });

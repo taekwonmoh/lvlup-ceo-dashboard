@@ -76,3 +76,13 @@ body[data-app="staff"] .myl-panel .myl-card, .myl-card { margin: 0; padding: 16p
 @media (min-width: 1180px) {
   .myl-cols { grid-template-columns: 320px minmax(0, 1fr); }
 }
+
+/* The staff schedule beside the lessons: shifts are only shown, approved time off closes the day. */
+.myl-dot-shift { background: #bfdbfe; }
+.myl-dot-timeoff { background: repeating-linear-gradient(45deg, #9ca3af 0 2px, #e5e7eb 2px 4px); }
+.myl-shift { background: #fff; border: 1px dashed #93c5fd; color: var(--muted, #6b7280); }
+.myl-shift .myl-what, .myl-shift .myl-time { color: #1d4ed8; font-weight: 500; }
+.myl-timeoff { background: repeating-linear-gradient(45deg, #f3f4f6 0 6px, #e5e7eb 6px 12px); color: #374151; }
+.myl-sched { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line, #e5e7eb); }
+.myl-link { margin-top: 10px; }
+.myl-link select { min-height: 44px; max-width: 100%; }

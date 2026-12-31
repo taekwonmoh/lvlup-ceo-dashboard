@@ -22,6 +22,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
+import { clockLinks, instructorOffDays, offWords, postedShifts, scheduleCopy } from './private-lesson-schedule.ts';
 import { CrmError } from './errors.ts';
 import { normalizeMime, processImage } from './photo-bytes.ts';
 import {
@@ -171,6 +172,13 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
   if (!instructor) return { ...base, instructor: null, lessons: [], busy: [], blocked: [] };
   const lessons = await lessonRows(pool, `e.instructor_id = $1 and e.starts_on between $2::date and $3::date`, [instructor.id, from, days[6]], now);
   const busy = await schoolBusy(pool, instructor.locationIds, days, today);
+  const manage = managesInstructor(actor, instructor.locationIds);
+  // The staff schedule: approved time off blocks the day; shifts are only shown.
+  const copy = await scheduleCopy(pool, { now });
+  const link = (await clockLinks(pool, [instructor.id], copy.staff)).get(instructor.id) || { id: null, how: 'none' as const };
+  const off = link.id ? await instructorOffDays(pool, [instructor.id], days, { now }) : [];
+  const shifts = link.id ? await postedShifts(link.id, days) : [];
+  const person = copy.staff.find(one => one.id === link.id);
   // Everything from today on that the rule blocks, for every instructor this login may open. Booked ones first.
   const blocked = (await lessonRows(pool, `e.instructor_id = any($1::uuid[]) and e.starts_on >= $2::date`, [mayOpen.map(one => one.id), today], now))
     .filter(row => row.blocks.length && !row.past)
@@ -178,10 +186,23 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
     .map(row => ({ ...row, instructorName: mayOpen.find(one => one.id === row.instructorId)?.displayName || '' }));
   return {
     ...base,
-    instructor: { ...instructor, own: instructor.id === mine?.id, manage: managesInstructor(actor, instructor.locationIds) },
+    instructor: { ...instructor, own: instructor.id === mine?.id, manage },
     lessons,
-    busy: busy.map(one => ({ locationId: one.hostId, day: one.day, startTime: clockText(one.start), endTime: clockText(one.end), kind: one.kind, title: one.title })),
+    busy: busy.map(one => ({
+      locationId: one.hostId, day: one.day, startTime: clockText(one.start), endTime: one.end >= 24 * 60 ? null : clockText(one.end), kind: one.kind, title: one.title,
+      allDay: one.allDay === true, openEnd: one.openEnd === true,
+    })),
     blocked,
+    schedule: {
+      // picked: a manager chose the clock record. login, email: found from the staff login. none, many: not connected.
+      linked: link.how, clockId: link.id, clockName: person?.name || null,
+      readAt: copy.readAt, failedAt: copy.failedAt,
+      off: off.map(one => ({ day: one.day, words: offWords(one.type) })),
+      // Null: the shifts could not be read just now. They never block anything.
+      shifts: shifts && shifts.map(one => ({ day: one.day, startTime: one.start, endTime: one.end, locationId: one.loc, role: one.role })),
+      // Only a manager chooses who the instructor is on the staff schedule.
+      people: manage ? copy.staff.map(one => ({ id: one.id, name: one.name, locationId: one.loc })).sort((a, b) => a.name.localeCompare(b.name)) : [],
+    },
   };
 }
 
@@ -218,6 +239,25 @@ async function saveProfile(pool: SqlPool, actor: Actor, id: string, body: Record
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'private_lesson_profile_changed', 'private_lesson_instructor', $2, $3::jsonb)`,
       [actor.email, instructor.id, JSON.stringify({ as, rateFrom: instructor.defaultPriceCents, rateTo: next.price, lengthFrom: instructor.defaultDurationMin, lengthTo: next.length })]);
+    return { saved: true };
+  });
+}
+
+/** A manager says who the instructor is on the staff schedule, or takes that back. Nothing is written to the schedule. */
+async function saveClock(pool: SqlPool, actor: Actor, id: string, body: Record<string, unknown>, now: Date) {
+  return withTx(pool, async client => {
+    await assertOn(client);
+    const instructor = await loadInstructor(client, id, true);
+    if (!managesInstructor(actor, instructor.locationIds)) throw new CrmError(403, 'forbidden', 'Only an owner or the school lead chooses this.');
+    const picked = body.clockStaffId == null || body.clockStaffId === '' ? null : String(body.clockStaffId);
+    if (picked) {
+      const copy = await scheduleCopy(client, { fresh: true, now });
+      if (!copy.staff.some(one => one.id === picked)) throw new CrmError(400, 'not_on_schedule', 'That person is not on the staff schedule. Nothing was changed.');
+    }
+    await client.query(`update private_lesson_instructors set clock_staff_id = $2, updated_at = now() where id = $1`, [instructor.id, picked]);
+    await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'private_lesson_clock_linked', 'private_lesson_instructor', $2, $3::jsonb)`,
+      [actor.email, instructor.id, JSON.stringify({ clockStaffId: picked })]);
     return { saved: true };
   });
 }
@@ -294,7 +334,7 @@ async function addSlots(pool: SqlPool, actor: Actor, body: Record<string, unknow
     const times: LessonTime[] = Array.from({ length: weeks }, (_, n) => ({ id: null, instructorId: instructor.id, hostId: locationId, day: lessonAddDays(day, n * 7), start, end: start + length }));
     if (lessonStart(times[0]).getTime() <= now.getTime()) throw new CrmError(400, 'bad_day', 'That time has passed. Choose a later one.');
     if (times[0].day > lessonAddDays(today, DAYS_AHEAD)) throw new CrmError(400, 'bad_day', `Add lessons up to ${DAYS_AHEAD} days ahead.`);
-    const blocks = await findBlocks(client, times, { adding: true, today });
+    const blocks = await findBlocks(client, times, { adding: true, today, fresh: true });
     const added: Array<{ id: string; day: string }> = [];
     const skipped: Array<{ day: string; why: string }> = [];
     for (const [index, time] of times.entries()) {
@@ -418,6 +458,7 @@ export async function handleLessonDesk(input: {
     if (parts.length === 3 && method === 'GET') return { status: 200, body: await deskView(pool, actor, input.search, now) };
     if (parts[3] === 'settings' && parts.length === 4 && method === 'PUT') return { status: 200, body: await saveSettings(pool, actor, input.body) };
     if (parts[3] === 'instructors' && parts.length === 5 && method === 'PATCH') return { status: 200, body: await saveProfile(pool, actor, parts[4], input.body) };
+    if (parts[3] === 'instructors' && parts.length === 6 && parts[5] === 'clock' && method === 'PUT') return { status: 200, body: await saveClock(pool, actor, parts[4], input.body, now) };
     if (parts[3] === 'instructors' && parts.length === 6 && parts[5] === 'photo') {
       if (method === 'PUT') return { status: 200, body: await savePhoto(pool, actor, parts[4], input) };
       if (method === 'DELETE') return { status: 200, body: await removePhoto(pool, actor, parts[4]) };
