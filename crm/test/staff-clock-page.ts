@@ -112,17 +112,29 @@ export async function browser() {
       await until(`document.readyState === 'complete' && !!document.getElementById('app').textContent`);
     },
     tree: () => run('JSON.parse(JSON.stringify(window.__clock.tree.ceo.timeclock))') as Promise<Tree>,
+    /** Where to click, or null if that node is not on the page. A redraw can replace the node between two looks. */
+    async spot(find: string) {
+      return run(`(() => { const one = ${find}; if (!one) return null; one.scrollIntoView({ block: 'center', inline: 'center' }); const box = one.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()`) as Promise<[number, number] | null>;
+    },
+    /** Click the node `find` returns. Look again until it is there, and look once more right before the click. */
+    async clickFind(find: string, missing: () => Promise<string>) {
+      for (let i = 0; i < 240; i += 1) {
+        if (await api.spot(find)) {
+          const at = await api.spot(find);
+          if (at) { await api.pressAt(at[0], at[1]); return; }
+        }
+        await pause(50);
+      }
+      throw new Error(await missing());
+    },
     async tap(selector: string, by = 0) {
-      const at = await run(`(() => { const one = document.querySelectorAll(${JSON.stringify(selector)})[${by}]; if (!one) return null; one.scrollIntoView({ block: 'center', inline: 'center' }); const box = one.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()`);
-      if (!at) throw new Error('nothing to press: ' + selector);
-      await api.pressAt(at[0], at[1]);
+      await api.clickFind(`document.querySelectorAll(${JSON.stringify(selector)})[${by}]`, async () => 'nothing to press: ' + selector);
     },
     async pressAt(x: number, y: number) { for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); await pause(40); },
     /** The button with these words. */
     async press(words: string, inside = '') {
-      const found = await run(`(() => { const all = [...document.querySelectorAll(${JSON.stringify((inside ? inside + ' ' : '') + 'button')})].filter(one => one.offsetParent && one.textContent.trim() === ${JSON.stringify(words)}); document.querySelectorAll('[data-pressme]').forEach(one => one.removeAttribute('data-pressme')); if (!all[0]) return false; all[0].setAttribute('data-pressme', '1'); return true; })()`);
-      if (!found) throw new Error('no button: ' + words + '\n' + await run(`document.getElementById('app').innerText.slice(0, 1500)`));
-      await api.tap('[data-pressme]');
+      const find = `[...document.querySelectorAll(${JSON.stringify((inside ? inside + ' ' : '') + 'button')})].filter(one => one.offsetParent && one.textContent.trim() === ${JSON.stringify(words)})[0]`;
+      await api.clickFind(find, async () => 'no button: ' + words + '\n' + await run(`document.getElementById('app').innerText.slice(0, 1500)`));
     },
     /** Sets a box as a person would leave it: the value, then input and change. */
     async fill(selector: string, value: string) { await run(`(() => { const one = document.querySelector(${JSON.stringify(selector)}); one.focus(); one.value = ${JSON.stringify(value)}; one.dispatchEvent(new Event('input', { bubbles: true })); one.dispatchEvent(new Event('change', { bubbles: true })); })()`); await pause(20); },
