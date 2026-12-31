@@ -110,6 +110,9 @@ import {
   minutesBetween,
   timeOf,
 } from './private-lessons.ts';
+import { assertLessonFree, clockText, findBlocks, lessonTimeOf } from './private-lesson-conflicts.ts';
+import { handleFamilyLessons, isFamilyLessonPath } from './private-lesson-family.ts';
+import { lessonForCheckout, lessonRuleWords, lessonSettings, lessonStart, lessonsOnline } from './private-lesson-rules.ts';
 
 export type FamilyBookingEnv = BookingEnv & {
   EVENT_PUBLIC_BOOKING_ENABLED?: string;
@@ -722,11 +725,15 @@ export async function registerFamilyForEvent(
   const label = priceLabel(priceCents);
   const limited = event.tiers.find(tier => tier.id === tierId)?.capacity != null;
   // No payment is taken here, so a fee means nothing can be saved. Say so before anything else.
-  const online = (priceCents > 0 || limited) && !privateLesson && familyEventWriteEnabled(env)
+  // A private lesson is paid for in the app only while its switch is on. Off, it is "call the school" as before.
+  const lessonOnline = privateLesson && familyEventWriteEnabled(env) && await lessonsOnline(pool);
+  // One student, nobody else on it, and no class, event, or other lesson in its way: the same questions the payment asks.
+  if (lessonOnline) await lessonForCheckout(pool, event, members.length);
+  const online = (priceCents > 0 || limited) && (!privateLesson || lessonOnline) && familyEventWriteEnabled(env)
     && await takesPayment(pool, env, event.locationId || members[0].locationId);
   const waitlist = input.waitlist === true && !privateLesson && familyEventWriteEnabled(env);
   if (online && !waitlist) {
-    throw new CrmError(409, 'pay_online', `${priceCents > 0 ? `This event is ${label}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
+    throw new CrmError(409, 'pay_online', `${privateLesson ? `This lesson is ${label}. Pay for it to book it.` : priceCents > 0 ? `This event is ${label}. Pay for it to sign up.` : 'Choose your price option on the sign-up page.'} Nothing was booked. Refresh the page if you do not see a way to pay.`);
   }
   if (familyEventWriteEnabled(env) && priceCents > 0 && !online) {
     throw new CrmError(409, 'call_school', privateLesson
@@ -788,7 +795,7 @@ export async function registerFamilyForEvent(
   const persisted = familyEventWriteEnabled(env);
   let confirmation: SignupEmail | undefined;
   if (persisted) {
-    const { out: saved, note } = await saveEventSeats(pool, event.id, members, privateLesson, by);
+    const { out: saved, note } = await saveEventSeats(pool, event.id, members, privateLesson, by, lessonOnline);
     for (const row of results) row.result = saved.get(row.memberId) || row.result;
     confirmation = await signupEmailOf(pool, input.followUp, note, event.id, members);
   }
@@ -822,9 +829,15 @@ async function signupEmailOf(pool: SqlPool, followUp: CheckoutDeps['followUp'], 
 }
 
 /** Writes free seats under a lock on the event, so the last spot goes to one family. */
-async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean, by: { email: string; followUp?: CheckoutDeps['followUp'] }): Promise<{ out: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
+async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean, by: { email: string; followUp?: CheckoutDeps['followUp'] }, lessonOnline = false): Promise<{ out: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
   return withTx(pool, async client => {
     let left = await lockEventForSignup(client, eventId, privateLesson);
+    // A free lesson while the switch is on: still one student, and still nothing in its way.
+    if (lessonOnline) {
+      const mine = (await client.query(`select 1 from event_registrations where event_id = $1 and member_id = $2 and status = 'registered'`, [eventId, members[0].id])).rowCount;
+      if (!mine) await assertLessonFree(client, eventId, chicagoToday());
+      left = Math.min(left, 1);
+    }
     const out = new Map<string, 'registered' | 'waitlisted'>();
     const added = [];
     for (const member of members) {
@@ -965,6 +978,7 @@ export async function listFamilyReservations(
     [ids, today],
   );
 
+  const lessonsOn = await lessonsOnline(pool);
   // Staff looking at this family without payments at one of its schools see the sign-ups, not what was paid.
   const hideMoney = family.viewAs?.hideMoney === true;
   const desk = await deskEventPayments(pool as unknown as Queryable, eventRows.rows.filter(row => row.order_id == null).map(row => String(row.id)));
@@ -1053,6 +1067,8 @@ export async function listFamilyReservations(
       eventCanceled: row.event_canceled === true,
       // The same rule cancelFamilyRegistration enforces.
       canCancel: row.source == null && row.event_canceled !== true && status !== 'cancelled' && row.before_day !== false && !isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }),
+      // A private lesson the family can cancel or move in the app. The page asks what the rule allows when it is opened.
+      ...(lessonsOn && row.source == null && status === 'registered' && isPrivateLessonRow({ instructor_id: row.instructor_id, name: row.name }) ? { lessonOnline: true } : {}),
       when: isUpcoming(startsOn, today) ? 'upcoming' : 'past',
     };
   });
@@ -1063,6 +1079,8 @@ export async function listFamilyReservations(
       events: events.filter(row => row.when === 'upcoming' && row.status !== 'cancelled' && !row.eventCanceled),
       // Not on the roster yet, so these are never mixed in with the sign-ups.
       checking,
+      // Private lessons the school canceled while the family still has to choose a refund or another time.
+      ...(lessonsOn ? { lessonChoices: events.filter(row => 'lessonOnline' in row && row.eventCanceled) } : {}),
     },
     past: {
       bookings: bookings.filter(row => row.when === 'past' || row.status === 'cancelled'),
@@ -1573,6 +1591,7 @@ export async function listFamilyPrivateLessons(
   pool: SqlPool,
   actor: Actor | null,
   now = new Date(),
+  env?: FamilyBookingEnv | null,
 ): Promise<Record<string, unknown>> {
   const family = requireFamilyActor(actor);
   const members = await loadHouseholdMembers(pool, family);
@@ -1617,8 +1636,13 @@ export async function listFamilyPrivateLessons(
     }
   }
 
+  // While the switch is on: a time that a class, an event, or another booked lesson is in the way of is not shown,
+  // and neither is one that has started. A family's own booked lesson always is.
+  const online = await lessonsOnline(pool);
+  const shownRows = online ? await openLessonRows(pool, slotRows.rows, registeredByEvent, now) : slotRows.rows;
+  const paySchools = online && familyEventWriteEnabled(env) ? await schoolsTakingPayment(pool, env) : new Set<string>();
   const upcomingByInstructor = new Map<string, number>();
-  const slots = slotRows.rows.map(row => {
+  const slots = shownRows.map(row => {
     const name = String(row.name || '');
     const locationId = row.location_id == null || row.location_id === '' ? null : String(row.location_id);
     const instructorId = row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id);
@@ -1626,8 +1650,23 @@ export async function listFamilyPrivateLessons(
     const capacity = intOrNull(row.capacity);
     const registered = intOrNull(row.registered) ?? 0;
     const startTime = timeOf(row.start_time);
-    const endTime = timeOf(row.end_time);
+    const at = online ? lessonTimeOf(row) : null;
+    const endTime = at ? clockText(at.end) : timeOf(row.end_time);
     const already = registeredByEvent.get(String(row.id));
+    const price = intOrNull(row.member_price_cents) ?? intOrNull(row.price_cents) ?? intOrNull(row.default_price_cents);
+    if (online) {
+      // One student for each lesson, whatever the row's capacity says.
+      const open = registered > 0 ? 0 : 1;
+      return {
+        id: String(row.id), instructorId, name, locationId, hostLocationId: hostLocationIdForSlot(name, locationId),
+        startsOn: privateLessonDay(row.starts_on), startTime, endTime,
+        durationMin: at ? at.end - at.start : minutesBetween(startTime, endTime) ?? intOrNull(row.default_duration_min) ?? 30,
+        priceCents: price, capacity: 1, registered: Math.min(registered, 1), spotsLeft: open,
+        alreadyRegistered: Boolean(already && already.size),
+        // The app opens the pay page for these. Without it, a paid lesson is still "call the school".
+        payOnline: open > 0 && price != null && price > 0 && paySchools.has(locationId || ''),
+      };
+    }
     return {
       id: String(row.id),
       instructorId,
@@ -1663,7 +1702,23 @@ export async function listFamilyPrivateLessons(
     };
   });
 
-  return { instructors, slots, charges: false as const };
+  if (!online) return { instructors, slots, charges: false as const };
+  const settings = await lessonSettings(pool);
+  return { instructors, slots, online: true, rule: lessonRuleWords(settings), ...settings, charges: false as const };
+}
+
+/** The lesson rows a family may see while lessons are booked in the app. */
+async function openLessonRows(pool: SqlPool, rows: Array<Record<string, any>>, mine: Map<string, Set<string>>, now: Date): Promise<Array<Record<string, any>>> {
+  const times = rows.map(row => lessonTimeOf(row));
+  const known = times.flatMap((time, index) => (time ? [{ time, index }] : []));
+  const blocks = await findBlocks(pool, known.map(one => one.time), { today: chicagoToday(now) });
+  const blocked = new Set(known.filter((_, at) => blocks[at].length).map(one => one.index));
+  return rows.filter((row, index) => {
+    if (mine.get(String(row.id))?.size) return true;
+    const time = times[index];
+    // No clock time: it cannot be checked, so it is not offered. Neither is a time another family has.
+    return !!time && !blocked.has(index) && !(Number(row.registered) > 0) && lessonStart(time).getTime() > now.getTime();
+  });
 }
 
 /** Optional ?memberId= must belong to the signed-in household. */
@@ -1693,6 +1748,7 @@ export function isFamilyBookingPath(method: string, parts: string[]): boolean {
   if (method === 'GET' && parts.length === 5 && parts[2] === 'events' && parts[4] === 'roster') return true;
   if (parts.length === 4 && parts[2] === 'event-checkout') return method === 'GET' || (method === 'POST' && (parts[3] === 'quote' || parts[3] === 'pay'));
   if (parts.length === 5 && parts[2] === 'event-registrations' && parts[4] === 'cancel') return method === 'POST';
+  if (isFamilyLessonPath(method, parts)) return true;
   if (parts.length !== 3) return false;
   if (method === 'GET') return parts[2] === 'reservations' || parts[2] === 'schedule' || parts[2] === 'events' || parts[2] === 'private-lessons';
   if (method !== 'POST') return false;
@@ -1726,6 +1782,10 @@ export async function handleFamilyBooking(input: {
       const family = requireFamilyActor(actor);
       return await cancelFamilyRegistration(pool, family, (await loadHouseholdMembers(pool, family)).map(member => member.id), parts[3]);
     }
+    if (isFamilyLessonPath(method, parts)) {
+      const family = requireFamilyActor(actor);
+      return await handleFamilyLessons({ method, parts, body, actor: family, members: await loadHouseholdMembers(pool, family), pool });
+    }
     if (method === 'GET' && parts[2] === 'reservations') {
       return { status: 200, body: await listFamilyReservations(pool, actor) };
     }
@@ -1742,7 +1802,7 @@ export async function handleFamilyBooking(input: {
       return { status: 200, body: await listFamilyEvents(pool, actor, search, new Date(), env) };
     }
     if (method === 'GET' && parts[2] === 'private-lessons') {
-      return { status: 200, body: await listFamilyPrivateLessons(pool, actor) };
+      return { status: 200, body: await listFamilyPrivateLessons(pool, actor, new Date(), env) };
     }
     if (parts[2] === 'class-bookings') {
       const result = await bookFamilyForClass(pool, env, {

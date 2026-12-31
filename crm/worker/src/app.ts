@@ -273,6 +273,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       || url.pathname === '/v1/newsletters/images'
       || url.pathname === '/v1/bot/newsletters/images'
       || url.pathname === '/v1/messages/pictures'
+      || /^\/v1\/private-lessons\/desk\/instructors\/[0-9a-f-]{36}\/photo$/i.test(url.pathname)
     );
     let rawBytes: Uint8Array | null = null;
     let cached: string | null = null;
