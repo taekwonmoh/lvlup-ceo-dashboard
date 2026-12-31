@@ -50,6 +50,8 @@ button.cl-mark[aria-expanded="true"] { box-shadow: 0 0 0 2px currentColor; }
 .cl-act .chip[data-act="ci-mark"], .cl-act .cl-quiet { border-color: transparent; background: none; color: var(--muted); font-weight: 600; }
 .cl-act .ci-acts { gap: 0; }
 .cl-act .ci-in.by-system, .cl-act .ci-in { white-space: normal; max-width: 132px; line-height: 1.2; }
+/* A hand check-in leaves the time in the button's place. The same width keeps the name from wrapping. */
+.cl-act .ci-in:not(.by-system) { width: 112px; max-width: 112px; white-space: nowrap; overflow: hidden; }
 
 .cl-add { padding: 12px 0 4px; }
 .cl-add > label { margin-bottom: 6px; }

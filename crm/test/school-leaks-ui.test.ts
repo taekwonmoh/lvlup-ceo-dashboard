@@ -184,6 +184,6 @@ test('Family requests show at the school of one of the students, and the menu co
 
   pick(page, 'goninjaW');
   await page.settle();
-  assert.match(main(page.html()), /Nothing is waiting\./);
+  assert.match(main(page.html()), /Nothing needs you right now\./);
   assert.equal(badge(page.html()), '');
 });

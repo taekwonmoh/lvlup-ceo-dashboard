@@ -109,7 +109,7 @@
     var unsent = (state.data.unsent || []).filter(function (row) { return !row.locationId || here([row]); });
     return '<section class="fr-page">' + top + '<p class="lede">Two accounts join by themselves when no money is attached. The rest waits here for you.</p>' +
       (state.error ? '<p class="info-error" role="alert">' + esc(state.error) + '</p>' : '') +
-      (rows.length ? rows.join('') : '<div class="card"><p>Nothing is waiting.</p></div>') + unsentHtml(esc, unsent) + '</section>';
+      (rows.length ? rows.join('') : '<div class="card"><p>Nothing needs you right now.</p></div>') + unsentHtml(esc, unsent) + '</section>';
   }
 
   /** ctx: { esc, live, api, render, toast, open }. Returns true when it handled the click. */

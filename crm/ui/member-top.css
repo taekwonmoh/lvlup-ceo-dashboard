@@ -33,7 +33,10 @@ body[data-app="staff"] .mt-in > :is(.big, .ci-in) { box-sizing: border-box; min-
 .mt-kid-name .meta { display: block; line-height: 1.2; }
 .mt-kid > :is(.chip, .ci-in) { flex: none; box-sizing: border-box; width: 116px; margin: 0; text-align: center; }
 .mt-kid > .chip { min-height: 44px; }
-.mt-kid > .ci-in { font-size: 14px; line-height: 1.2; white-space: normal; }
+/* "Checking in…" is wider than "Check in". The chip keeps its width, so the family row does not spill. */
+.mt-kid > .chip[data-act="ci-go"] { overflow: hidden; white-space: nowrap; }
+.mt-kid > .chip[data-act="ci-go"]:disabled { padding-left: 2px; padding-right: 2px; font-size: 14px; }
+.mt-kid > .ci-in { font-size: 14px; line-height: 1.2; white-space: normal; overflow: hidden; }
 .mt-all { min-height: 44px; margin: 0; }
 .mt-links { display: flex; gap: 0; margin: 0 -4px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
 .mt-links::-webkit-scrollbar { display: none; }

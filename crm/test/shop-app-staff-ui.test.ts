@@ -136,7 +136,7 @@ test('with none, or from a CRM that does not count them, Today is the page from 
     const said = needs(page.html());
     assert.ok(said, 'the part is drawn');
     assert.doesNotMatch(said, /app order|Pro Shop/, JSON.stringify(over));
-    assert.match(said, /Nothing is waiting\./, JSON.stringify(over));
+    assert.match(said, /Nothing needs you right now\./, JSON.stringify(over));
   }
 });
 

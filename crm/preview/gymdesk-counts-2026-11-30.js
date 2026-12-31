@@ -5,7 +5,7 @@
   root.CRM_GYMDESK_COUNTS = {
     asOf: '2026-11-30',
     label: 'as of Nov 30, 2026 (GymDesk, approximate program split)',
-    banner: 'Sample names, real counts as of Nov 30, 2026',
+    banner: 'Sample names. Counts are from Nov 30, 2026.',
     activeExcludes: ['frozen', 'canceled'],
     lvlupActive: 691,
     schools: {

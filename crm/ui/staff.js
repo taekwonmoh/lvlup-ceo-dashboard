@@ -553,25 +553,25 @@
 
   var TABS = [
     ['today', 'Today', 'home', 'Today', 'desk'],
-    ['schedule', 'Schedule', 'calendar', 'Schedule', 'desk'],
+    ['schedule', 'Schedule', 'schedule', 'Schedule', 'desk'],
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
-    ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
+    ['pulse', 'Class feedback', 'pulse', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
     // Under People, after Members and Leads (the Leads button is drawn right after Members).
-    ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
-    ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
-    ['family-groups', 'Family groups', 'users', 'Families', 'people'],
+    ['radar', 'Retention Radar', 'radar', 'Radar', 'people'],
+    ['family-requests', 'Family requests', 'requests', 'Requests', 'people'],
+    ['family-groups', 'Family groups', 'families', 'Families', 'people'],
     // Only while family referral links are on.
-    ['referrals', 'Referrals', 'users', 'Referrals', 'people'],
-    ['memberships', 'Memberships', 'card', 'Plans', 'people'],
+    ['referrals', 'Referrals', 'referrals', 'Referrals', 'people'],
+    ['memberships', 'Memberships', 'plans', 'Plans', 'people'],
     // Only while the switch price_sheet is on.
-    ['prices', 'Price sheet', 'card', 'Prices', 'people'],
-    ['events', 'Events', 'calendar', 'Events', 'people'],
-    ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
+    ['prices', 'Price sheet', 'tag', 'Prices', 'people'],
+    ['events', 'Events', 'events', 'Events', 'people'],
+    ['private-lessons', 'Private Lessons', 'lessons', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
     ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
-    ['floor', 'Door desk', 'check', 'Door', 'shop'],
-    ['money', 'Billing', 'chart', 'Billing', 'shop'],
+    ['floor', 'Door desk', 'door', 'Door', 'shop'],
+    ['money', 'Billing', 'billing', 'Billing', 'shop'],
   ].filter(function (tab) { return pageReady('tab', tab[0]) && (tab[0] !== 'memberships' || membershipsDesk()); });
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
   var RAIL_GROUPS = [
@@ -779,17 +779,17 @@
     if (own != null) return own;
     var primary = [
       ['today', 'Today', 'home'],
-      ['schedule', 'Schedule', 'calendar'],
+      ['schedule', 'Schedule', 'schedule'],
       ['people', 'Members', 'users'],
-      ['leads', 'Leads', 'star'],
-      ['radar', 'Retention Radar', 'star'],
-      ['family-requests', 'Family requests', 'users'],
-      ['family-groups', 'Family groups', 'users'],
-      ['referrals', 'Referrals', 'users'],
-      ['memberships', 'Memberships', 'card'],
-      ['prices', 'Price sheet', 'card'],
-      ['events', 'Events', 'calendar'],
-      ['private-lessons', 'Private Lessons', 'star'],
+      ['leads', 'Leads', 'leads'],
+      ['radar', 'Retention Radar', 'radar'],
+      ['family-requests', 'Family requests', 'requests'],
+      ['family-groups', 'Family groups', 'families'],
+      ['referrals', 'Referrals', 'referrals'],
+      ['memberships', 'Memberships', 'plans'],
+      ['prices', 'Price sheet', 'tag'],
+      ['events', 'Events', 'events'],
+      ['private-lessons', 'Private Lessons', 'lessons'],
       ['inbox', 'Messages', 'message'],
       ['pos', 'Pro Shop', 'bag']
     ];
@@ -1632,7 +1632,7 @@
   function partyMenu(cls) {
     if (!partyDesk() || !partyDesk().mine(partyCtx()) || sideNow() === 'lvlup') return '';
     var on = !!ui.partyScreen && ui.tab === 'today';
-    return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>Parties</span>' : 'Parties') + '</button>';
+    return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('cake') + '</span><span>Parties</span>' : 'Parties') + '</button>';
   }
 
   /* ---- My schedule, Time off, Staff schedule and Hours (ui/shift-desk.js), behind the switch `staff_schedule`.
@@ -2863,7 +2863,7 @@
   /** Live Today. A login that sees the company's money gets Vital Stats first. Everyone else gets the class
    * that is on now or next, open with its list. */
   function liveToday(pulse, strip) {
-    if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
+    if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use your staff Google account.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     // Which of the two pages this is comes with the login. Until then nothing is drawn that would trade places.
     if (!ui.deskAnswered) return note + '<p class="quiet" role="status">Loading today…</p>' + uiLib.signCard('staff');
@@ -3183,6 +3183,31 @@
     if (row && row.avatarUrl) return '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">';
     return '<span class="face">' + esc(String((row && row.first) || '?').slice(0, 1)) + '</span>';
   }
+  /** Photo frames follow the belt. A black belt is black, never gold. */
+  function blackBeltRank(row) {
+    var rank = String((row && row.beltRank) || '').toLowerCase();
+    var name = String((row && (row.belt || row.rank || row.rankName)) || '').toLowerCase();
+    var key = String((row && (row.rankKey || row.rankId || row.canonicalRankId)) || '').toLowerCase();
+    var text = (rank + ' ' + name).replace(/[_/]+/g, ' ');
+    if (rank === 'black') return true;
+    if (/(^|[.\s_-])bb\d/.test(key) || key === 'black' || key === 'red_black' || key === 'black_black' || key.indexOf('red_black') >= 0) return true;
+    // Color belts with a black stripe are not black belts.
+    if ((/\bblack stripe\b/.test(text) || /\bblack solid\b/.test(text)) && !/\bblack belt\b/.test(text) && key !== 'black_black') return false;
+    if (/\bred\s+black\b/.test(text) || /\bblack belt\b/.test(text) || /\bdegree black\b/.test(text)) return true;
+    if (name === 'black' || rank === 'black belt') return true;
+    if (/\b\d+(st|nd|rd|th)\s+dan\b/.test(text)) return true;
+    return false;
+  }
+  function beltFrame(row) {
+    if (!row || row.role === 'parent') return 'belt-parent';
+    var name = String(row.belt || row.rank || row.rankName || '').toLowerCase();
+    if (blackBeltRank(row)) return 'belt-black';
+    if (name.indexOf('yellow') >= 0) return 'belt-yellow';
+    if (name.indexOf('white') >= 0 || name === 'new') return 'belt-white';
+    if (name.indexOf('green') >= 0) return 'belt-green';
+    if (/\bgold\b/.test(name)) return 'belt-rank-gold';
+    return 'belt-gold';
+  }
 
   function photoRows() {
     return (data.memberPhotos || []).map(function (row) {
@@ -3413,14 +3438,14 @@
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
       : liveDesk() ? 'Search, then tap a name. The bubble writes them a text.' : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
-      '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
+      '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search sample members') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + (sideNow() === 'goninja' ? '' : chip('hold', 'Hold')) + (sideNow() === 'goninja' ? chip('cancelled', 'Left') : chip('cancelled', 'Canceled')) + chip('expired', 'Expired Card') + chip('trial', liveDesk() ? 'Trial' : 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
-        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
+        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : nobodyHere())) + '</div>';
   }
 
@@ -5151,13 +5176,13 @@
   function memberTopCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
-      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, openMember: openMember,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, openMember: openMember,
       openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
     };
   }
   function memberTopWho(who, desk) {
     var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
-    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status });
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, beltRank: who.beltRank, rankKey: who.rankKey });
   }
 
   /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
@@ -5211,7 +5236,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="who-head"><span class="avatar ' + beltFrame(who) + '">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -5248,7 +5273,7 @@
     var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     var down = ui.memberDeskError && !desk;
     var top = window.CrmMemberTop && who.role !== 'parent' && !ninja ? window.CrmMemberTop : null;
-    var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+    var oldHead = '<div class="who-head"><span class="avatar ' + beltFrame(shown) + '">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
       '<div class="profile-bar">' + (who.school && !ninja ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
@@ -5865,7 +5890,7 @@
       if (res.offline) {
         setRosterLoadState(eventId, 'error', liveDesk()
           ? 'The CRM did not answer. The roster could not be loaded.'
-          : 'The API is offline. The live roster could not be loaded.');
+          : 'The desk is offline. The roster could not be loaded.');
       } else if (!res.ok) {
         var message = res.body && res.body.error && res.body.error.message;
         setRosterLoadState(eventId, 'error', message || 'The roster could not be loaded.');
@@ -7006,10 +7031,10 @@
     var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
-      '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class for the roster. Camps, tests, and parties live in Events.' : '. Tap a class for the sample roster. Camps, tests, and parties live in Events.') + '</p></div></div>';
+      '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class to see who is coming. Camps, tests, and parties are in Events.' : '. Tap a class to see the sample roster. Camps, tests, and parties are in Events.') + '</p></div></div>';
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
       ? 'This is the class list families book from. A change here is what they see.'
-      : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
+      : 'Practice schedule. Changes stay on this device. Families do not see them yet.') + '</p>' +
       (window.CrmRankEvents && uiLib.dataMode() !== 'live' ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
@@ -7702,7 +7727,7 @@
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote + moneyScopeNote() +
-      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to see live totals. Nothing is charged.') + '</p>' +
       (sideNow() === 'goninja' ? '' : '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>') +
       '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') && mayCash() ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
@@ -10771,7 +10796,7 @@
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div></section>' +
       '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
       '<div class="basket-chips">' + basketList + '</div>' +
-      '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.audQuery) + '"></label>' +
+      '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search sample members') + '" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div></section>' +
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
@@ -14019,6 +14044,7 @@
       belt: rankLabel(row),
       beltRank: row.beltRank || 'color',
       rankName: row.rankName || '',
+      rankKey: row.rankKey || row.rank_key || '',
       legacyLevel: row.legacyLevel || '',
       collarLevel: row.collarLevel || '',
       stripes: 0,
@@ -14122,7 +14148,7 @@
       if (res.offline) {
         ui.liveMembersError = liveDesk()
           ? 'The CRM did not answer. The roster could not be loaded.'
-          : 'The API is offline. The live roster could not be loaded.';
+          : 'The desk is offline. The roster could not be loaded.';
       } else if (res.status === 401 || res.status === 403) {
         ui.liveMembersError = 'Sign in was not accepted for the roster. Nothing was charged.';
         ui.liveNote = liveDesk()

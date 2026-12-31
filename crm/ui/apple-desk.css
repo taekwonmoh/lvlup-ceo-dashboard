@@ -1,0 +1,350 @@
+/* Staff desk: Apple-caliber type, space, and cards. Visual only.
+   Page backgrounds stay white. Blue is for accents and the menu pill. */
+
+body[data-app="staff"] {
+  background: #ffffff;
+  color: #1d1d1f;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  letter-spacing: -0.011em;
+}
+
+body[data-app="staff"] h1,
+body[data-app="staff"] .home-greeting h1 {
+  font-size: 32px;
+  font-weight: 650;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  margin: 0 0 8px;
+}
+
+body[data-app="staff"] h2 {
+  font-size: 20px;
+  font-weight: 620;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+  margin: 24px 0 8px;
+}
+
+body[data-app="staff"] h3 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+}
+
+body[data-app="staff"] .lede,
+body[data-app="staff"] .hq-dayline {
+  color: #6e6e73;
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 0 0 16px;
+}
+
+body[data-app="staff"] .desk-main {
+  padding: 24px 24px 48px;
+  background: #ffffff;
+}
+
+body[data-app="staff"] .card,
+body[data-app="staff"] .kpi,
+body[data-app="staff"] .vital-card,
+body[data-app="staff"] .sign-card,
+body[data-app="staff"] .empty-state {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+body[data-app="staff"] .card {
+  padding: 16px;
+  margin: 8px 0 16px;
+}
+
+body[data-app="staff"] .kpis,
+body[data-app="staff"] .vital-today,
+body[data-app="staff"] .hq-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 8px 0 24px;
+}
+
+body[data-app="staff"] .kpi {
+  min-height: 96px;
+  padding: 16px;
+}
+
+body[data-app="staff"] .kpi span {
+  color: #6e6e73;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+body[data-app="staff"] .kpi strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: #1d1d1f;
+}
+
+body[data-app="staff"] table th,
+body[data-app="staff"] table td,
+body[data-app="staff"] .ml-table td,
+body[data-app="staff"] .sold-row,
+body[data-app="staff"] .need-row,
+body[data-app="staff"] .class-row,
+body[data-app="staff"] .ci-row {
+  /* The colour only. A row that has no line of its own (the phone member list, a class list row) must not gain one. */
+  border-bottom-color: rgba(0, 0, 0, 0.06);
+}
+
+body[data-app="staff"] .ml-table tbody tr:hover,
+body[data-app="staff"] .need-row:hover,
+body[data-app="staff"] .class-row:hover {
+  background: #fafafa;
+}
+
+body[data-app="staff"] .rail-label {
+  margin: 16px 12px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6e6e73;
+}
+
+body[data-app="staff"] .live-signin {
+  max-width: 440px;
+  margin: 64px auto;
+  padding: 0 24px 64px;
+}
+
+body[data-app="staff"] .live-signin .sign-card {
+  padding: 32px 28px;
+}
+
+body[data-app="staff"] .live-signin h3 {
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  margin: 0 0 8px;
+}
+
+body[data-app="staff"] img.brand-logo,
+body[data-app="staff"] img.brand-mark,
+body[data-app="staff"] img.go-mark,
+body[data-app="staff"] .rail-wordmark,
+body[data-app="staff"] .sd-logo {
+  background: transparent;
+  background-color: transparent;
+}
+
+body[data-app="staff"] .rail-wordmark {
+  background-color: #0058f8;
+}
+
+@media (max-width: 767px) {
+  body[data-app="staff"] h1,
+  body[data-app="staff"] .home-greeting h1 {
+    font-size: 28px;
+  }
+  body[data-app="staff"] .desk-main {
+    padding: 16px 16px 112px;
+  }
+  body[data-app="staff"] .kpis,
+  body[data-app="staff"] .vital-today,
+  body[data-app="staff"] .hq-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  body[data-app="staff"] .kpi {
+    min-height: 88px;
+    padding: 16px 12px;
+  }
+  body[data-app="staff"] .kpi strong {
+    font-size: 24px;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  body[data-app="staff"] h1,
+  body[data-app="staff"] .home-greeting h1 {
+    font-size: 30px;
+  }
+  body[data-app="staff"] .desk-main {
+    padding: 16px 16px 32px;
+  }
+  body[data-app="staff"] .kpis,
+  body[data-app="staff"] .vital-today,
+  body[data-app="staff"] .hq-tiles,
+  body[data-app="staff"] .vital-trends,
+  body[data-app="staff"] .pulse-grid,
+  body[data-app="staff"] .qr-grid,
+  body[data-app="staff"] .pl-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  body[data-app="staff"] .big,
+  body[data-app="staff"] .chip,
+  body[data-app="staff"] .railbtn,
+  body[data-app="staff"] .navbtn {
+    min-height: 44px;
+  }
+}
+
+@media (min-width: 1181px) {
+  body[data-app="staff"] .kpis,
+  body[data-app="staff"] .vital-today {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* My lessons (my-lessons.css) and the after-hours "Send anyway" box, in the same look. Visual only. */
+body[data-app="staff"] .myl-panel {
+  color: #1d1d1f;
+  font-family: inherit;
+}
+
+body[data-app="staff"] .myl-panel .myl-h {
+  font-size: 20px;
+  font-weight: 620;
+  letter-spacing: -0.022em;
+}
+
+body[data-app="staff"] .myl-panel .myl-card {
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+body[data-app="staff"] .myl-panel .myl-card h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+}
+
+body[data-app="staff"] .myl-panel .myl-weekhead h3 {
+  margin: 0;
+}
+
+body[data-app="staff"] .myl-panel :is(.myl-sub, .myl-fine, .myl-quiet, .myl-label, .myl-key, .myl-none) {
+  color: #6e6e73;
+}
+
+body[data-app="staff"] .myl-panel .myl-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+body[data-app="staff"] .myl-panel .myl-day {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+body[data-app="staff"] .myl-panel .myl-day.myl-today {
+  border-color: #0058f8;
+}
+
+/* A long class name breaks between words, and inside a word only when the word alone is too wide. */
+body[data-app="staff"] .myl-panel .myl-item {
+  overflow-wrap: break-word;
+}
+
+body[data-app="staff"] .myl-panel .myl-who .chip,
+body[data-app="staff"] .myl-panel .myl-nav .chip,
+body[data-app="staff"] .myl-panel .myl-addbtn {
+  min-height: 44px;
+}
+
+/* The schools an instructor teaches at: plain words beside each box, two across. */
+body[data-app="staff"] .myl-panel .myl-schools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+body[data-app="staff"] .myl-panel .myl-schools > legend,
+body[data-app="staff"] .myl-panel .myl-schools > .myl-fine {
+  grid-column: 1 / -1;
+}
+
+body[data-app="staff"] .myl-panel .myl-check {
+  min-height: 44px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #1d1d1f;
+}
+
+body[data-app="staff"] .myl-panel .myl-check input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  accent-color: #0058f8;
+}
+
+/* A phone and a narrow tablet: one day under the other. */
+@media (max-width: 767px) {
+  body[data-app="staff"] .myl-panel .myl-week {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  body[data-app="staff"] .myl-panel .myl-day {
+    padding: 12px;
+  }
+  body[data-app="staff"] .myl-panel .myl-item {
+    padding: 8px 12px;
+    font-size: 15px;
+  }
+  body[data-app="staff"] .myl-panel .myl-addgrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* iPad: seven days across are too narrow to read beside the menu, so four across and then three. */
+@media (min-width: 768px) and (max-width: 1180px) {
+  body[data-app="staff"] .myl-panel .myl-week {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  body[data-app="staff"] .myl-panel .myl-day {
+    padding: 12px 8px;
+  }
+  body[data-app="staff"] .myl-panel .myl-item {
+    padding: 8px;
+    font-size: 14px;
+  }
+  body[data-app="staff"] .myl-panel .myl-addgrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1181px) {
+  body[data-app="staff"] .myl-panel .myl-item {
+    font-size: 13px;
+  }
+  body[data-app="staff"] .myl-panel .myl-addbtn {
+    padding: 0 4px;
+    font-size: 13px;
+  }
+}
+
+body[data-app="staff"] .mc-late {
+  border-radius: 12px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+body[data-app="staff"] .mc-late .big {
+  min-height: 44px;
+}
+
+body[data-app="staff"] .myl-panel .myl-day h4 span {
+  font-size: 12px;
+}
