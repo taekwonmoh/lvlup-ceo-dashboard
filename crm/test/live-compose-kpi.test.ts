@@ -56,7 +56,7 @@ test('Compose opens on the live desk without reading a missing preview templates
   const staff = read('../ui/staff.js');
   const html = read('../index.html');
   const css = read('../ui/portal.css');
-  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261230-rel16"/);
+  assert.match(html, /src="\.\/ui\/live-desk-data\.js\?v=20261231-rel17"/);
   assert.equal(html.includes('preview-data.js'), false);
   assert.match(staff, /function previewRows\(/);
   assert.match(staff, /previewRows\('templates'\)/);

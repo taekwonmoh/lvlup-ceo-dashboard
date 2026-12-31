@@ -217,3 +217,13 @@ The price sheet, at `#prices`, on both sides. In no menu and never asked for unt
 | `reset()` | Another person signed in. |
 
 `ctx` is `priceCtx()` in `staff.js`: `esc, api, render, live, scope(), schools()`.
+
+## The menu (`staff.js`)
+
+One table draws the LVLUP and Both menu everywhere: the side menu of a computer, the narrow strip and the wide menu of an iPad, and More on a phone.
+
+- `MENU_TOP` are the rows that are always there: Today, Class schedule, Messages, Staff.
+- `MENU_GROUPS` are People, Programs and Money. A closed group shows the sum of the counts inside it. The group that holds the open page is open. What somebody opened or closed by hand is kept in this browser under `lvlupStaffMenuGroups`.
+- `menuItem(id)` is one row, or null when this login does not have it. A group with no row is not drawn. Add a page there and in one of the two lists, and nowhere else.
+- **Staff** is one row for the time clock and the staff schedule, at `#staff` (`staffPage`). While the switch `staff_schedule` is off it links `/#clock` and `/classic.html#schedule`, each in a new tab, as the two menu rows did. While it is on, it lists `clock.html`, My schedule, Time off, Staff schedule and Hours, and each of those pages has the same list above it (`staffTabs`). Their addresses did not change.
+- The Go Ninja side keeps its own table (`MENU` in `side.js`), with the same single Staff row.

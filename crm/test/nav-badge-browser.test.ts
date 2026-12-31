@@ -21,12 +21,14 @@ let chrome: ReturnType<typeof spawn>;
 let dir = '';
 let origin = '';
 let ws: WebSocket;
+/** Answers that stay the same whoever is signed in, for the tests of the menu groups. */
+let fixed: Record<string, { status: number; body: unknown }> = {};
 const server = createServer(async (req, res) => {
   const { pathname: path, searchParams } = new URL(req.url || '/', 'http://x');
   const parts: Buffer[] = [];
   for await (const part of req) parts.push(part as Buffer);
   if (path.startsWith('/v1/')) {
-    const reply = await S.answer(path, parts.length ? JSON.parse(Buffer.concat(parts).toString() || '{}') : {}, req.method || 'GET', searchParams);
+    const reply = fixed[path] || await S.answer(path, parts.length ? JSON.parse(Buffer.concat(parts).toString() || '{}') : {}, req.method || 'GET', searchParams);
     res.writeHead(reply.status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(reply.body));
     return;
@@ -176,4 +178,108 @@ test('on the Go Ninja side the Messages icon stays clear and the count sits on t
   assert.equal(phone.layout, 'phone');
   assert.ok(phone.inbox.icon.width >= 16);
   assert.ok(phone.inbox.badgeParent.includes('nav-ico'));
+});
+
+/* ---- The groups of the menu (People, Programs, Money), measured ---- */
+const requests = { status: 200, body: { on: true, emails: [], requests: [{ id: 'r1', student: { id: 'a', name: 'Ana Sample', locationId: 'waunakee' }, family: { students: [] }, alsoMoving: [] }] } };
+/** Opens a page with nothing saved about the menu, and one family request waiting, so the longest row has a count. */
+async function openMenu(width: number, height: number, hash: string, keep = false) {
+  if (!keep) {
+    await send('Page.navigate', { url: origin + '/index.html' });
+    await until("document.readyState === 'complete'");
+    await run("localStorage.removeItem('lvlupStaffMenuGroups')");
+  }
+  fixed = { '/v1/desk/family-requests': requests };
+  try { await open('none', width, height, hash); } finally { fixed = {}; }
+  await pause(200);
+}
+/** The menu that is on the screen: each row with its place, and whether anything is cut off at the side. */
+const menu = (where: string) => run(`(() => {
+  const root = document.querySelector(${JSON.stringify(where)});
+  const box = el => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) }; };
+  const words = el => [...el.querySelectorAll(':scope > span:not(.nav-ico):not(.nav-badge)')].map(span => span.textContent).join('') || el.textContent.replace(/\\d+$/, '').trim();
+  const rows = [...root.querySelectorAll('button.railbtn, button.big')].filter(el => el.getBoundingClientRect().width > 0 && !/compose-open|sign-out/.test(el.getAttribute('data-act'))).map(el => {
+    const badge = el.querySelector('.nav-badge'), arrow = el.querySelector('.menu-chev'), label = el.querySelector(':scope > span:not(.nav-ico):not(.nav-badge)');
+    return { name: words(el), group: el.getAttribute('data-group') || '', open: el.getAttribute('aria-expanded') === 'true', inside: !!el.closest('.rail-rows, .menu-rows'), ...box(el),
+      badge: badge ? { ...box(badge), text: badge.textContent, blue: getComputedStyle(badge).backgroundColor } : null, arrow: arrow && getComputedStyle(arrow).display !== 'none' ? box(arrow) : null,
+      cut: label ? label.scrollWidth > label.clientWidth + 1 : false };
+  });
+  const at = document.activeElement;
+  return { rows, edge: box(root), sideways: root.scrollWidth - root.clientWidth, focus: at ? at.id : '', saved: localStorage.getItem('lvlupStaffMenuGroups') };
+})()`);
+const press = async (selector: string) => { await run(`document.querySelector(${JSON.stringify(selector)}).click()`); await pause(250); };
+/** Every row is inside the menu, with its count and its arrow, and no word is cut. */
+function fits(seen: any, words: string) {
+  assert.equal(seen.sideways, 0, words + ': the menu does not scroll sideways');
+  for (const row of seen.rows) {
+    assert.ok(row.left >= seen.edge.left && row.right <= seen.edge.right, `${words}: ${row.name} is cut off ${JSON.stringify(row)}`);
+    assert.ok(row.height >= 40, `${words}: ${row.name} is ${row.height}px tall`);
+    assert.equal(row.cut, false, `${words}: the words of ${row.name} are cut`);
+    for (const part of [row.badge, row.arrow]) if (part) assert.ok(part.left >= row.left && part.right <= row.right, `${words}: ${row.name} ${JSON.stringify(part)} is outside its row`);
+    if (row.badge) assert.equal(row.badge.blue, 'rgb(0, 88, 248)', `${words}: the count of ${row.name} is the accent blue`);
+  }
+}
+const named = (seen: any) => seen.rows.map((row: any) => row.name);
+
+test('on a computer the groups start closed, open in place with the cursor still on them, and are open again after a reload', { skip }, async () => {
+  await openMenu(1360, 900, '#today');
+  let seen = await menu('.rail');
+  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Programs', 'Money']);
+  fits(seen, 'closed');
+  const people = seen.rows.find((row: any) => row.group === 'people');
+  // One lead and one family request are inside People. The sum is beside the arrow, in line with the Messages count.
+  assert.deepEqual([people.open, people.badge.text], [false, '2']);
+  assert.ok(people.arrow.left >= people.badge.right, 'the arrow is after the count');
+  assert.ok(seen.rows.at(-1).bottom < 600, 'the whole menu is in the first screen: ' + seen.rows.at(-1).bottom);
+  const was = people.top;
+
+  await run("document.getElementById('menu-rail-people').focus()");
+  await press('#menu-rail-people');
+  seen = await menu('.rail');
+  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Programs', 'Money']);
+  fits(seen, 'People open');
+  const open = seen.rows.find((row: any) => row.group === 'people');
+  assert.deepEqual([open.open, open.badge, open.top, seen.focus, seen.saved], [true, null, was, 'menu-rail-people', '{"people":true}']);
+  const kids = seen.rows.filter((row: any) => row.inside);
+  assert.ok(kids.every((row: any) => row.left > open.left + 12), 'the rows of a group start further in');
+  assert.deepEqual(kids.filter((row: any) => row.badge).map((row: any) => [row.name, row.badge.text]), [['Leads', '1'], ['Family requests', '1']]);
+
+  await openMenu(1360, 900, '#today', true);
+  seen = await menu('.rail');
+  assert.deepEqual(seen.rows.filter((row: any) => row.open).map((row: any) => row.group), ['people']);
+  await press('#menu-rail-people');
+  assert.equal((await menu('.rail')).saved, '{"people":false}');
+});
+
+test('on an iPad every group fits: in the narrow strip, opened wide, and held sideways', { skip }, async () => {
+  for (const id of ['people', 'programs', 'money']) {
+    await openMenu(820, 1180, '#today');
+    await press('#menu-rail-' + id);
+    const strip = await menu('.rail');
+    fits(strip, 'the strip, ' + id);
+    assert.ok(strip.edge.right <= 96, 'the strip stays narrow: ' + strip.edge.right);
+    assert.ok(strip.rows.filter((row: any) => row.inside).length >= 2, id);
+    assert.equal(strip.rows.some((row: any) => row.arrow), false, 'no arrow in the strip');
+    await press('.rail [data-act="rail-toggle"]');
+    fits(await menu('.rail'), 'opened wide, ' + id);
+    await openMenu(1100, 800, '#today', true);
+    const land = await menu('.rail');
+    assert.deepEqual(land.rows.filter((row: any) => row.open).map((row: any) => row.group), [id]);
+    fits(land, 'sideways, ' + id);
+  }
+});
+
+test('on a phone More opens a group in place, with the arrow at the right edge and every row wide enough for a thumb', { skip }, async () => {
+  await openMenu(390, 844, '#today');
+  await press('.bar-menu');
+  let seen = await menu('.more-sheet .panel');
+  assert.deepEqual(named(seen).slice(0, 5), ['Messages', 'Staff', 'People', 'Programs', 'Money']);
+  fits(seen, 'More');
+  for (const row of seen.rows.filter((one: any) => one.group)) assert.ok(row.arrow.right > row.right - 24, row.name + ': the arrow is at the right edge');
+  await press('#menu-more-people');
+  seen = await menu('.more-sheet .panel');
+  assert.deepEqual(named(seen).slice(2, 9), ['People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Waivers', 'Programs']);
+  fits(seen, 'More, People open');
+  assert.equal(seen.focus, 'menu-more-people');
+  for (const row of seen.rows) assert.ok(row.right - row.left >= 280 && row.height >= 44, JSON.stringify(row));
 });
