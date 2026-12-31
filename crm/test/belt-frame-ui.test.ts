@@ -1,5 +1,5 @@
 /** Photo frames follow the belt. A black belt is black, never gold, and a
- * black belt of the 1st to 3rd degree shows one gold bar per degree on that frame. */
+ * black belt of the 1st to 5th degree shows one gold bar per degree on that frame. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -51,7 +51,7 @@ test('a black belt photo frame is black, with no gold class', () => {
 });
 
 test('degree bars are gold, drawn on the black ring', () => {
-  for (const degree of [1, 2, 3]) assert.match(css, new RegExp(`\\.degree-bars\\[data-degree="${degree}"\\] \\{ background: conic-gradient\\([^\\n]*#f7c948`));
+  for (const degree of [1, 2, 3, 4, 5]) assert.match(css, new RegExp(`\\.degree-bars\\[data-degree="${degree}"\\] \\{ background: conic-gradient\\([^\\n]*#f7c948`));
   assert.match(css, /\.avatar \.degree-bars \{[^}]*inset: 0; border-radius: 50%/);
 });
 
@@ -66,7 +66,8 @@ test('degree count follows the rank, including recommended and decided names', (
   assert.equal(framesApi.blackBeltDegree({ rankName: 'Red / Black' }), 0);
   assert.equal(framesApi.blackBeltDegree({ rankName: 'Orange Belt' }), 0);
   assert.equal(framesApi.beltFrame({ rankName: 'Orange Belt' }), 'belt-gold');
-  assert.equal(framesApi.degreeBarsHtml({ rankName: '5th Degree Black Belt' }), '');
+  assert.equal((framesApi.degreeBarsHtml({ rankName: '5th Degree Black Belt' }).match(/<i><\/i>/g) || []).length, 5);
+  assert.equal(framesApi.degreeBarsHtml({ rankName: '6th Degree Black Belt' }), '');
   assert.equal((framesApi.degreeBarsHtml({ rankName: '2nd Degree Black Belt' }).match(/<i><\/i>/g) || []).length, 2);
 });
 
@@ -86,11 +87,11 @@ test('a live 3rd degree profile shows three degree stripes', async () => {
   assert.equal(bars(html), 3);
 });
 
-test('a live 5th degree profile keeps the plain black ring', async () => {
+test('a live 5th degree profile shows five degree bars', async () => {
   const page = await openRank('5th Degree Black Belt');
   const html = drawer(page);
   assert.match(html, /class="avatar belt-black"/);
-  assert.equal(bars(html), 0);
+  assert.equal(bars(html), 5);
 });
 
 test('a recommended black belt keeps the degree stripe count', async () => {

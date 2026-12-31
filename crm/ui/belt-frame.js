@@ -44,8 +44,8 @@
 
   function degreeBarsHtml(row) {
     var n = blackBeltDegree(row);
-    // The 4th degree and up keep the plain black ring.
-    if (!n || n > 3) return '';
+    // The 6th degree and up keep the plain black ring.
+    if (!n || n > 5) return '';
     var bars = '';
     for (var i = 0; i < n; i++) bars += '<i></i>';
     return '<span class="degree-bars" data-degree="' + n + '" aria-hidden="true">' + bars + '</span>';
