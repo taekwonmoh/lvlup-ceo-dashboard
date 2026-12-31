@@ -92,3 +92,6 @@ body[data-app="staff"] .myl-panel .myl-card, .myl-card { margin: 0; padding: 16p
 .myl-check input { width: 20px; height: 20px; accent-color: var(--blue, #2563eb); }
 
 .myl-setup { margin: 0 0 14px; }
+/* An event that does not block lessons: there to be seen, with no gray block behind it. */
+.myl-info { background: transparent; border: 1px dashed var(--line, #e5e5e7); color: var(--muted, #6b7280); }
+.myl-info .myl-what, .myl-info .myl-time { color: var(--muted, #6b7280); font-weight: 500; }

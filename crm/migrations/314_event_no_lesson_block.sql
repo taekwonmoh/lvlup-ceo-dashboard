@@ -1,0 +1,13 @@
+-- 314: an event can be marked as one that does not block private lessons.
+-- A contest, a spirit week or a food drive is on the calendar for days and takes no room and no instructor.
+--
+-- events.blocks_lessons, true for every event that is there and every new one: all behave as today.
+-- False: the event is still an event everywhere else (calendar, sign-ups, the app). Private lesson times
+-- at that school are no longer blocked by it: adding, booking, moving, what families are shown, and the
+-- "in the way" list on My lessons. My lessons still draws it, marked as not in the way.
+-- Staff set it with a checkbox on the event form. A GymDesk import never writes this column.
+--
+-- Additive. No row is changed and nothing is charged or sent. The Worker that is live today does not read
+-- the column and runs with it. Apply by hand, to the TEST database first. Do not run npm run migrate against production.
+-- Undo: migrations/undo/314_event_no_lesson_block.sql.
+alter table events add column if not exists blocks_lessons boolean not null default true;

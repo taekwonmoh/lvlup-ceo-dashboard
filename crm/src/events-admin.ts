@@ -17,6 +17,7 @@
  * cross-brand-events; brandForLocation, EventKind from events.ts). Imported rows
  * (events-import.ts) and these staff-created rows share the same table and columns.
  */
+import { lessonBlockMarkKnown } from './private-lesson-conflicts.ts';
 import { eventPrices, OFFER_CENTS_SQL } from './event-open.ts';
 import { asDay } from './dates.ts';
 import { CrmError } from './errors.ts';
@@ -79,6 +80,8 @@ export type AdminEventInput = {
   blurb?: unknown;
   featured?: unknown;
   hiddenFromStudents?: unknown;
+  /** False: this event does not block private lessons. Left out: the saved value stays. */
+  blocksLessons?: unknown;
   photoUrl?: unknown;
   capacity?: unknown;
   priceCents?: unknown;
@@ -548,6 +551,16 @@ async function insertEvent(pool: Sql, event: AdminEvent, slug: string | null): P
   return inserted.rows[0].id as string;
 }
 
+/**
+ * "Does not block private lessons", when the form sent it. Not one of the mapped columns: an edit that
+ * leaves it out, and a database without migration 314, keep what is stored.
+ */
+async function saveLessonBlock(db: Sql, id: string, value: unknown): Promise<void> {
+  if (value === undefined || value === null) return;
+  const blocks = boolFlag(value, 'bad_blocks_lessons', 'Blocks private lessons');
+  if (await lessonBlockMarkKnown(db)) await db.query(`update events set blocks_lessons = $2 where id = $1`, [id, blocks]);
+}
+
 /** UPDATE every mapped column on an existing events row, keyed on its id. */
 async function updateEvent(pool: Sql, id: string, event: AdminEvent, slug: string | null): Promise<void> {
   const sets = INSERT_COLUMNS.map((col, i) => `${col} = $${i + 2}`).join(', ');
@@ -624,6 +637,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       const selling = await goNinjaSelling(client, [pageRow(event)]);
       const slug = hasNoEventPage(selling, pageRow(event)) ? null : await linkFor(client, '__new__', event.name, event.startsOn);
       const id = await insertEvent(client, event, slug);
+      await saveLessonBlock(client, id, (input.body as AdminEventInput).blocksLessons);
       await saveTiers(client, id, event.tiers);
       return { id, slug, selling };
     });
@@ -664,6 +678,7 @@ export async function handleEventsAdmin(input: AdminHandlerInput): Promise<{ sta
       const slug = stored.slug && stored.linkShared ? stored.slug
         : hasNoEventPage(selling, { ...pageRow(event), instructor_id: stored.instructorId }) ? null : await linkFor(client, id, event.name, event.startsOn);
       await updateEvent(client, id, event, slug);
+      await saveLessonBlock(client, id, form.blocksLessons);
       if (form.tiers !== undefined) await saveTiers(client, id, event.tiers);
       return { status: 200, body: { event: adminEventView(event, id, true, slug, stored.published, selling), persisted: true, charges: false } };
     });

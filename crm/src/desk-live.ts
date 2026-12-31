@@ -3,6 +3,7 @@
  * come from CRM PROD tables. Missing history is 0, never a sample figure.
  * Read-only. Nothing here charges, sends, or writes.
  */
+import { lessonBlockMarkKnown } from './private-lesson-conflicts.ts';
 import { eventPrices, OFFER_CENTS_SQL } from './event-open.ts';
 import { ATTENDANCE_VISITS, ORDINARY_CLASS } from './attendance-days.ts';
 import { assertStaff, canSeeLocation, forMoney, moneyPart, moneyReaches, statusShown, type Actor } from './auth.ts';
@@ -857,6 +858,11 @@ export async function deskEvents(pool: SqlPool, actor: Actor | null, search: URL
       allSchools: row.all_schools === true || row.location_id == null,
       instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     }));
+  // The checkbox "does not block private lessons". Without migration 314 no event has the field, and the form has no box.
+  if (await lessonBlockMarkKnown(pool)) {
+    const free = new Set((await pool.query(`select id::text as id from events where not blocks_lessons`)).rows.map(row => String(row.id)));
+    for (const event of events) (event as Record<string, unknown>).blocksLessons = !free.has(event.id);
+  }
   // So the event editor says how families pay at that school.
   const paying = await schoolsTakingPayment(pool, env).catch(err => {
     if (missingSchema(err)) return new Set<string>();
