@@ -254,6 +254,52 @@ test('member SMS during quiet hours is deferred and flushed after 08:00 Chicago'
   assert.match(String(s.texts[0].body), /Kids/);
 });
 
+test('only a staff text with an owner’s after-hours mark skips the quiet-hours wait, and nothing else does', async () => {
+  const night = new Date('2026-12-09T03:30:00.000Z');
+  const day = new Date('2026-12-09T18:00:00.000Z');
+  const on = env({ SMS_DELIVERY_ENABLED: '1', OUTBOUND_MODE: 'live', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' });
+  const s = senders();
+  const log = memoryOutboundLog();
+  const staffText = (key: string, extra: object = {}, at = night, e = on, deps: object = {}) => deliverOutbound(e, {
+    kind: 'broadcast', channel: 'sms', locationId: 'waunakee', to: OTHER_SMS, idempotencyKey: key, fields: {},
+    renderedOverride: { subject: '', text: 'See you at 5.', textBody: 'See you at 5.' }, recordText: true, recordNote: { by: MIKE }, now: at, ...extra,
+  }, { ...s, log, ...deps });
+
+  // The same text with no mark waits, as every staff text does.
+  assert.deepEqual([(await staffText('late-0')).status, s.texts.length], ['deferred', 0]);
+  // A reminder, a receipt or an automation cannot carry the mark: it still waits for morning.
+  const reminder = await deliverOutbound(on, {
+    kind: 'booking_confirmation', channel: 'sms', locationId: 'waunakee', to: OTHER_SMS, idempotencyKey: 'late-auto',
+    fields: { className: 'Kids', whenLabel: 'Thu 5:00 PM' }, afterHoursBy: MIKE, now: night,
+  }, { ...s, log });
+  assert.deepEqual([reminder.status, reminder.reason, s.texts.length], ['deferred', 'quiet_hours', 0]);
+  assert.equal((await staffText('late-blank', { afterHoursBy: '  ' })).status, 'deferred');
+
+  // With the mark it goes now, and the log row says who chose that.
+  const sent = await staffText('late-1', { afterHoursBy: MIKE });
+  assert.deepEqual([sent.status, sent.notBefore, s.texts.length], ['sent', null, 1]);
+  const row = log.rows.find(entry => entry.idempotencyKey === 'late-1')!;
+  assert.deepEqual([row.status, row.payload?.to, row.payload?.by, row.payload?.afterHours], ['sent', OTHER_SMS, MIKE, MIKE]);
+  // It did not change the next message: one request, not a setting.
+  assert.equal((await staffText('late-2')).status, 'deferred');
+  // In the daytime the mark means nothing and is not written.
+  await staffText('day-1', { afterHoursBy: MIKE }, day);
+  assert.equal(log.rows.find(entry => entry.idempotencyKey === 'day-1')!.payload?.afterHours, undefined);
+
+  // Every other check still runs first: delivery off, test mode, and an opt-out.
+  const before = s.texts.length;
+  assert.equal((await staffText('late-off', { afterHoursBy: MIKE }, night, env({ SMS_DELIVERY_ENABLED: '0', OUTBOUND_MODE: 'live', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' }))).status, 'disabled');
+  assert.equal((await staffText('late-test', { afterHoursBy: MIKE }, night, env({ SMS_DELIVERY_ENABLED: '1', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' }))).status, 'dropped');
+  assert.equal((await staffText('late-stop', { afterHoursBy: MIKE }, night, on, { checkSuppressed: async () => true })).status, 'suppressed');
+  assert.equal((await staffText('late-stop-2', { afterHoursBy: MIKE, optedOut: true })).status, 'suppressed');
+  assert.equal(s.texts.length, before);
+
+  // What was put off overnight still goes in the morning, and the text sent at night is not sent again.
+  const flushed = await flushDeferred(on, { ...s, log }, new Date('2026-12-09T14:00:00.000Z'));
+  assert.equal(flushed.flushed, 4);
+  assert.equal(s.texts.filter(text => text.body === 'See you at 5.').length, 2 + 3);
+});
+
 test('a staff code is not held for quiet hours', async () => {
   const s = senders();
   const sent = await deliverOutbound(env({ SMS_DELIVERY_ENABLED: '1', TWILIO_MESSAGING_SERVICE_SID: 'MG_shared_test' }), {

@@ -4,13 +4,18 @@
  * GET  /v1/messages/conversations?locationId=&channel=   people who wrote to us
  * GET  /v1/messages/conversations/:id                    both sides, oldest first
  * POST /v1/messages/conversations/:id/read
- * POST /v1/messages/conversations/:id/reply    { body, sendId }
+ * POST /v1/messages/conversations/:id/reply    { body, sendId, afterHours? }
  * POST /v1/messages/conversations/:id/school   { locationId }   unmatched only; `waiting` texts still need one
  *
  * :id is any message in the conversation (in_<uuid> or out_<uuid>). The address
  * comes from that stored message, so the browser cannot name a new one, and phone
  * numbers stay out of URLs. A reply goes to that one address: when a parent in one
  * home writes, the other home does not get the answer.
+ *
+ * A text reply is refused during quiet hours. An owner is told `details.sendAnyway` with that refusal
+ * when this number texted this school in the last 24 hours and has not opted out. The same reply with
+ * `afterHours: true` then goes out now. The server checks all of it again on that second call, and
+ * anyone else who sends `afterHours` is refused as before. The audit log and the send log keep who did it.
  *
  * Staff see their own schools. A message with no school yet is for an owner, or for
  * staff whose own schools are every school. To anyone else it does not exist.
@@ -41,7 +46,7 @@ import { HELD_BY_MAIL_SERVICE } from './outbound-log.ts';
 import { isUuid, type Sql } from './query.ts';
 import { SCHOOL_SENDERS } from './school-senders.ts';
 import { canEnroll } from './scope.ts';
-import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
+import { assertCanDeliver, audit, channelLive, depsFor, HELD_MESSAGE, quietNow, quietRefusal, readBody, readSendId, STAFF_MESSAGE_KEY, type Channel } from './staff-messages.ts';
 
 const LIST_MAX = 200;
 /**
@@ -254,6 +259,20 @@ export async function markRead(pool: Sql, anchor: Anchor): Promise<void> {
   );
 }
 
+/** How long after a family's text an owner may answer it during quiet hours. */
+export const AFTER_HOURS_REPLY_HOURS = 24;
+
+/** Whether this number texted this school in the last day. */
+async function textedLately(pool: Sql, anchor: Anchor, now: Date): Promise<boolean> {
+  return (await pool.query(
+    `select 1 from inbound_messages
+      where channel = 'sms' and lower(from_address) = $1 and location_id = $2
+        and received_at > $3::timestamptz - interval '${AFTER_HOURS_REPLY_HOURS} hours' and received_at <= $3::timestamptz
+      limit 1`,
+    [anchor.address, anchor.locationId, now.toISOString()],
+  )).rows.length > 0;
+}
+
 async function reply(input: Input, actor: Actor, id: string) {
   const { pool, env } = input;
   const now = input.now || new Date();
@@ -262,10 +281,22 @@ async function reply(input: Input, actor: Actor, id: string) {
   const sendId = readSendId(input.body.sendId);
   const pictures = await picturesFor(pool, actor.email, anchor.channel, body);
   if (!anchor.locationId) throw new CrmError(409, 'needs_school', 'Choose a school for this conversation first.');
-  assertCanDeliver(env, anchor.channel, now);
   // The reply is kept with the student it is about, at whatever school that is. A name tag
   // fills in only for a student this login can open.
-  const who = await describe(pool, { ...anchor, allowed: null });
+  const describeWho = () => describe(pool, { ...anchor, allowed: null });
+  // Quiet hours: an owner may send this one text anyway, to a number that wrote to this school in the last day.
+  // It is offered with the refusal first, and sent only when the same reply comes back with afterHours.
+  let early: Awaited<ReturnType<typeof describeWho>> | null = null;
+  let afterHoursBy = '';
+  if (channelLive(env, anchor.channel) && quietNow(env, anchor.channel, now) && platformRoleOf(actor) === 'owner' && actor.email) {
+    early = await describeWho();
+    if (!early.optedOut && await textedLately(pool, anchor, now)) {
+      if (input.body.afterHours !== true) throw quietRefusal(env, { sendAnyway: true });
+      afterHoursBy = actor.email;
+    }
+  }
+  if (!afterHoursBy) assertCanDeliver(env, anchor.channel, now);
+  const who = early || await describeWho();
   if (who.bounced) throw new CrmError(409, 'bounced', 'This email address does not work. Ask the family for a new one.');
   if (who.optedOut) throw new CrmError(409, 'opted_out', HELD_MESSAGE.opted_out);
 
@@ -299,6 +330,7 @@ async function reply(input: Input, actor: Actor, id: string) {
   const pictured = pictures && emailWithPictures(rendered.text, pictures);
   const email = pictured && { ...pictured, textBody: pictured.text };
   await audit(pool, actor, 'staff_message_reply', 'conversation', id.replace(/^\w+_/, ''));
+  if (afterHoursBy) await audit(pool, actor, 'staff_message_after_hours', 'conversation', id.replace(/^\w+_/, ''));
   const result = await deliverOutbound(env, {
     kind: 'broadcast',
     channel: anchor.channel,
@@ -314,6 +346,7 @@ async function reply(input: Input, actor: Actor, id: string) {
     // The login that wrote it, so the thread can say who answered.
     recordNote: { by: actor.email },
     ...(email ? { sendOnce: true } : {}),
+    ...(afterHoursBy ? { afterHoursBy } : {}),
     now,
   }, depsFor(pool, env, input.deps));
   const already = result.status === 'duplicate' && result.reason === 'sent';
