@@ -9,10 +9,10 @@ import vm from 'node:vm';
 
 const esc = (value: unknown) => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
-function load(flagOn: boolean) {
+function load(flagOn: boolean, flagKey = 'private_lessons_online') {
   const calls: Array<{ path: string; opts: any }> = [];
   const answers: any[] = [];
-  const win: any = { CrmTools: { flag: (key: string) => flagOn && key === 'private_lessons_online' } };
+  const win: any = { CrmTools: { flag: (key: string) => flagOn && key === flagKey } };
   win.window = win;
   vm.runInNewContext(readFileSync(new URL('../ui/my-lessons.js', import.meta.url), 'utf8'), win);
   const ctx = {
@@ -162,4 +162,26 @@ test('the schools an instructor takes lessons at: four boxes, saved with the res
   answers.push({ ok: true, body: { saved: true } });
   my.handle('myl-save', null, ctx);
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].opts.body)).locationIds, ['waunakee', 'verona']);
+});
+
+test('setting up, before families book in the app: the page works, says families see none of it, and takes off only what was added here', () => {
+  const { my, ctx } = load(true, 'private_lesson_setup');
+  assert.equal(my.on(), true);
+  my.show(body({ booking: false, lessons: [
+    lesson({ id: 'old', added: false }), lesson({ id: 'new', added: true, startTime: '17:30', endTime: '18:00', timeWords: '5:30 PM to 6:00 PM' }),
+    lesson({ id: 'bk', added: false, day: '2027-01-13', state: 'booked', student: 'Riley S' }),
+    lesson({ id: 'way', added: true, day: '2027-01-14', blocks: ['All Ranks is on the class schedule from 4:30 PM to 5:15 PM.'] }),
+  ] }));
+  const html = my.panel(ctx);
+  assert.match(html, /Families do not see any of this yet\./);
+  assert.match(html, /Open · not shown yet/);
+  assert.match(html, /In the way/);
+  assert.equal(html.includes('Hidden from families'), false);
+  assert.deepEqual([...html.matchAll(/data-act="myl-off" data-id="(\w+)"/g)].map(hit => hit[1]), ['new', 'way']);
+  assert.ok(html.includes('data-act="myl-add"'));
+  // Booking on: the usual words, and every time has its button.
+  my.show(body({ booking: true, lessons: [lesson({ id: 'old', added: false })] }));
+  const live = my.panel(ctx);
+  assert.equal(live.includes('Families do not see any of this yet'), false);
+  assert.ok(live.includes('data-act="myl-off" data-id="old"'));
 });

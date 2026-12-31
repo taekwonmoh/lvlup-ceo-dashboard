@@ -7,23 +7,21 @@
 .sd-now:focus-visible, .sd-choice:focus-visible, .sd-places button:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
 .sd-now .sd-arrows { width: 18px; height: 18px; flex: none; }
 .sd-still { cursor: default; }
-.sd-logo { display: block; width: auto; height: 30px; }
-.sd-logo.lv { height: 28px; }
-.sd-both { font-size: 16px; }
-.sd-pair { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
-.sd-pair .sd-logo { height: 24px; max-width: 64px; width: auto; object-fit: contain; flex: none; }
-.sd-pair .sd-logo.lv { height: 24px; }
-.rail .sd-pair .sd-logo.lv { height: 32px; max-width: 68px; margin: 0; }
-.rail .sd-pair .sd-logo.go { height: 22px; max-width: 68px; }
+.sd-logo { display: block; width: auto; height: 30px; max-width: 100%; object-fit: contain; flex: none; background: transparent; }
+/* The LVLUP wordmark is wide and low; the Go Ninja logo is two lines, so it is drawn taller to read at the same size. */
+.sd-logo.lv { height: 26px; }
+.sd-logo.go { height: 40px; }
+.sd-pair { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
+.sd-pair .sd-logo.lv { height: 22px; }
+.sd-pair .sd-logo.go { height: 36px; }
 .sd-rail { margin: 0 0 10px; }
 .sd-list { position: fixed; z-index: 60; width: 272px; margin-top: 6px; padding: 8px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.24); }
 .sd-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: #111; font: inherit; text-align: left; cursor: pointer; }
 .sd-choice:hover { background: #f3f4f6; }
 .sd-choice .ico { width: 18px; height: 18px; flex: none; color: #d80000; }
 .sd-tile { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 74px; height: 38px; border: 1px solid #e5e5e7; border-radius: 10px; background: #fff; }
-.sd-tile.goninja { background: #0a0a0a; border-color: #0a0a0a; }
-.sd-tile .sd-logo { height: 22px; }
-.sd-tile .sd-logo.go { height: 20px; }
+.sd-tile .sd-logo.lv { height: 16px; }
+.sd-tile .sd-logo.go { height: 32px; }
 .sd-all { font-weight: 800; font-size: 14px; }
 .sd-words { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #57575c; }
 .sd-words strong { font-size: 15px; color: #111; }
@@ -32,7 +30,6 @@ body[data-app="staff"] .sd-choice .nav-badge { position: static; margin: 0; min-
 .rail .sd-now { border-color: var(--line); background: #fff; color: #1d1d1f; }
 .rail button.sd-now:hover { border-color: #c7c7cc; }
 .rail .sd-now:focus-visible, .rail .sd-choice:focus-visible { outline: 3px solid #0058f8; outline-offset: -3px; }
-.rail .sd-logo.lv { height: 44px; max-width: 100%; margin: -4px 0; object-fit: contain; background: transparent; }
 .rail .sd-list { border-color: #e5e5e7; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.16); }
 .rail .sd-choice { border-left: 0; color: #111; }
 .rail .sd-choice:hover { background: #f5f5f7; }
@@ -48,7 +45,12 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
 @media (max-width: 767px) {
   .sd-phone { display: block; flex: none; }
   .sd-phone .sd-now { min-height: 44px; padding: 6px 8px; gap: 4px; }
-  .sd-phone .sd-logo { height: 22px; }
+  .sd-phone .sd-logo.lv { height: 18px; }
+  .sd-phone .sd-logo.go { height: 30px; }
+  .sd-phone .sd-pair { gap: 4px; }
+  .sd-phone .sd-pair .sd-logo.lv { height: 12px; }
+  .sd-phone .sd-pair .sd-logo.go { height: 22px; }
+  .sd-phone .sd-now:has(.sd-pair) { padding: 6px; }
   .sd-phone .sd-list { left: 10px; width: min(300px, calc(100vw - 20px)); }
   /* Release 3 made the top of a phone one row: the school, Find, and the menu (portal.css, .desk-title + .school-bar).
      With the switch in that row too, Find is as wide as its own word and the school gets the rest, so its name can be read.
@@ -56,6 +58,16 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
      boxes, whatever the order of the two files is. A login without the switch has no .sd-phone and keeps release 3's row. */
   body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ label { flex: 1 1 0; width: auto; min-width: 0; }
   body[data-app="staff"] .school-bar:has(.sd-phone) .sd-phone ~ .cmd-launch { flex: none; width: auto; min-width: 44px; margin-left: auto; padding: 0 12px; }
+}
+@media (max-width: 399px) {
+  .sd-phone .sd-logo.lv { height: 15px; }
+}
+@media (max-width: 389px) {
+  /* A small phone has no room for the two logos in a row beside the school's name: LVLUP sits over Go Ninja. */
+  .sd-phone .sd-now, .sd-phone .sd-now:has(.sd-pair) { padding: 3px 6px; }
+  .sd-phone .sd-pair { flex-direction: column; gap: 2px; }
+  .sd-phone .sd-pair .sd-logo.lv { height: 12px; }
+  .sd-phone .sd-pair .sd-logo.go { height: 22px; }
 }
 @media (max-width: 479px) {
   /* On a narrow phone Find is its magnifier alone. The long words stay for a screen reader. */
@@ -65,18 +77,19 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
 }
 @media (min-width: 768px) and (max-width: 1023px) {
   .rail:not(.is-expanded) .sd-now { flex-direction: column; justify-content: center; gap: 2px; min-height: 52px; padding: 6px 2px; }
-  .rail:not(.is-expanded) .sd-logo.go { height: 20px; }
-  .rail:not(.is-expanded) .sd-both { font-size: 13px; }
-  .rail:not(.is-expanded) .sd-pair { flex-direction: column; gap: 2px; }
-  .rail:not(.is-expanded) .sd-pair .sd-logo,
-  .rail:not(.is-expanded) .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
+  .rail:not(.is-expanded) .sd-logo.lv { height: 14px; }
+  .rail:not(.is-expanded) .sd-logo.go { height: 32px; }
+  .rail:not(.is-expanded) .sd-pair { flex-direction: column; gap: 3px; }
+  .rail:not(.is-expanded) .sd-pair .sd-logo.lv { height: 13px; }
+  .rail:not(.is-expanded) .sd-pair .sd-logo.go { height: 28px; }
 }
 @media (min-width: 1024px) and (max-width: 1180px) {
   .rail.is-collapsed .sd-now { flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px; }
-  .rail.is-collapsed .sd-logo.go { height: 20px; }
-  .rail.is-collapsed .sd-pair { flex-direction: column; gap: 2px; }
-  .rail.is-collapsed .sd-pair .sd-logo,
-  .rail.is-collapsed .sd-pair .sd-logo.lv { height: 16px; max-width: 100%; margin: 0; }
+  .rail.is-collapsed .sd-logo.lv { height: 14px; }
+  .rail.is-collapsed .sd-logo.go { height: 32px; }
+  .rail.is-collapsed .sd-pair { flex-direction: column; gap: 3px; }
+  .rail.is-collapsed .sd-pair .sd-logo.lv { height: 13px; }
+  .rail.is-collapsed .sd-pair .sd-logo.go { height: 28px; }
 }
 
 /* ---- the question which location ---- */

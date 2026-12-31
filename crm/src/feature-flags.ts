@@ -45,6 +45,7 @@ export const FEATURE_KEYS = [
   'message_attach',
   'price_sheet',
   'private_lessons_online',
+  'private_lesson_setup',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];

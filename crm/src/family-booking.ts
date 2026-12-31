@@ -113,6 +113,7 @@ import {
 import { readScheduleNow } from './private-lesson-schedule.ts';
 import { assertLessonFree, clockText, findBlocks, lessonTimeOf } from './private-lesson-conflicts.ts';
 import { handleFamilyLessons, isFamilyLessonPath } from './private-lesson-family.ts';
+import { familyViews, isSetupOnlyTime, setupOnlyTimes } from './private-lesson-setup.ts';
 import { lessonForCheckout, lessonRuleWords, lessonSettings, lessonStart, lessonsOnline } from './private-lesson-rules.ts';
 
 export type FamilyBookingEnv = BookingEnv & {
@@ -681,7 +682,8 @@ export async function registerFamilyForEvent(
   if (event.tournament && input.waitlist !== true && familyEventWriteEnabled(env)) throw pickEventsFirst(event.tournament);
   const visibility = await pool.query(
     `select location_id, all_schools, show_in_lvlup_member_portal, brand, name, cancelled_at, instructor_id, published, starts_on::text as first_day,
-            coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents
+            coalesce(member_price_cents, price_cents, (select default_price_cents from private_lesson_instructors where id = events.instructor_id)) as lesson_price_cents,
+            coalesce(member_price_cents, price_cents) as own_price_cents
        from events where id = $1 limit 1`,
     [event.id],
   );
@@ -696,6 +698,11 @@ export async function registerFamilyForEvent(
       throw new CrmError(409, 'reserved', 'That private lesson is reserved.');
     }
     // Unpublished imported private-lesson slots stay bookable. They are not Events.
+    // A time an instructor added while setting up is not there for families until booking in the app is on.
+    if (await isSetupOnlyTime(pool, event.id)) throw new CrmError(404, 'not_found', 'Event not found.');
+    // And the rate is the one families saw before the instructor began setting up.
+    const kept = vis.instructor_id ? (await familyViews(pool)).get(String(vis.instructor_id)) : undefined;
+    if (kept && vis.own_price_cents == null) vis.lesson_price_cents = kept.default_price_cents;
   }
   for (const member of members) {
     assertMemberCanRegisterEvent(member, vis);
@@ -1641,7 +1648,15 @@ export async function listFamilyPrivateLessons(
   // While the switch is on: a time that a class, an event, or another booked lesson is in the way of is not shown,
   // and neither is one that has started. A family's own booked lesson always is.
   const online = await lessonsOnline(pool);
-  const shownRows = online ? await openLessonRows(pool, slotRows.rows, registeredByEvent, now) : slotRows.rows;
+  // Booking off: a time an instructor added while setting up is not shown yet, and each instructor is
+  // shown as families saw them before the first change on My lessons. Both are empty once booking is on.
+  const [setupOnly, kept] = online ? [new Set<string>(), new Map()] as const : [await setupOnlyTimes(pool), await familyViews(pool)] as const;
+  for (const row of [...instructorRows.rows, ...slotRows.rows] as Array<Record<string, unknown>>) {
+    const was = kept.get(String(row.instructor_id ?? row.id));
+    if (was) Object.assign(row, 'display_name' in row ? was : { default_price_cents: was.default_price_cents, default_duration_min: was.default_duration_min });
+  }
+  const visibleRows = slotRows.rows.filter(row => !setupOnly.has(String(row.id)));
+  const shownRows = online ? await openLessonRows(pool, slotRows.rows, registeredByEvent, now) : visibleRows;
   const paySchools = online && familyEventWriteEnabled(env) ? await schoolsTakingPayment(pool, env) : new Set<string>();
   const upcomingByInstructor = new Map<string, number>();
   const slots = shownRows.map(row => {
@@ -1702,7 +1717,8 @@ export async function listFamilyPrivateLessons(
       defaultDurationMin: intOrNull(row.default_duration_min) ?? 30,
       upcomingSlotCount: upcomingByInstructor.get(String(row.id)) || 0,
     };
-  });
+  // Somebody with no rate and no time coming up has nothing for a family to look at.
+  }).filter(one => one.defaultPriceCents != null || one.upcomingSlotCount > 0);
 
   if (!online) return { instructors, slots, charges: false as const };
   const settings = await lessonSettings(pool);

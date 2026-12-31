@@ -9,8 +9,8 @@ after(closeParties);
 beforeEach(clearParties);
 
 type Party = { id: string; slotId: string; guest: string; host: string };
-async function party(over: Record<string, unknown> = {}, days = 30): Promise<Party> {
-  const slotId = await addSlot(days);
+async function party(over: Record<string, unknown> = {}, days = 30, time = '13:00'): Promise<Party> {
+  const slotId = await addSlot(days, time);
   const key = newKey();
   const { confirmation } = (await pay(slotId, { key, ...over })).body;
   const codeOf = (link: string) => link.match(/\/[ph]\/([a-z0-9]+)$/)![1];
@@ -259,7 +259,8 @@ test('a full GymDesk list still lets its own families answer, and nobody new', a
   assert.equal((await rsvp(one, { email: 'f1@example.test', children: [named('Kid b Friend')] })).status, 200);
   assert.deepEqual(code(await rsvp(one, { email: 'f2@example.test', children: [named('Kid c Friend'), kid('Brother')] })), [409, 'party_full']);
   assert.equal((await money(one))[0], 26);
-  assert.equal((await see(await party())).body.listedCanAnswer, false);
+  // At 4:00 PM: the GymDesk list above made a 1:00 PM time on every Saturday, and 30 days from a Thursday is a Saturday.
+  assert.equal((await see(await party({}, 30, '16:00'))).body.listedCanAnswer, false);
 });
 
 // ---- What the desk wrote, doubles, and names that are fixed ----
@@ -346,7 +347,8 @@ test('a parent with another email in GymDesk is not counted twice, unless two pe
 
 test('the same family on two phones is on the list once, and is told so', async () => {
   const { party: gym } = await fromGymdesk(LEO_IVY);
-  for (const [one, before] of [[gym, 3], [await party(), 2]] as const) {
+  // At 4:00 PM, not on a 1:00 PM Saturday of the GymDesk list (30 days from a Thursday is a Saturday).
+  for (const [one, before] of [[gym, 3], [await party({}, 30, '16:00'), 2]] as const) {
     assert.equal((await rsvp(one, { ...sam, children: [named('Leo Sample')] })).status, 200);
     assert.equal((await money(one))[0], before);
     const second = newKey();
