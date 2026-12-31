@@ -1,6 +1,7 @@
 /**
  * An instructor's own private lessons in the staff CRM: their bio, picture and rate, and the lesson
- * times they add and take off. Switch: crm_feature_flags.private_lessons_online, off.
+ * times they add and take off. Switches: private_lesson_setup (staff set up, families see no change) or
+ * private_lessons_online (families book in the app). Both off until the owner turns them on.
  *
  *   GET    /v1/private-lessons/desk?instructorId=&from=YYYY-MM-DD     the page: one instructor, one week, and what is blocked
  *   PATCH  /v1/private-lessons/desk/instructors/:id                    { title, bio, defaultPriceCents, defaultDurationMin }
@@ -28,7 +29,8 @@ import { normalizeMime, processImage } from './photo-bytes.ts';
 import {
   blockWords, clockMinutes, clockText, findBlocks, lessonAddDays, lessonTimeOf, schoolBusy, shortClock, type Block, type LessonTime,
 } from './private-lesson-conflicts.ts';
-import { lessonRuleWords, lessonSettings, lessonStart, lessonsOnline } from './private-lesson-rules.ts';
+import { lessonRuleWords, lessonSettings, lessonStart } from './private-lesson-rules.ts';
+import { isSetupOnlyTime, keepFamilyView, lessonDeskOn, lessonSwitches, markDeskTimes } from './private-lesson-setup.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import { isReservedPrivateLesson } from './private-lessons.ts';
 import { assertUuid, isUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -101,7 +103,7 @@ async function assertMayEdit(db: Sql, actor: Actor, instructor: Instructor): Pro
 }
 
 async function assertOn(db: Sql): Promise<void> {
-  if (!(await lessonsOnline(db))) throw new CrmError(409, 'lessons_off', 'Booking private lessons in the app is turned off. Nothing was changed.');
+  if (!(await lessonDeskOn(db))) throw new CrmError(409, 'lessons_off', 'Setting up private lessons is turned off. Nothing was changed.');
 }
 
 const mondayOf = (day: string) => {
@@ -148,7 +150,8 @@ async function lessonRows(db: Sql, where: string, values: unknown[], now: Date):
 }
 
 async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, now: Date) {
-  const on = await lessonsOnline(pool);
+  const switches = await lessonSwitches(pool);
+  const on = switches.desk;
   const owner = isOwnerActor(actor);
   if (!on) return { on: false, charges: false };
   const mine = await ownInstructor(pool, actor);
@@ -163,7 +166,10 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
   const from = mondayOf(DAY.test(typed) ? typed : today);
   const days = Array.from({ length: 7 }, (_, n) => lessonAddDays(from, n));
   const base = {
-    on: true, canSetRule: owner, canManage: managed.length > 0, today, from, days, ...settings, rule: lessonRuleWords(settings),
+    on: true,
+    // False: staff are setting lessons up, and families do not see the new times or the new profile yet.
+    booking: switches.online,
+    canSetRule: owner, canManage: managed.length > 0, today, from, days, ...settings, rule: lessonRuleWords(settings),
     // Why this login has no page of its own, in words for the person reading it.
     link: mine ? 'linked' : actor.emailVerified !== true ? 'email_not_verified' : 'not_linked',
     instructors: mayOpen.map(one => ({ id: one.id, displayName: one.displayName, own: one.id === mine?.id, active: one.active })),
@@ -172,6 +178,9 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
   if (!instructor) return { ...base, instructor: null, lessons: [], busy: [], blocked: [] };
   const lessons = await lessonRows(pool, `e.instructor_id = $1 and e.starts_on between $2::date and $3::date`, [instructor.id, from, days[6]], now);
   const busy = await schoolBusy(pool, instructor.locationIds, days, today);
+  const addedHere = switches.setupKnown && lessons.length
+    ? new Set((await pool.query(`select event_id::text as id from private_lesson_desk_times where event_id = any($1::uuid[])`, [lessons.map(row => row.id)])).rows.map(row => String(row.id)))
+    : new Set<string>();
   const manage = managesInstructor(actor, instructor.locationIds);
   // The staff schedule: approved time off blocks the day; shifts are only shown.
   const copy = await scheduleCopy(pool, { now });
@@ -187,7 +196,8 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
   return {
     ...base,
     instructor: { ...instructor, own: instructor.id === mine?.id, manage },
-    lessons,
+    // added: put there on My lessons. While booking is off only those are taken off from this page.
+    lessons: lessons.map(row => ({ ...row, added: addedHere.has(row.id) })),
     busy: busy.map(one => ({
       locationId: one.hostId, day: one.day, startTime: clockText(one.start), endTime: one.end >= 24 * 60 ? null : clockText(one.end), kind: one.kind, title: one.title,
       allDay: one.allDay === true, openEnd: one.openEnd === true,
@@ -246,6 +256,8 @@ async function saveProfile(pool: SqlPool, actor: Actor, id: string, body: Record
       if (!Number.isInteger(mins) || mins < 15 || mins > 180 || mins % 5) throw new CrmError(400, 'bad_duration', 'A lesson is 15 to 180 minutes, in steps of 5.');
       next.length = mins;
     }
+    // Setting up, with booking off: families keep seeing what they saw before this first change.
+    await keepFamilyView(client, instructor.id);
     await client.query(
       `update private_lesson_instructors set title = $2, bio = $3, default_price_cents = $4, default_duration_min = $5, location_ids = $6, updated_at = now() where id = $1`,
       [instructor.id, next.title, next.bio, next.price, next.length, schools]);
@@ -259,7 +271,7 @@ async function saveProfile(pool: SqlPool, actor: Actor, id: string, body: Record
 /** A manager says who the instructor is on the staff schedule, or takes that back. Nothing is written to the schedule. */
 async function saveClock(pool: SqlPool, actor: Actor, id: string, body: Record<string, unknown>, now: Date) {
   const picked = body.clockStaffId == null || body.clockStaffId === '' ? null : String(body.clockStaffId);
-  const people = picked && await lessonsOnline(pool) ? (await readScheduleNow(pool, now)).staff : [];
+  const people = picked && await lessonDeskOn(pool) ? (await readScheduleNow(pool, now)).staff : [];
   return withTx(pool, async client => {
     await assertOn(client);
     const instructor = await loadInstructor(client, id, true);
@@ -295,6 +307,7 @@ async function savePhoto(pool: SqlPool, actor: Actor, id: string, input: { rawBo
        returning version`,
       [instructor.id, clean.contentType, clean.bytes, clean.bytes.length, clean.width, clean.height, actor.email || ''])).rows[0];
     const photoUrl = `${input.origin}/v1/public/private-lessons/photos/${instructor.id}?v=${saved.version}`;
+    await keepFamilyView(client, instructor.id);
     await client.query(`update private_lesson_instructors set photo_url = $2, updated_at = now() where id = $1`, [instructor.id, photoUrl]);
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'private_lesson_photo_changed', 'private_lesson_instructor', $2, $3::jsonb)`,
@@ -308,6 +321,7 @@ async function removePhoto(pool: SqlPool, actor: Actor, id: string) {
     await assertOn(client);
     const instructor = await loadInstructor(client, id, true);
     const as = await assertMayEdit(client, actor, instructor);
+    await keepFamilyView(client, instructor.id);
     const gone = await client.query(`delete from private_lesson_photos where instructor_id = $1`, [instructor.id]);
     // A picture a manager typed an address for is theirs to change on the Private Lessons page.
     if (gone.rowCount) await client.query(`update private_lesson_instructors set photo_url = null, updated_at = now() where id = $1`, [instructor.id]);
@@ -331,7 +345,7 @@ async function addSlots(pool: SqlPool, actor: Actor, body: Record<string, unknow
   if (!Number.isInteger(weeks) || weeks < 1 || weeks > MAX_WEEKS) throw new CrmError(400, 'bad_weeks', `Repeat for 1 to ${MAX_WEEKS} weeks.`);
   if (!SCHOOLS.has(locationId)) throw new CrmError(400, 'bad_location', 'Choose a LVLUP school.');
   // Time off approved a moment ago counts. Read before the locks are taken.
-  if (await lessonsOnline(pool)) await readScheduleNow(pool, now);
+  if (await lessonDeskOn(pool)) await readScheduleNow(pool, now);
   return withTx(pool, async client => {
     await assertOn(client);
     // Locked, so two tabs cannot add the same time twice.
@@ -359,6 +373,8 @@ async function addSlots(pool: SqlPool, actor: Actor, body: Record<string, unknow
         [locationId, `Private Lesson with ${instructor.displayName}`, time.day, clockText(time.start), clockText(time.end), instructor.id])).rows[0];
       added.push({ id: String(row.id), day: time.day });
     }
+    // Families do not see these until booking in the app is on.
+    await markDeskTimes(client, added.map(one => one.id), actor.email || '');
     // One time that cannot be added is a plain no. A repeat adds the weeks that are free and names the others.
     if (!added.length) throw new CrmError(409, 'lesson_blocked', `${weeks === 1 ? '' : 'None of those weeks are free. '}${skipped[0].why} Nothing was added.`);
     await client.query(
@@ -392,6 +408,11 @@ async function removeSlot(pool: SqlPool, actor: Actor, slotId: string, body: Rec
     const booked = (await client.query(
       `select r.id::text as id, r.member_id::text as member_id, btrim(concat_ws(' ', m.first_name, m.last_name)) as name, r.order_id is not null and r.payment_status = 'paid' as paid
          from event_registrations r left join members m on m.id = r.member_id where r.event_id = $1 and r.status = 'registered' order by r.id`, [id])).rows;
+    // Setting up, with booking off: nothing a family can see is taken away from here.
+    if (!(await lessonSwitches(client)).online) {
+      if (booked.length) throw new CrmError(409, 'setup_only', 'This lesson is booked. Until families book in the app, a booked lesson is changed from its sign-up on the Private Lessons page. Nothing was changed.');
+      if (!(await isSetupOnlyTime(client, id))) throw new CrmError(409, 'setup_only', 'Families can see this time today, so it is not taken off from here yet. A school lead can cancel it on the Private Lessons page. Nothing was changed.');
+    }
     if (booked.length && body.booked !== true) {
       throw new CrmError(409, 'lesson_booked', `${booked[0].name || 'A student'} has booked this lesson. Canceling it gives the family the choice of a full refund or another time. Confirm to cancel it.`);
     }

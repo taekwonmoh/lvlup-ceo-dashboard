@@ -90,3 +90,5 @@ body[data-app="staff"] .myl-panel .myl-card, .myl-card { margin: 0; padding: 16p
 .myl-schools { border: 0; margin: 14px 0 0; padding: 0; }
 .myl-check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: .95rem; }
 .myl-check input { width: 20px; height: 20px; accent-color: var(--blue, #2563eb); }
+
+.myl-setup { margin: 0 0 14px; }

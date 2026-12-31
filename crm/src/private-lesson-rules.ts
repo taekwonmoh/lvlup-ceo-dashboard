@@ -14,6 +14,7 @@
  */
 import { chicagoInstant, chicagoToday } from './dates.ts';
 import { CrmError } from './errors.ts';
+import { isSetupOnlyTime } from './private-lesson-setup.ts';
 import type { PublicEvent } from './events-public.ts';
 import { featureOn } from './feature-flags.ts';
 import { blockWords, clockText, findBlocks, lessonTimeOf, shortClock, type LessonTime } from './private-lesson-conflicts.ts';
@@ -92,6 +93,8 @@ export async function lessonForCheckout(db: Sql, event: PublicEvent, students: n
        from events e left join private_lesson_instructors i on i.id = e.instructor_id
       where e.id = $1`, [event.id])).rows[0];
   if (!row || !isPrivateLessonRow(row as { instructor_id: unknown; name: unknown })) return null;
+  // A time an instructor added while setting up is not there for families until booking in the app is on.
+  if (await isSetupOnlyTime(db, String(row.id))) throw new CrmError(404, 'not_found', 'Event not found.');
   if (!(await lessonsOnline(db))) throw refuse('call_school', 'Call the school to sign up and pay for this event. Nothing was booked.');
   if (row.cancelled_at) throw refuse('cancelled', `That private lesson was canceled. ${NOTHING}`);
   if (isReservedPrivateLesson(row.name)) throw refuse('reserved', `That private lesson is reserved. ${NOTHING}`);

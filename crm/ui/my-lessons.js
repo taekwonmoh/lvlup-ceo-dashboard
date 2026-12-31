@@ -13,7 +13,8 @@
   var S = fresh();
   function fresh() { return { state: '', body: null, words: '', from: '', pick: '', draft: null, add: null, note: '', bad: '', busy: '', ask: '', rule: null, clock: null }; }
   function reset() { S = fresh(); }
-  function on() { return !!root.CrmTools && root.CrmTools.flag('private_lessons_online'); }
+  // Either switch: instructors setting up (private_lesson_setup), or families booking in the app (private_lessons_online).
+  function on() { return !!root.CrmTools && (root.CrmTools.flag('private_lessons_online') || root.CrmTools.flag('private_lesson_setup')); }
 
   /* ---- words ---- */
   function usd(cents) {
@@ -71,7 +72,10 @@
     }).join('') + '</div>' : '';
     return '<section class="myl-panel" aria-label="My lessons">' +
       '<h2 class="myl-h">' + (who.own ? 'My lessons' : 'Lessons with ' + esc(who.displayName)) + '</h2>' +
-      '<p class="myl-sub">Families see this picture, bio and rate in the app, and book and pay for the open times below.</p>' + chips +
+      (body.booking === false
+        ? '<p class="myl-sub">Set up your lessons here. Families will see this picture, bio and rate in the app, and book and pay for the open times below.</p>' +
+          '<div class="note myl-setup" role="note"><strong>Families do not see any of this yet.</strong> The times you add, and changes to your picture, bio, rate and schools, show to families when booking in the app is turned on. Until then they see what they saw before.</div>'
+        : '<p class="myl-sub">Families see this picture, bio and rate in the app, and book and pay for the open times below.</p>') + chips +
       (S.note ? '<p class="myl-ok" role="status">' + esc(S.note) + '</p>' : '') +
       (S.bad && S.ask === 'top' ? '<p class="myl-bad" role="alert">' + esc(S.bad) + '</p>' : '') +
       '<div class="myl-cols">' + profile(esc, who) + '<div class="myl-main">' + week(esc, ctx, body, who) + blockedList(esc, ctx, body) + rule(esc, body) + '</div></div></section>';
@@ -165,9 +169,11 @@
   function lesson(esc, ctx, l, who) {
     var blocked = l.blocks.length > 0;
     var kind = l.state === 'booked' ? 'booked' : blocked ? 'blocked' : 'open';
-    var label = l.state === 'booked' ? 'Booked' + (l.student ? ': ' + l.student : '') : l.state === 'reserved' ? 'Reserved' + (l.student ? ': ' + l.student : '') : blocked ? 'Hidden from families' : 'Open';
+    // Setting up: families see none of the times added here, and nothing they can see is taken off from here.
+    var setup = !!S.body && S.body.booking === false;
+    var label = l.state === 'booked' ? 'Booked' + (l.student ? ': ' + l.student : '') : l.state === 'reserved' ? 'Reserved' + (l.student ? ': ' + l.student : '') : blocked ? (setup ? 'In the way' : 'Hidden from families') : setup && l.added ? 'Open · not shown yet' : 'Open';
     var asking = S.ask === 'off:' + l.id;
-    var act = l.past ? '' : asking
+    var act = l.past || (setup && (!l.added || l.state === 'booked')) ? '' : asking
       ? '<div class="myl-confirm" role="alert"><p>' + esc(S.bad) + '</p><button type="button" class="chip on" data-act="myl-off-yes" data-id="' + esc(l.id) + '">Cancel the lesson</button> <button type="button" class="chip" data-act="myl-off-no">Keep it</button></div>'
       : '<button type="button" class="textbtn myl-quiet" data-act="myl-off" data-id="' + esc(l.id) + '"' + (S.busy ? ' disabled' : '') + '>' + (l.state === 'booked' ? 'Cancel lesson' : 'Take off') + '</button>';
     return '<li class="myl-item myl-' + kind + '"><span class="myl-time">' + esc(l.timeWords) + '</span><span class="myl-what">' + esc(label) +
