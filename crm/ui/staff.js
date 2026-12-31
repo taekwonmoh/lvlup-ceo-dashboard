@@ -1606,7 +1606,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) { clearParties(); if (shiftDesk()) shiftDesk().reset(); ui.actorRole = ''; }
@@ -1808,6 +1808,16 @@
     };
   }
   if (window.CrmReferrals) window.CrmReferrals.start(referralCtx);
+
+  /* ---- My lessons (ui/my-lessons.js), behind the switch `private_lessons_online`. While it is off nothing is drawn. ---- */
+  function myLessonsCtx() {
+    return {
+      esc: esc, api: uiLib.api, live: liveDesk() && liveSignedIn(),
+      render: function () { ui.holdScroll = true; render(); },
+      schoolName: function (id) { return id ? uiLib.school(id).name : ''; },
+    };
+  }
+  function myLessonsPanel() { return window.CrmMyLessons && window.CrmMyLessons.on() ? window.CrmMyLessons.panel(myLessonsCtx()) : ''; }
 
   /* ---- The price sheet (ui/price-sheet.js), behind the switch `price_sheet`. While it is off it is in no menu. ---- */
   function priceSheetOn() { return liveDesk() && liveSignedIn() && !!window.CrmPriceSheet && window.CrmPriceSheet.on(); }
@@ -6944,7 +6954,7 @@
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
       (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
-      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + lessonAlertBar() +
+      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + myLessonsPanel() + lessonAlertBar() +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
       '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
@@ -12035,6 +12045,7 @@
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (window.CrmPriceSheet && window.CrmPriceSheet.handle(act, el, priceCtx())) return;
+    if (window.CrmMyLessons && window.CrmMyLessons.handle(act, el, myLessonsCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
