@@ -92,8 +92,10 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'crm-nav-badge-'));
   chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
   let port = '';
-  for (let i = 0; i < 80 && !port; i += 1) { try { port = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await pause(100); } }
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json() as any[];
+  for (let i = 0; i < 300 && !port; i += 1) { try { port = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await pause(100); } }
+  // A loaded machine can write the port a moment before Chrome answers on it, or not within 8 seconds at all.
+  let pages: any[] = [];
+  for (let i = 0; ; i += 1) { try { pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json() as any[]; break; } catch (err) { if (i >= 50) throw err; await pause(100); } }
   ws = new WebSocket(pages.find(row => row.type === 'page').webSocketDebuggerUrl);
   await new Promise(resolve => ws.addEventListener('open', resolve));
   ws.addEventListener('message', event => {

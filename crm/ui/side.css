@@ -47,9 +47,10 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
   .sd-phone .sd-now { min-height: 44px; padding: 6px 8px; gap: 4px; }
   .sd-phone .sd-logo.lv { height: 18px; }
   .sd-phone .sd-logo.go { height: 30px; }
-  .sd-phone .sd-pair { gap: 5px; }
-  .sd-phone .sd-pair .sd-logo.lv { height: 13px; }
-  .sd-phone .sd-pair .sd-logo.go { height: 24px; }
+  .sd-phone .sd-pair { gap: 4px; }
+  .sd-phone .sd-pair .sd-logo.lv { height: 12px; }
+  .sd-phone .sd-pair .sd-logo.go { height: 22px; }
+  .sd-phone .sd-now:has(.sd-pair) { padding: 6px; }
   .sd-phone .sd-list { left: 10px; width: min(300px, calc(100vw - 20px)); }
   /* Release 3 made the top of a phone one row: the school, Find, and the menu (portal.css, .desk-title + .school-bar).
      With the switch in that row too, Find is as wide as its own word and the school gets the rest, so its name can be read.
@@ -61,9 +62,9 @@ body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visibl
 @media (max-width: 399px) {
   .sd-phone .sd-logo.lv { height: 15px; }
 }
-@media (max-width: 379px) {
+@media (max-width: 389px) {
   /* A small phone has no room for the two logos in a row beside the school's name: LVLUP sits over Go Ninja. */
-  .sd-phone .sd-now { padding: 3px 6px; }
+  .sd-phone .sd-now, .sd-phone .sd-now:has(.sd-pair) { padding: 3px 6px; }
   .sd-phone .sd-pair { flex-direction: column; gap: 2px; }
   .sd-phone .sd-pair .sd-logo.lv { height: 12px; }
   .sd-phone .sd-pair .sd-logo.go { height: 22px; }

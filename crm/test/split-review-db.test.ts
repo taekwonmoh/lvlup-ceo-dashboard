@@ -7,7 +7,8 @@ import { chicagoToday } from '../src/dates.ts';
 import { addDays } from '../src/hold-proration.ts';
 import { loadPaidPayment, saveOutsideMoneyBack } from '../src/money-back.ts';
 import { withTx } from '../src/query.ts';
-import { makeWorld, type Kid, type World } from './billing-world.ts';
+import { handleBillingActions } from '../src/billing-actions.ts';
+import { ENV, makeWorld, type Kid, type World } from './billing-world.ts';
 import { desk, env, splitCalls } from './split-calls.ts';
 import { addGuardian, agreeWhole, payerCard, sharesOf, splitKid, type Payer, type SplitKid } from './split-world.ts';
 
@@ -444,7 +445,13 @@ test('staff moving the bill earlier keeps it on the terms it had, at both ends',
   const { kid, pat, lee } = await on.family();
   const [mine, theirs] = [await on.familyCard(kid, '81110001', true), await on.familyCard(kid, '82220002')];
   const { split } = await on.save(on.halves(kid, pat, lee, { owners: [{ profileId: mine, guardianId: pat.id }, { profileId: theirs, guardianId: lee.id }] }));
-  const move = async (to: string) => assert.equal((await w.call(w.login(), 'POST', `/v1/admin/billing/schedules/${kid.schedule}/decide`, { action: 'move_to', on: to })).status, 200);
+  // The desk's own route, on the day of this test's calendar: a bill is never moved to a day that is over, and these days are fixed.
+  const decide = (schedule: string, to: string) => handleBillingActions({
+    method: 'POST', parts: ['v1', 'admin', 'billing', 'schedules', schedule, 'decide'], search: new URLSearchParams(), body: { action: 'move_to', on: to },
+    actor: { role: 'admin', email: 'owner@example.test', locationIds: [], familyIds: [], memberId: null, canFinance: true, platformRole: 'owner', exp: 9e9 } as any,
+    pool: w.pool as any, env: ENV as any, deps: w.deps(),
+  });
+  const move = async (to: string) => assert.equal((await decide(kid.schedule, to)).status, 200);
   await move('2026-12-30');
   await w.at('2026-12-30').run();
   assert.deepEqual(on.charged(), [], 'two shares nobody has agreed to yet, not one whole charge');
@@ -460,8 +467,7 @@ test('staff moving the bill earlier keeps it on the terms it had, at both ends',
   await w.reset();
   const again = await splitKid(w, { startOn: '2027-02-01', dueOn: '2027-01-20' });
   w.at('2027-01-05');
-  const shift = (to: string) => w.call(w.login(), 'POST', `/v1/admin/billing/schedules/${again.schedule}/decide`, { action: 'move_to', on: to });
-  for (const to of ['2027-02-10', '2027-01-20']) await shift(to);
+  for (const to of ['2027-02-10', '2027-01-20']) assert.equal((await decide(again.schedule, to)).status, 200);
   assert.deepEqual((await w.one('select moved from payment_splits where id = $1', [again.split])).moved, {});
 });
 

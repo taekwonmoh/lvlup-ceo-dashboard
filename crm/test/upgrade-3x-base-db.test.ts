@@ -439,7 +439,10 @@ test('a change that is not an upgrade takes the catalog price: 3x to 2x, 2x to 3
 
 test('Change membership: a student under 8 is never moved to Standard 3x, with the upgrade step on or off, and one with no birth date waits for it', async () => {
   const id = async (name: string) => (await w.one(`select id::text as id from plans where location_id = 'waunakee' and name = $1 and interval = 'every_4_weeks'`, [name])).id as string;
-  const years = (n: number, days = 0) => { const d = new Date(TODAY + 'T00:00:00Z'); d.setUTCFullYear(d.getUTCFullYear() - n); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+  // Today as the route reads it now, not as it was when this file was loaded: a run that passed midnight had a student
+  // who was 8 tomorrow turn 8, and the refusal for age was rightly not given.
+  const today = chicagoToday();
+  const years = (n: number, days = 0) => { const d = new Date(today + 'T00:00:00Z'); d.setUTCFullYear(d.getUTCFullYear() - n); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
   const bornOn = (kid: Kid, day: string | null) => w.pool.query(`update members set birth_date = $2::date where id = $1`, [kid.member, day]);
   const refused = (out: { status: number; body: any }, message: string) => assert.deepEqual([out.status, out.body.error?.code, out.body.error?.message], [409, 'three_x_age', message], JSON.stringify(out.body));
   const three = await id(THREE);

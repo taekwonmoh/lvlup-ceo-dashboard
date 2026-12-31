@@ -229,7 +229,7 @@ test('Both shows the two logos side by side on the white menu, on a phone too, a
     assert.match(lv.cls, /\blv\b/);
     assert.match(go.cls, /\bgo\b/);
     // The slim menu of an iPad, and a small phone, have no room for a row: LVLUP sits over Go Ninja.
-    const narrow = (width >= 768 && width <= 1023) || width < 380;
+    const narrow = (width >= 768 && width <= 1023) || width < 390;
     if (narrow) assert.ok(lv.bottom <= go.top + 1, `${words}: LVLUP is not above Go Ninja ${JSON.stringify(seen.logos)}`);
     else assert.ok(lv.right <= go.left + 1, `${words}: LVLUP is not left of Go Ninja ${JSON.stringify(seen.logos)}`);
     assert.equal(overlap(lv, go), false, `${words}: the logos overlap`);

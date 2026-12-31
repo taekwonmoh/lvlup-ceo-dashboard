@@ -16,8 +16,13 @@ const CHROME = existsSync(MAC) ? MAC : spawnSync('google-chrome', ['--version'])
 const skip = CHROME ? false : 'Chrome is not on this machine';
 const ROOT = new URL('../', import.meta.url);
 const KIDS = '00000000-0000-4000-8000-0000000000c1';
-const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
-const NOW = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+/** The day and the time of these tests: Wednesday, January 13, 2027 at 4:30 PM in Madison, for this file and for the page.
+ * The page's clock and this file's clock run on from there together. With the real clock, a run that passed midnight had a
+ * page on the next day and classes on the day before, and no list was drawn. */
+const AHEAD = Date.parse('2027-01-13T22:30:00Z') - Date.now();
+const clock = () => new Date(Date.now() + AHEAD);
+const TODAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(clock());
+const NOW = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(clock());
 /** Nine minutes from now, on the same day. */
 const SOON = (at => (at > 1439 ? '23:59' : String(Math.floor(at / 60)).padStart(2, '0') + ':' + String(at % 60).padStart(2, '0')))(Number(NOW.slice(0, 2)) * 60 + Number(NOW.slice(3)) + 9);
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -59,7 +64,7 @@ async function answer(path: string, method: string, body: any, query = new URLSe
     return ok({ members: kids.map((kid, i) => ({ id: kid.id, kind: 'student', name: kid.name, locationId: 'waunakee', status: search.wait && i === 2 ? 'cancelled' : search.wait && i === 3 ? 'hold' : 'active', rank: i % 2 ? 'White' : 'Black Belt Recommended', age: 9, parent: i % 3 ? 'Pat' : 'Alexandria Montgomery-Sample' })) });
   }
   if (path.startsWith('/v1/checkins/') && method === 'DELETE') { came = {}; return ok({ result: 'undone' }); }
-  if (path === '/v1/checkins' && method === 'POST') { await pause(200); taken.push(body.memberId); came[body.memberId] = new Date().toISOString(); return ok({ result: 'recorded', id: 'c' + taken.length, checkedInAt: came[body.memberId] }); }
+  if (path === '/v1/checkins' && method === 'POST') { await pause(200); taken.push(body.memberId); came[body.memberId] = clock().toISOString(); return ok({ result: 'recorded', id: 'c' + taken.length, checkedInAt: came[body.memberId] }); }
   if (path === '/v1/messages/conversations') { await pause(chatsWait); return ok({ conversations: Array.from({ length: 4 }, (_, i) => ({ id: 'v' + i, memberId: ANA, name: 'Pat', address: 'pat@example.test', channel: 'email', lastFrom: 'them', preview: 'Hello ' + i, at: new Date().toISOString(), unread: 0 })) }); }
   if (path === '/v1/desk/members/' + ANA) return ok({ memberId: ANA, familyId: 'f1', locationId: 'waunakee', canSeeMoney: true, memberships: [], payments: [], attendance: [], contacts: [], profile: PROFILE,
     top: { nextPayment: null, alerts: away && !came[ANA] ? [{ kind: 'not_seen', tone: 'warn', title: 'Not seen for 20 days', text: 'Last class Dec 5.' }] : [] },
@@ -141,6 +146,10 @@ before(async () => {
   await send('Page.enable');
   // Every call of the page goes to this file, before the page asks anything.
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { try { sessionStorage.setItem('lvlupCrmFirebaseIdToken', 'aaa.bbb.ccc'); sessionStorage.setItem('lvlupCrmMode', 'live'); } catch (e) {}
+    // The page's clock is this file's clock. Date.now is asked each time, so a test can still move it on.
+    const Real = Date, ahead = ${AHEAD}, realNow = Real.now.bind(Real);
+    class Pinned extends Real { constructor(...given) { if (given.length) super(...given); else super(Pinned.now()); } static now() { return realNow() + ahead; } }
+    window.Date = Pinned;
     const real = window.fetch.bind(window);
     window.fetch = (url, init) => { const at = new URL(url, location.href); return at.pathname.startsWith('/v1/') ? real(location.origin + at.pathname + at.search, init) : at.origin === location.origin ? real(url, init) : Promise.resolve(new Response('{}')); }; })()` });
 });
@@ -334,7 +343,7 @@ for (const width of [360, 375, 820]) test(`Find at ${width}: the rows stay where
 test('a time beside "Did not come" is in line with it', { skip }, async () => {
   try {
     elsewhere = canMark = true;
-    await open('#today', 1440, 900, { [kids[2].id]: new Date().toISOString() });
+    await open('#today', 1440, 900, { [kids[2].id]: clock().toISOString() });
     await until(`document.querySelectorAll('.home-class-list .ci-row').length === 14`);
     await run(`document.querySelector('[data-act="class-open"]').click()`);
     await until(`document.querySelector('.roster-pane .ci-acts > .ci-in')`);
@@ -372,7 +381,7 @@ test('a tap right after the rows moved is ignored, and the next one gets the chi
   await until(`document.querySelectorAll('.home-class-list [data-act="ci-go"]').length === 14`);
   await pause(500);
   // Somebody else checked in the first two. Nobody touched this screen for more than a minute, so they go to the end.
-  came = { [kids[0].id]: new Date().toISOString(), [kids[1].id]: new Date().toISOString() };
+  came = { [kids[0].id]: clock().toISOString(), [kids[1].id]: clock().toISOString() };
   /** A finger at one place, `wait` after the row there changed. A real click has a detail of 1. */
   const finger = (wait: number) => run(`(async () => {
     const button = document.querySelectorAll('.home-class-list [data-act="ci-go"]')[3]; button.scrollIntoView({ block: 'center' });
