@@ -53,7 +53,7 @@ test('a black belt photo frame is black, with no gold class', () => {
 test('degree stripes on a black frame are black, with a light hairline between them', () => {
   assert.match(css, /\.avatar \.degree-bars \{[^}]*background:\s*#f5f5f7/);
   assert.match(css, /\.avatar \.degree-bars i \{[^}]*background:\s*#111111/);
-  assert.match(css, /\.avatar \.degree-bars \{[^}]*gap:\s*1px/);
+  assert.match(css, /\.avatar \.degree-bars \{[^}]*gap:\s*2px/);
 });
 
 test('degree count follows the rank, including recommended and decided names', () => {
