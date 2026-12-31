@@ -84,8 +84,8 @@ test('the page waits for the login before it asks a list on a saved side', async
 test('the menu of the Go Ninja side has its own pages and none of LVLUP\'s', async () => {
   const { html } = await boot('#today', ninja(), NINJA);
   const rail = /<nav class="rail[\s\S]*?<\/nav>/.exec(html())?.[0] || /class="rail[\s\S]*?<main/.exec(html())![0];
-  for (const word of ['Today', 'Clock in or out', 'Parties', 'After School', 'Camps', 'Parent Night Out', 'Messages', 'Shop', 'Billing', 'Failed payments']) assert.ok(rail.includes(word), word);
-  for (const word of ['Retention Radar', 'Memberships', 'Private Lessons', 'Schedule', 'Holds', 'Testing']) assert.equal(rail.includes(word), false, word);
+  for (const word of ['Today', 'Staff', 'Parties', 'After School', 'Camps', 'Parent Night Out', 'Messages', 'Shop', 'Billing', 'Failed payments']) assert.ok(rail.includes(word), word);
+  for (const word of ['Retention Radar', 'Memberships', 'Private Lessons', 'Schedule', 'Holds', 'Testing', 'Clock in or out']) assert.equal(rail.includes(word), false, word);
   assert.match(html(), /aria-label="Location"[\s\S]*Both[\s\S]*Waunakee[\s\S]*Verona/);
   assert.equal(html().includes('id="school-scope"'), false);
 });

@@ -92,6 +92,7 @@ test('a login without the switches does not see the shop, billing, new events, o
 test('the front desk keeps its pages, but only a lead or an owner sees Publish', async () => {
   const access = { ...OFF, billing: true, pos: true, events: true, messaging: true };
   const front = await desk('#events', me({}, access));
+  await front.click('menu-group', { 'data-group': 'money' });
   assert.match(front.html(), /data-tab="pos"/);
   assert.match(front.html(), /data-tab="money"/);
   assert.match(front.html(), /data-act="event-new"/);

@@ -63,6 +63,7 @@ test('the numbers file adds a page, a menu entry, and the morning card, for a lo
   const mine = { html: () => '<p>DOING</p>', morningHtml: () => '<p>MORNING</p>', billingTiles: () => '', reload() {}, handle: () => false };
   (page.context as any).CrmOwnerNumbers = mine;
   await redraw(page, 'today');
+  await page.click('menu-group', { 'data-group': 'money' });
   assert.ok(page.html().indexOf('MORNING') > 0 && page.html().indexOf('MORNING') < page.html().indexOf('Vital Stats'));
   assert.match(page.html(), /data-hash="#doing"/);
   await page.click('cmd-go', { 'data-kind': 'page', 'data-tab': 'money', 'data-hash': '#doing', 'data-money': 'doing' });

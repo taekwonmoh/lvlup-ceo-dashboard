@@ -22,7 +22,7 @@ Everything here is off until `GET /v1/staff/me` answers with `sides`. Without th
 
 ## Adding a page
 
-1. Add a row to `MENU` in `side.js`. `where` has a letter for each menu: `r` side menu, `b` phone bar, `m` More, `f` Find.
+1. Add a row to `MENU` in `side.js`. (The LVLUP and Both menu is `MENU_TOP` and `MENU_GROUPS` in `staff.js`: see "The menu" in `HOOKS.md`.) `where` has a letter for each menu: `r` side menu, `b` phone bar, `m` More, `f` Find.
 2. If the page is for one side, add it to `ONLY`. If it needs one location, add it to `ONE_PLACE`.
 3. Colors go under `html[data-side="goninja"]`, so the LVLUP side keeps its look. The side menu is one design at the end of `portal.css`. The Go Ninja side only changes its `--rail` colors.
 
