@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Promote testers preview</title>
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/promote-testers.css">
+<style>
+  body { margin: 0; background: #fff; color: var(--fg); font-family: var(--sans); }
+  #page { padding: 12px 12px 24px; }
+</style>
+</head>
+<body>
+<div id="page"></div>
+<script src="../ui/promote-testers.js"></script>
+<script>
+  var model = window.CrmPromoteTesters.sample();
+  document.getElementById('page').innerHTML = window.CrmPromoteTesters.render(model);
+  document.getElementById('page').addEventListener('click', function (event) {
+    var el = event.target.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act === 'pt-double') model = window.CrmPromoteTesters.applyChange(model, { type: 'double', memberId: el.getAttribute('data-id') });
+    document.getElementById('page').innerHTML = window.CrmPromoteTesters.render(model);
+  });
+  document.getElementById('page').addEventListener('change', function (event) {
+    var el = event.target;
+    var act = el.getAttribute('data-act');
+    if (act === 'pt-outcome') model = window.CrmPromoteTesters.applyChange(model, { type: 'outcome', memberId: el.getAttribute('data-id'), value: el.value });
+    if (act === 'pt-rank') model = window.CrmPromoteTesters.applyChange(model, { type: 'rank', memberId: el.getAttribute('data-id'), value: el.value });
+    if (act === 'pt-tiger') model = window.CrmPromoteTesters.applyChange(model, { type: 'tiger', value: el.checked });
+    document.getElementById('page').innerHTML = window.CrmPromoteTesters.render(model);
+  });
+</script>
+</body>
+</html>

@@ -75,7 +75,7 @@ export async function testingBelt(db: Sql, memberId: string, typed: unknown, day
   return target;
 }
 
-export type Award = { memberId: string; canonicalId: string; awardedOn: string; source: 'staff' | 'testing'; sourceRef: string };
+export type Award = { memberId: string; canonicalId: string; awardedOn: string; source: 'staff' | 'testing'; sourceRef: string; awardedBy?: string | null; testingEventId?: string | null };
 export type AwardResult = { changed: boolean; current: boolean; from: string | null; to: string; already: boolean };
 
 /**
@@ -111,12 +111,12 @@ export async function promoteMember(client: Sql, actor: Actor, award: Award): Pr
     return { changed: false, current: before.canonicalId === tested.to, from: tested.from ? rankById(tested.from)?.name || null : null, to: tested.name, already: true };
   }
   const added = await client.query(
-    `insert into member_rank_events (member_id, rank_id, awarded_on, source, source_ref, prior_label)
-     select $1, $2, $3::date, $4, $5, $6
+    `insert into member_rank_events (member_id, rank_id, awarded_on, source, source_ref, prior_label, awarded_by, testing_event_id)
+     select $1, $2, $3::date, $4, $5, $6, $7, $8
       where not exists (select 1 from member_rank_events where member_id = $1 and rank_id = $2 and awarded_on = $3::date)
      on conflict (source_ref) where source_ref is not null do nothing
      returning id`,
-    [award.memberId, rank.id, award.awardedOn, award.source, award.sourceRef, before.label],
+    [award.memberId, rank.id, award.awardedOn, award.source, award.sourceRef, before.label, award.awardedBy || actor.email || null, award.testingEventId || testingEventFromRef(award.sourceRef)],
   );
   const now = await currentBelt(client, award.memberId);
   if (added.rowCount) await showBelt(client, award.memberId, now, award.source);
@@ -168,4 +168,10 @@ async function showBelt(client: Sql, memberId: string, belt: CurrentBelt, source
 
 export function sameBelt(a: unknown, b: unknown): boolean {
   return aliasKey(String(a || '')) === aliasKey(String(b || ''));
+}
+
+/** testing:{eventId}:{memberId} is the source ref belt testing already writes. */
+export function testingEventFromRef(sourceRef: string | null | undefined): string | null {
+  const match = String(sourceRef || '').match(/^testing:([0-9a-f-]{36}):/i);
+  return match ? match[1] : null;
 }

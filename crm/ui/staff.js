@@ -370,6 +370,8 @@
     btOpen: null,        // { event, roster } of the opened event
     btSheet: false,      // touch score sheet (judge / head judge)
     btSheetModel: null,
+    btPromote: false,    // Promote testers review
+    btPromoteModel: null,
     btBusy: false,
     btForm: { name: '', testOn: '', school: 'waunakee' },
     // Reviews (HQ → Reviews). GET/PUT /v1/reviews/links, POST /v1/reviews/campaigns,
@@ -8310,9 +8312,94 @@
     if (!ui.btSheetModel) return '<button type="button" class="textbtn" data-act="js-back">‹ Testing event</button><p class="lede">Loading the score sheet…</p>';
     return sheetApi.render(ui.btSheetModel);
   }
+  function promoteTestersPage() {
+    var api = window.CrmPromoteTesters;
+    if (!api) return '<p class="lede">Promote testers is not in this preview.</p>';
+    if (!ui.btPromoteModel) return '<button type="button" class="textbtn" data-act="pt-back">‹ Testing event</button><p class="lede">Loading testers…</p>';
+    return api.render(ui.btPromoteModel);
+  }
+  function openPromoteTesters() {
+    ui.btPromote = true;
+    ui.btSheet = false;
+    var api = window.CrmPromoteTesters;
+    if (!api) { render(); return; }
+    if (!btLive()) {
+      ui.btPromoteModel = api.sample();
+      render();
+      return;
+    }
+    ui.btPromoteModel = null;
+    render();
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/promotions').then(function (res) {
+      if (res.ok && res.body && res.body.testers) ui.btPromoteModel = res.body;
+      else toast('bad', 'The promotion review did not load.');
+      render();
+    });
+  }
+  function savePromoteDraft() {
+    if (!btLive() || !ui.btOpen || !ui.btPromoteModel) return;
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/promotions', {
+      method: 'PUT',
+      body: {
+        tigerSession: ui.btPromoteModel.tigerSession === true,
+        testers: (ui.btPromoteModel.testers || []).map(function (row) {
+          return { memberId: row.memberId, outcome: row.outcome, testType: row.testType, newRankId: row.proposedRankId };
+        }),
+      },
+    }).then(function (res) {
+      if (res.ok && res.body && res.body.testers) { ui.btPromoteModel = res.body; render(); }
+    });
+  }
+  function confirmPromoteTesters() {
+    var api = window.CrmPromoteTesters;
+    if (!api || !ui.btPromoteModel) return;
+    if (!btLive()) {
+      ui.btPromoteModel.batch = { id: 'sample', confirmedBy: 'Sample staff', confirmedAt: new Date().toISOString() };
+      (ui.btPromoteModel.testers || []).forEach(function (row) { row.done = true; });
+      render();
+      toast('ok', 'Sample confirm. Live data writes the belts.');
+      return;
+    }
+    ui.btPromoteModel.busy = true; render();
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/promotions/confirm', {
+      method: 'POST',
+      body: {
+        tigerSession: ui.btPromoteModel.tigerSession === true,
+        testers: (ui.btPromoteModel.testers || []).map(function (row) {
+          return { memberId: row.memberId, outcome: row.outcome, testType: row.testType, newRankId: row.proposedRankId };
+        }),
+      },
+    }).then(function (res) {
+      if (res.ok && res.body && res.body.disabled) toast('bad', 'Testing events are turned off, so nothing was saved.');
+      else if (res.ok && res.body && res.body.testers) {
+        ui.btPromoteModel = res.body;
+        toast('ok', res.body.alreadyConfirmed ? 'This batch was already confirmed. Nobody was promoted again.' : 'Promotions confirmed.');
+      } else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not confirm promotions.');
+      render();
+    });
+  }
+  function undoPromoteTesters() {
+    if (!btLive() || !ui.btOpen) { toast('ok', 'Undo is live-data only here.'); return; }
+    uiLib.api('/v1/testing-events/' + encodeURIComponent(ui.btOpen.event.id) + '/promotions/undo', { method: 'POST', body: {} }).then(function (res) {
+      if (res.ok && res.body && res.body.testers) { ui.btPromoteModel = res.body; toast('ok', 'Promotion batch taken back.'); }
+      else toast('bad', (res.body && res.body.error && res.body.error.message) || 'Could not undo that batch.');
+      render();
+    });
+  }
+  function onPromoteTap(el, act) {
+    var api = window.CrmPromoteTesters;
+    if (!api || !ui.btPromoteModel) return;
+    if (act === 'pt-back') { ui.btPromote = false; ui.btPromoteModel = null; ui.holdScroll = true; render(); return; }
+    if (act === 'pt-confirm') { confirmPromoteTesters(); return; }
+    if (act === 'pt-undo') { undoPromoteTesters(); return; }
+    if (act === 'pt-double') ui.btPromoteModel = api.applyChange(ui.btPromoteModel, { type: 'double', memberId: el.getAttribute('data-id') });
+    render();
+    if (act === 'pt-double') savePromoteDraft();
+  }
   function beltTestingView() {
     if (btLive()) loadBtEvents();
     if (ui.btOpen && ui.btSheet) return judgeSheetPage();
+    if (ui.btOpen && ui.btPromote) return promoteTestersPage();
     if (ui.btOpen) {
       var ev = ui.btOpen.event, roster = ui.btOpen.roster || [];
       var order = btBeltOrder(roster);
@@ -8327,6 +8414,7 @@
       return '<button type="button" class="textbtn" data-act="bt-back">‹ All testing events</button>' +
         '<h1>' + esc(ev.name) + '</h1><p class="lede">' + esc(rules.prettyDate(ev.testOn)) + ' · ' + esc(uiLib.school(ev.locationId).name) + (ev.priceCents ? ' · ' + esc(uiLib.money(ev.priceCents)) : '') + '</p>' +
         '<button type="button" class="big primary" data-act="bt-sheet">Open score sheet</button>' +
+        '<button type="button" class="big" data-act="bt-promote-open">Promote testers</button>' +
         '<h2>Belt order</h2>' + (orderHtml || '<p class="quiet">No ranks assigned yet.</p>') +
         '<h2>Roster</h2>' + (window.CrmEventMessages ? window.CrmEventMessages.barHtml(eventMessagesCtx(), btLive() && liveDesk() && ui.btOpen.canMessage, 'testing-events', ev.id, roster.length) : '') + rows +
         '<p class="meta">' + (btLive() ? 'Promote changes the student’s belt right away. Leave Next rank blank to use the next belt.' : 'Sample event. Connect live data to manage a real test.') + '</p>';
@@ -12514,9 +12602,11 @@
     if (act === 'gd-preview-classes') { ui.holdScroll = true; gdClassPreviewRun(); return; }
     if (act === 'gd-preview-history') { ui.holdScroll = true; gdHistoryPreviewRun(); return; }
     if (act === 'ct-add') { ui.holdScroll = true; addContentItem(); return; }
-    if (act === 'bt-open') { ui.btSheet = false; ui.btSheetModel = null; openBtEvent(el.getAttribute('data-id')); return; }
-    if (act === 'bt-back') { ui.btOpen = null; ui.btSheet = false; ui.btSheetModel = null; render(); return; }
+    if (act === 'bt-open') { ui.btSheet = false; ui.btSheetModel = null; ui.btPromote = false; ui.btPromoteModel = null; openBtEvent(el.getAttribute('data-id')); return; }
+    if (act === 'bt-back') { ui.btOpen = null; ui.btSheet = false; ui.btSheetModel = null; ui.btPromote = false; ui.btPromoteModel = null; render(); return; }
     if (act === 'bt-sheet') { ui.holdScroll = true; openJudgeSheet(); return; }
+    if (act === 'bt-promote-open') { ui.holdScroll = true; openPromoteTesters(); return; }
+    if (act === 'pt-back' || act === 'pt-confirm' || act === 'pt-undo' || act === 'pt-double') { ui.holdScroll = true; onPromoteTap(el, act); return; }
     if (act === 'bt-create') { ui.holdScroll = true; createBtEvent(); return; }
     if (act === 'bt-undo') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: false }); return; }
     if (act === 'bt-promote') { ui.holdScroll = true; btPatch(el.getAttribute('data-id'), { promoted: true }); return; }
@@ -14641,6 +14731,12 @@
     if (event.target.getAttribute && event.target.getAttribute('data-act') === 'ct-field') { ui.contentForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
     var btAct = event.target.getAttribute && event.target.getAttribute('data-act');
     if (btAct === 'bt-field') { ui.btForm[event.target.getAttribute('data-field')] = event.target.value; ui.holdScroll = true; render(); return; }
+    if ((btAct === 'pt-outcome' || btAct === 'pt-rank' || btAct === 'pt-tiger') && ui.btPromoteModel && window.CrmPromoteTesters) {
+      if (btAct === 'pt-tiger') ui.btPromoteModel = window.CrmPromoteTesters.applyChange(ui.btPromoteModel, { type: 'tiger', value: event.target.checked });
+      else if (btAct === 'pt-outcome') ui.btPromoteModel = window.CrmPromoteTesters.applyChange(ui.btPromoteModel, { type: 'outcome', memberId: event.target.getAttribute('data-id'), value: event.target.value });
+      else ui.btPromoteModel = window.CrmPromoteTesters.applyChange(ui.btPromoteModel, { type: 'rank', memberId: event.target.getAttribute('data-id'), value: event.target.value });
+      ui.holdScroll = true; render(); savePromoteDraft(); return;
+    }
     if (btAct === 'js-note' && ui.btSheetModel && window.CrmJudgeSheet) {
       var noteId = event.target.getAttribute('data-id');
       ui.btSheetModel = window.CrmJudgeSheet.applyTap(ui.btSheetModel, { type: 'note', id: noteId, note: event.target.value });
