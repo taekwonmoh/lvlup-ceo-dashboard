@@ -275,39 +275,19 @@ h3 { margin: 0 0 4px; font-size: 20px; font-weight: 650; letter-spacing: -0.025e
 .belt-black { background: #111111; }
 .belt-black .stripe { background: #111111; }
 .avatar.belt-black { background: #111111; }
-/* Degree stripes sit on the black ring as a short belt bar. Each stripe is
-   black, with a light hairline so the count stays readable on the black frame. */
+/* A black belt of the 1st to 3rd degree has one gold bar per degree on the black ring.
+   The bars are drawn on the ring itself, so the photo stays clear. */
+.avatar.belt-black:has(.degree-bars) { padding: 5px; }
 .avatar .degree-bars {
-  position: absolute;
-  left: 50%;
-  bottom: 1px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  height: 10px;
-  padding: 1px 2px;
-  background: #f5f5f7;
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px #f5f5f7;
-  z-index: 1;
-  pointer-events: none;
+  --bar: 11deg;
+  position: absolute; inset: 0; border-radius: 50%; z-index: 1; pointer-events: none;
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
+  mask: radial-gradient(closest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
 }
-.avatar .degree-bars i {
-  display: block;
-  width: 3px;
-  background: #111111;
-}
-.mt-head > .avatar .degree-bars,
-.who-head > .avatar .degree-bars {
-  height: 13px;
-  gap: 2px;
-  padding: 2px;
-}
-.mt-head > .avatar .degree-bars i,
-.who-head > .avatar .degree-bars i {
-  width: 4px;
-}
+.avatar .degree-bars i { display: none; }
+.avatar .degree-bars[data-degree="1"] { background: conic-gradient(from calc(180deg - var(--bar) * .5), #f7c948 var(--bar), transparent 0); }
+.avatar .degree-bars[data-degree="2"] { background: conic-gradient(from calc(180deg - var(--bar) * 1.5), #f7c948 var(--bar), transparent 0 calc(var(--bar) * 2), #f7c948 0 calc(var(--bar) * 3), transparent 0); }
+.avatar .degree-bars[data-degree="3"] { background: conic-gradient(from calc(180deg - var(--bar) * 2.5), #f7c948 var(--bar), transparent 0 calc(var(--bar) * 2), #f7c948 0 calc(var(--bar) * 3), transparent 0 calc(var(--bar) * 4), #f7c948 0 calc(var(--bar) * 5), transparent 0); }
 .belt-rank-gold { background: linear-gradient(145deg, #fde68a, #d4a017 55%, #a16207); }
 
 .ico { width: 22px; height: 22px; display: block; }
