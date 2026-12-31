@@ -49,9 +49,10 @@
       ctx.render();
     });
   }
+  var SCHOOLS = [['waunakee', 'Waunakee'], ['eastmad', 'East Madison'], ['deforest', 'DeForest'], ['verona', 'Verona']];
   function draftOf(row) {
     if (!row) return null;
-    return { id: row.id, title: row.title || '', bio: row.bio || '', rate: row.defaultPriceCents == null ? '' : String(row.defaultPriceCents / 100), length: String(row.defaultDurationMin || 30), dirty: false };
+    return { id: row.id, title: row.title || '', bio: row.bio || '', rate: row.defaultPriceCents == null ? '' : String(row.defaultPriceCents / 100), length: String(row.defaultDurationMin || 30), schools: (row.locationIds || []).slice(), dirty: false };
   }
 
   /* ---- pieces ---- */
@@ -97,6 +98,11 @@
       '<label class="myl-label" for="myl-bio">Bio</label><textarea id="myl-bio" data-myl="bio" rows="6" maxlength="2000" placeholder="What you teach and who you like to work with.">' + esc(d.bio) + '</textarea>' +
       '<div class="myl-two"><div><label class="myl-label" for="myl-rate">Rate for one lesson</label><div class="myl-money"><span>$</span><input id="myl-rate" data-myl="rate" type="number" inputmode="decimal" min="0" max="1000" step="1" value="' + esc(d.rate) + '"></div></div>' +
       '<div><label class="myl-label" for="myl-length">Lesson length</label><select id="myl-length" data-myl="length">' + lengths + '</select></div></div>' +
+      '<fieldset class="myl-schools"><legend class="myl-label">Schools ' + (who.own ? 'I take' : 'for') + ' lessons at</legend>' +
+      SCHOOLS.map(function (row) {
+        return '<label class="myl-check"><input type="checkbox" data-myl-school="' + row[0] + '"' + ((d.schools || []).indexOf(row[0]) >= 0 ? ' checked' : '') + '> ' + row[1] + '</label>';
+      }).join('') +
+      '<p class="myl-fine">Turn a school off and your open times there are hidden from families until you turn it on again. Booked lessons stay.</p></fieldset>' +
       (S.bad && S.ask === 'profile' ? '<p class="myl-bad" role="alert">' + esc(S.bad) + '</p>' : '') +
       '<button type="button" class="big primary myl-save" data-act="myl-save"' + (S.busy ? ' disabled' : '') + '>' + (S.busy === 'save' ? 'Saving' : 'Save') + '</button>' +
       '<p class="myl-fine">A new rate is for lesson times you add from now on and for times with no price of their own.</p></div>';
@@ -238,9 +244,10 @@
     if (act === 'myl-save') {
       var d = S.draft, cents = d.rate === '' ? null : Math.round(Number(d.rate) * 100);
       if (cents != null && !(cents >= 0)) { S.ask = 'profile'; S.bad = 'Enter the rate as a number.'; ctx.render(); return true; }
+      if (!d.schools || !d.schools.length) { S.ask = 'profile'; S.bad = 'Keep at least one school.'; ctx.render(); return true; }
       S.ask = 'profile';
-      send(ctx, 'save', '/v1/private-lessons/desk/instructors/' + who.id, 'PATCH', { title: d.title, bio: d.bio, defaultPriceCents: cents, defaultDurationMin: Number(d.length) }, function (res) {
-        if (res.ok) { S.note = 'Saved.'; S.ask = ''; d.dirty = false; load(ctx, true); } else S.bad = words(res, 'That could not be saved.');
+      send(ctx, 'save', '/v1/private-lessons/desk/instructors/' + who.id, 'PATCH', { title: d.title, bio: d.bio, defaultPriceCents: cents, defaultDurationMin: Number(d.length), locationIds: d.schools }, function (res) {
+        if (res.ok) { S.note = 'Saved.'; S.ask = ''; S.draft = null; S.add = null; load(ctx, true); } else S.bad = words(res, 'That could not be saved.');
       });
       return true;
     }
@@ -303,6 +310,12 @@
     key = el.getAttribute('data-myl-add');
     if (key && S.add) { S.add[key] = el.value; return; }
     if (el.getAttribute('data-myl-clock')) { S.clock = el.value; return; }
+    key = el.getAttribute('data-myl-school');
+    if (key && S.draft) {
+      var at = (S.draft.schools || []).filter(function (id) { return id !== key; });
+      if (el.checked) at.push(key);
+      S.draft.schools = at; S.draft.dirty = true; return;
+    }
     key = el.getAttribute('data-myl-rule');
     if (key && S.rule) S.rule[key] = el.value;
   }

@@ -152,3 +152,14 @@ test('a schedule that cannot be read, or an instructor who is not on it, is said
   my.show(body({ schedule: { ...sched, failedAt: null, linked: 'many' } }));
   assert.match(my.panel(ctx), /more than one person on it has this login’s email/);
 });
+
+test('the schools an instructor takes lessons at: four boxes, saved with the rest, and never none', async () => {
+  const { my, ctx, calls, answers } = load(true);
+  my.show(body({ instructor: { ...body().instructor, locationIds: ['waunakee', 'verona'] } }));
+  const html = my.panel(ctx);
+  assert.match(html, /Schools I take lessons at/);
+  assert.deepEqual([...html.matchAll(/data-myl-school="(\w+)"( checked)?/g)].map(hit => [hit[1], !!hit[2]]), [['waunakee', true], ['eastmad', false], ['deforest', false], ['verona', true]]);
+  answers.push({ ok: true, body: { saved: true } });
+  my.handle('myl-save', null, ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].opts.body)).locationIds, ['waunakee', 'verona']);
+});

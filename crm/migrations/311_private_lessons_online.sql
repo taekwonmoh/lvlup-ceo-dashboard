@@ -92,7 +92,9 @@ create table if not exists private_lesson_schedule_copy (
   time_off jsonb not null default '[]'::jsonb,
   staff jsonb not null default '[]'::jsonb,
   read_at timestamptz,
-  failed_at timestamptz
+  failed_at timestamptz,
+  -- The last try, read or not. A read that fails is not tried again on every page.
+  tried_at timestamptz
 );
 insert into private_lesson_schedule_copy (id) values (true) on conflict (id) do nothing;
 

@@ -33,6 +33,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 /** A listing uses a copy this fresh. Adding, booking and moving always read again. */
 const FRESH_MS = 60_000;
+const HELD_MS = 30_000;
 const WAIT_MS = 4000;
 
 export type ScheduleReader = (path: string) => Promise<unknown>;
@@ -102,14 +103,20 @@ function copyOf(row: Record<string, unknown> | undefined): ScheduleCopy {
 }
 
 /**
- * Approved time off and who is on the clock. `fresh` reads again now; without it a copy up to a
- * minute old is used. A read that fails gives the last copy back, with `failedAt` set.
+ * Approved time off and who is on the clock.
+ *   fresh   read the schedule now. Used just before adding, booking or moving, outside any transaction.
+ *   held    inside a transaction that holds row locks: the copy that was read a moment ago. It only
+ *           reads again when nobody did that in the last half minute, so locks do not wait on the network.
+ *   neither a listing: a copy up to a minute old.
+ * A read that fails gives the last copy back, with `failedAt` set, and is not tried again for that long.
  */
-export async function scheduleCopy(db: Sql, opts: { fresh?: boolean; now?: Date } = {}): Promise<ScheduleCopy> {
+export async function scheduleCopy(db: Sql, opts: { fresh?: boolean; held?: boolean; now?: Date } = {}): Promise<ScheduleCopy> {
   const now = opts.now || new Date();
-  const kept = copyOf((await db.query(`select time_off, staff, read_at, failed_at from private_lesson_schedule_copy where id`)).rows[0]);
-  const age = kept.readAt ? now.getTime() - Date.parse(kept.readAt) : Infinity;
-  if (!opts.fresh && !kept.failedAt && age >= 0 && age < FRESH_MS) return kept;
+  const row = (await db.query(`select time_off, staff, read_at, failed_at, tried_at from private_lesson_schedule_copy where id`)).rows[0];
+  const kept = copyOf(row);
+  const since = (value: unknown) => { const ms = value == null ? NaN : now.getTime() - new Date(value as string).getTime(); return ms >= 0 ? ms : Infinity; };
+  const tried = Math.min(since(row?.read_at), since(row?.tried_at));
+  if (!opts.fresh && tried < (opts.held ? HELD_MS : FRESH_MS)) return kept;
   const read = reader();
   let got: { off: OffRow[]; staff: ClockPerson[] } | null = null;
   if (read) {
@@ -118,23 +125,27 @@ export async function scheduleCopy(db: Sql, opts: { fresh?: boolean; now?: Date 
       got = { off: approvedOff(off), staff: clockPeople(staff) };
     } catch { got = null; }
   }
+  const at = now.toISOString();
   if (!got) {
-    if (kept.failedAt) return kept;
-    const failedAt = now.toISOString();
+    const failedAt = kept.failedAt || at;
     await db.query(
-      `insert into private_lesson_schedule_copy (id, failed_at) values (true, $1)
-       on conflict (id) do update set failed_at = coalesce(private_lesson_schedule_copy.failed_at, excluded.failed_at)`, [failedAt]);
+      `insert into private_lesson_schedule_copy (id, failed_at, tried_at) values (true, $1, $2)
+       on conflict (id) do update set failed_at = excluded.failed_at, tried_at = excluded.tried_at`, [failedAt, at]);
     return { ...kept, failedAt };
   }
-  const readAt = now.toISOString();
-  // The copy is written at most once a minute, so bookings do not wait on each other for it.
-  if (kept.failedAt || age >= FRESH_MS || age < 0) {
-    await db.query(
-      `insert into private_lesson_schedule_copy (id, time_off, staff, read_at, failed_at) values (true, $1::jsonb, $2::jsonb, $3, null)
-       on conflict (id) do update set time_off = excluded.time_off, staff = excluded.staff, read_at = excluded.read_at, failed_at = null`,
-      [JSON.stringify(got.off), JSON.stringify(got.staff), readAt]);
-  }
-  return { ...got, readAt, failedAt: null };
+  await db.query(
+    `insert into private_lesson_schedule_copy (id, time_off, staff, read_at, tried_at, failed_at) values (true, $1::jsonb, $2::jsonb, $3, $3, null)
+     on conflict (id) do update set time_off = excluded.time_off, staff = excluded.staff, read_at = excluded.read_at, tried_at = excluded.tried_at, failed_at = null`,
+    [JSON.stringify(got.off), JSON.stringify(got.staff), at]);
+  return { ...got, readAt: at, failedAt: null };
+}
+
+/**
+ * Read the schedule now, before a transaction that adds, books or moves a lesson opens. Inside it the
+ * copy this leaves is used (`held`), so no row lock waits on the network.
+ */
+export async function readScheduleNow(db: Sql, now?: Date): Promise<ScheduleCopy> {
+  return scheduleCopy(db, { fresh: true, now });
 }
 
 /** The clock record of an instructor. Never by name. */
@@ -160,7 +171,7 @@ export async function clockLinks(db: Sql, instructorIds: string[], staff: ClockP
 export type OffDay = { instructorId: string; day: string; type: 'pto' | 'unpaid' | 'both' };
 
 /** The days, out of these, that each instructor has approved time off. */
-export async function instructorOffDays(db: Sql, instructorIds: string[], days: string[], opts: { fresh?: boolean; now?: Date } = {}): Promise<OffDay[]> {
+export async function instructorOffDays(db: Sql, instructorIds: string[], days: string[], opts: { fresh?: boolean; held?: boolean; now?: Date } = {}): Promise<OffDay[]> {
   if (!instructorIds.length || !days.length) return [];
   const copy = await scheduleCopy(db, opts);
   if (!copy.off.length) return [];

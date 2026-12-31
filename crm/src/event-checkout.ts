@@ -58,6 +58,7 @@ import { recordGatewayPayment, splitCents, type GatewayPayment } from './payment
 import { lockPayment } from './money-back.ts';
 import { assertCanCharge, loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { isPrivateLessonRow, timeOf } from './private-lessons.ts';
+import { readScheduleNow } from './private-lesson-schedule.ts';
 import { lessonForCheckout, type LessonQuote } from './private-lesson-rules.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
@@ -279,12 +280,16 @@ type PayWith = {
 function seatClaimStore(pool: SqlPool, draft: EventOrderDraft): ClaimStore {
   return {
     ...sqlClaimStore(pool),
-    insertPending: row => withTx(pool, async client => {
+    insertPending: async row => {
+      // A lesson: the staff schedule is read before the locks are taken, so none of them waits on it.
+      if (draft.lesson) await readScheduleNow(pool);
+      return withTx(pool, async client => {
       if (await holdEventSeats(client, draft) === 'exists') return 'exists';
       // The event is locked now. The family price each person was shown still has to be theirs.
       await familyPricesHold(client, draft);
       return sqlClaimStore(client).insertPending(row);
-    }),
+      });
+    },
   };
 }
 
@@ -383,6 +388,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     ...(order.lesson ? { lesson: true as const } : {}),
   };
   if (quote.totalCents === 0) {
+    if (draft.lesson) await readScheduleNow(pool);
     const { saved, note } = await withTx(pool, async client => {
       const held = await holdEventSeats(client, draft) === 'held';
       if (held) await familyPricesHold(client, draft);
@@ -736,10 +742,12 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
         where p.entry_type = 'payment' and (p.ref_id = $1::text or p.claim_key = (select o.claim_key from event_orders o join event_registrations r on r.order_id = o.id where r.id = $1::uuid))
         order by 1`, [id])).rows) await lockPayment(client, String(paid.payment_ref));
     const row = (await client.query(
-      `select r.status, r.source, r.member_id, m.family_id::text as family_id, r.order_id, o.payer_guardian_id::text as payer_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
+      `select r.status, r.event_id::text as event_id, r.source, r.member_id, m.family_id::text as family_id, r.order_id, o.payer_guardian_id::text as payer_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
               o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_MONEY_BACK}, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
          from event_registrations r join members m on m.id = r.member_id left join event_orders o on o.id = r.order_id
         where r.id = $1 for update of r`, [id])).rows[0];
+    // It was moved to another time between the first look and the lock: the row locked above is not its event any more.
+    if (String(row.event_id) !== String(found.event_id)) throw refuse(409, 'moved', 'This sign-up was just moved to another time. Look at it again. Nothing was changed.');
     if (row.status === 'cancelled') return { status: 200, body: { cancelled: true, already: true, message: 'This sign-up is already canceled.' } };
     const isLesson = isPrivateLessonRow(event as { instructor_id: unknown; name: unknown });
     if (row.source != null || (isLesson && !lessonRule)) throw refuse(409, 'call_school', 'Call the school to cancel this one. Nothing was changed.');

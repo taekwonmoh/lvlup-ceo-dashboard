@@ -7,7 +7,8 @@
  *     2. a weekly class on a date the calendar does not reach yet (by its weekday and time), or
  *     3. a published event that is not canceled (see below),
  *   or when the same instructor has another lesson then (at any school) that is already taken,
- *   or when the instructor has approved time off that day on the staff schedule (private-lesson-schedule.ts).
+ *   or when the instructor has approved time off that day on the staff schedule (private-lesson-schedule.ts),
+ *   or when the instructor is not taking lessons at the school the time is listed at (location_ids).
  *
  *   Events: one with a start and an end time blocks that time. One with only a start time blocks from
  *   then to the end of the day. One with no time blocks the whole day. Every day from its first to its
@@ -38,6 +39,8 @@ export type LessonTime = {
   instructorId: string | null;
   /** The school whose rooms it uses. */
   hostId: string | null;
+  /** The school the time is listed at: the one the instructor has to be taking lessons at. */
+  schoolId?: string | null;
   day: string;
   /** Minutes after midnight, Chicago wall time. */
   start: number;
@@ -45,7 +48,7 @@ export type LessonTime = {
 };
 
 export type Block = {
-  kind: 'class' | 'event' | 'lesson' | 'time_off' | 'no_time';
+  kind: 'class' | 'event' | 'lesson' | 'time_off' | 'school_off' | 'no_time';
   title: string;
   start: string;
   end: string;
@@ -95,6 +98,7 @@ export function lessonTimeOf(row: Record<string, unknown>): LessonTime | null {
     id: row.id == null ? null : String(row.id),
     instructorId: row.instructor_id == null || row.instructor_id === '' ? null : String(row.instructor_id),
     hostId: hostLocationIdForSlot(row.name, row.location_id),
+    schoolId: row.location_id == null || row.location_id === '' ? null : String(row.location_id),
     day, start, end,
   };
 }
@@ -197,9 +201,9 @@ export async function schoolBusy(db: Sql, hosts: string[], days: string[], today
  * What blocks each of these times, in the order they were given. An empty list is a free time.
  * `adding`: every other lesson time of the instructor counts, not only the taken ones.
  * `today` is only for "this weekly class still runs".
- * `fresh`: read the staff schedule again now. For adding, booking and moving; a listing uses a copy up to a minute old.
+ * `held`: the caller holds row locks and read the staff schedule just before (readScheduleNow). A listing uses a copy up to a minute old.
  */
-export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: boolean; today: string; fresh?: boolean }): Promise<Block[][]> {
+export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: boolean; today: string; held?: boolean }): Promise<Block[][]> {
   const out: Block[][] = times.map(() => []);
   if (!times.length) return out;
   const hosts = [...new Set(times.map(time => time.hostId).filter((id): id is string => !!id))];
@@ -232,8 +236,16 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
         add(index, { kind: 'lesson', title: taken ? 'Another lesson that is booked' : 'Another lesson time', start: clockText(other.start), end: clockText(other.end) });
       });
     }
+    // A school the instructor turned off. The times there are kept, and come back when it is turned on again.
+    const listed = new Map<string, string[]>((await db.query(
+      `select id::text as id, location_ids from private_lesson_instructors where id = any($1::uuid[])`, [instructors])).rows
+      .map(row => [String(row.id), Array.isArray(row.location_ids) ? row.location_ids.map(String) : []]));
+    times.forEach((time, index) => {
+      const at = time.instructorId ? listed.get(time.instructorId) : null;
+      if (at && time.schoolId && !at.includes(time.schoolId)) add(index, { kind: 'school_off', title: time.schoolId, start: '00:00', end: '24:00', allDay: true });
+    });
     // Approved time off on the staff schedule: the whole day.
-    for (const off of await instructorOffDays(db, instructors, days, { fresh: opts.fresh })) {
+    for (const off of await instructorOffDays(db, instructors, days, { held: opts.held })) {
       times.forEach((time, index) => {
         if (time.instructorId === off.instructorId && time.day === off.day) add(index, { kind: 'time_off', title: offWords(off.type), start: '00:00', end: '24:00', allDay: true });
       });
@@ -246,6 +258,7 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
 export function blockWords(block: Block): string {
   const when = `${shortClock(block.start)} to ${shortClock(block.end)}`;
   if (block.kind === 'class') return `${block.title} is on the class schedule from ${when}.`;
+  if (block.kind === 'school_off') return 'The instructor is not taking lessons at this school right now.';
   if (block.kind === 'time_off') return `The instructor has approved time off that day (${block.title}).`;
   if (block.kind === 'event' && block.allDay) return `${block.title} is at the school all day.`;
   if (block.kind === 'event' && block.openEnd) return `${block.title} is at the school from ${shortClock(block.start)} on.`;
@@ -267,7 +280,8 @@ const NOTHING = 'Nothing was charged.';
  * Inside the booking's own transaction, after the lesson row is locked: the switch is on, nobody has
  * the lesson, and nothing blocks it. The instructor's row is locked too, so two overlapping times of
  * one instructor cannot both be taken at the same moment. One student for each lesson, whatever the
- * row's capacity says.
+ * row's capacity says. The caller reads the staff schedule first, before its transaction opens
+ * (readScheduleNow), so time off approved a moment ago counts and no lock waits on that read.
  */
 export async function assertLessonFree(client: Sql, eventId: string, today: string, opts: { moving?: boolean } = {}): Promise<void> {
   const none = opts.moving ? 'Nothing was changed.' : NOTHING;
@@ -286,7 +300,7 @@ export async function assertLessonFree(client: Sql, eventId: string, today: stri
   }
   const time = lessonTimeOf(row);
   if (!time) throw new CrmError(409, 'lesson_blocked', `This time cannot be booked online. Choose another one, or call the school. ${none}`);
-  const blocks = (await findBlocks(client, [time], { today, fresh: true }))[0];
+  const blocks = (await findBlocks(client, [time], { today, held: true }))[0];
   if (blocks.length) throw new CrmError(409, 'lesson_blocked', `This time is not open any more. Choose another one. ${none}`);
 }
 

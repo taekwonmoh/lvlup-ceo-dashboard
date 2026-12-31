@@ -105,7 +105,7 @@ const clockReader = async (path: string) => {
 };
 const mondayOf = (day: string) => { const at = new Date(day + 'T12:00:00Z'); return new Date(at.getTime() - ((at.getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10); };
 /** The copy of the schedule is a minute old, so the next listing reads again. */
-const aMinuteLater = () => pool.query(`update private_lesson_schedule_copy set read_at = read_at - interval '2 minutes'`);
+const aMinuteLater = () => pool.query(`update private_lesson_schedule_copy set read_at = read_at - interval '2 minutes', tried_at = tried_at - interval '2 minutes'`);
 
 /** Riley's family pays for a lesson with its saved card. $60 and the 3% card fee. */
 async function book(lesson: { id: string }): Promise<string> {
@@ -138,6 +138,7 @@ beforeEach(async () => {
   for (const table of ['private_lesson_moves', 'event_registrations', 'event_orders', 'events', 'class_closures', 'class_sessions', 'class_templates',
     'payment_profile_links', 'payment_profiles', 'public_rate_events', 'event_payment_settings', 'private_lesson_photos', 'private_lesson_settings', 'private_lesson_schedule_copy']) await pool.query(`delete from ${table}`);
   await pool.query(`update private_lesson_instructors set clock_staff_id = null`);
+  await pool.query(`update private_lesson_instructors set location_ids = case when id = $1 then array['waunakee', 'verona'] else array['waunakee'] end where id = any($2::uuid[])`, [ROBIN, [ROBIN, SKY]]);
   await pool.query(`update staff_users set clock_staff_id = null`);
   clock.timeoff = {}; clock.staff = {}; clock.posted = {}; clock.down = false; clock.asked.length = 0;
   setScheduleReader(clockReader);
@@ -209,7 +210,7 @@ test('an instructor changes their own bio, rate and picture, and nobody else\'s'
   const saved = await ask(teacher, 'PATCH', `/v1/private-lessons/desk/instructors/${ROBIN}`, {
     title: 'Instructor', bio: 'I teach forms and sparring.', defaultPriceCents: 7500, defaultDurationMin: 45,
     // Not theirs to change, and not read.
-    displayName: 'Somebody Else', locationIds: ['deforest'], active: false, staffUserId: null,
+    displayName: 'Somebody Else', location_ids: ['deforest'], active: false, staffUserId: null,
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   const row = (await pool.query(`select display_name, bio, default_price_cents, default_duration_min, location_ids, active, staff_user_id is not null as linked from private_lesson_instructors where id = $1`, [ROBIN])).rows[0];
@@ -664,6 +665,59 @@ test('two families move to the same open time at once: one of them gets it', asy
   assert.equal(await taken(a.id) + await taken(b.id), 1, 'the other family still has its own time');
 });
 
+/** Every lesson time counts exactly the sign-ups that are on it. */
+const countsAgree = async () => (await pool.query(
+  `select e.id::text as id, coalesce(e.registered, 0)::int as says, (select count(*)::int from event_registrations r where r.event_id = e.id and r.status = 'registered') as has
+     from events e where e.instructor_id is not null`)).rows.filter(row => row.says !== row.has);
+
+test('a move that lands while a cancel waits: the cancel is refused, and the new time is not left stuck', async () => {
+  const soon = hoursFromNow(3);
+  const lesson = await addLesson({ starts_on: soon.day, ends_on: soon.day, start_time: soon.time, end_time: null });
+  const open = await addLesson({ starts_on: inDays(20), ends_on: inDays(20) });
+  const id = await book(lesson);
+  // Somebody holds the lesson row, as a move does. The cancel has read "it is on this lesson" and waits.
+  const holder = await pool.connect();
+  let res: { status: number; body: any };
+  try {
+    await holder.query('begin');
+    await holder.query(`select 1 from events where id = any($1::uuid[]) order by id for update`, [[lesson.id, open.id]]);
+    const waiting = ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/cancel`, { refund: 'none' });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await holder.query(`update event_registrations set event_id = $2 where id = $1`, [id, open.id]);
+    await holder.query(`update events set registered = 0 where id = $1`, [lesson.id]);
+    await holder.query(`update events set registered = 1 where id = $1`, [open.id]);
+    await holder.query('commit');
+    res = await waiting;
+  } finally { holder.release(); }
+  assert.deepEqual([res.status, res.body.error?.code], [409, 'moved'], JSON.stringify(res.body));
+  assert.deepEqual([(await signUps(open.id)).map(row => row.id), await taken(open.id), await taken(lesson.id)], [[id], 1, 0]);
+  assert.deepEqual(await countsAgree(), []);
+  assert.equal((await tasks()).length, 0);
+});
+
+test('a family moves and cancels the same lesson at once, many times: one of them happens and every count is right', async () => {
+  const outcomes = new Set<string>();
+  for (let round = 0; round < 8; round++) {
+    await pool.query(`delete from private_lesson_moves`); await pool.query(`delete from event_registrations`); await pool.query(`delete from event_orders`); await pool.query(`delete from events`);
+    await clearMoney();
+    const soon = hoursFromNow(3);
+    const lesson = await addLesson({ starts_on: soon.day, ends_on: soon.day, start_time: soon.time, end_time: null });
+    const open = await addLesson({ starts_on: inDays(20), ends_on: inDays(20) });
+    const id = await book(lesson);
+    const [moved, canceled] = await Promise.all(round % 2
+      ? [ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/move`, { toSlotId: open.id }), ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/cancel`, { refund: 'none' })]
+      : [ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/cancel`, { refund: 'none' }), ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/move`, { toSlotId: open.id })].reverse());
+    const what = `${moved.status}/${canceled.status}`;
+    outcomes.add(what);
+    assert.ok(what === '200/409' || what === '409/200', `${what} ${JSON.stringify([moved.body, canceled.body])}`);
+    assert.deepEqual(await countsAgree(), [], what);
+    const status = (await pool.query(`select status, event_id::text as event_id from event_registrations where id = $1`, [id])).rows[0];
+    assert.deepEqual(status, moved.status === 200 ? { status: 'registered', event_id: open.id } : { status: 'cancelled', event_id: lesson.id });
+    // Whichever lost, the open time is bookable again or held by this family: never hidden with nobody on it.
+    assert.equal(await taken(open.id), moved.status === 200 ? 1 : 0);
+  }
+});
+
 test('a lesson that has started cannot be refunded or moved by the family', async () => {
   const past = hoursFromNow(-2);
   const lesson = await addLesson({ starts_on: past.day, ends_on: past.day, start_time: past.time, end_time: null, registered: 1 });
@@ -909,6 +963,8 @@ test('when the schedule cannot be read: whoever was known to be off stays blocke
   assert.equal(view.schedule.shifts, null);
   // It comes back: the new day is known at once.
   clock.down = false;
+  assert.deepEqual((await slots()).map(one => one.id), [open.id], 'a read that failed is not tried again on every page');
+  await aMinuteLater();
   assert.deepEqual((await slots()).map(one => one.id), []);
   assert.equal((await desk(teacher)).body.schedule.failedAt, null);
 });
@@ -924,4 +980,70 @@ test('a schedule that has never been read blocks nobody, and staff are told', as
   setScheduleReader(undefined);
   await pool.query(`delete from private_lesson_schedule_copy`);
   assert.equal((await desk(teacher)).body.schedule.readAt, null);
+});
+
+// ---------------------------------------------------------------------------
+// The schools an instructor takes lessons at
+// ---------------------------------------------------------------------------
+
+test('an instructor turns a school off: open times there are hidden and refused, booked ones stay and are listed, and on again brings them back', async () => {
+  const set = (who: string, locationIds: unknown) => ask(who, 'PATCH', `/v1/private-lessons/desk/instructors/${ROBIN}`, { locationIds });
+  const soon = hoursFromNow(3);
+  const late = await addLesson({ starts_on: soon.day, ends_on: soon.day, start_time: soon.time, end_time: null });
+  const id = await book(late);
+  const there = await addLesson();
+  const booked = await addLesson({ starts_on: inDays(11), ends_on: inDays(11), registered: 1 });
+  const shown = async () => (await slots()).map(one => one.id).filter(one => one !== late.id);
+  assert.deepEqual(await shown(), [there.id]);
+  assert.equal((await set(teacher, ['verona'])).status, 200);
+  assert.deepEqual((await pool.query(`select location_ids from private_lesson_instructors where id = $1`, [ROBIN])).rows[0].location_ids, ['verona']);
+  assert.deepEqual(await shown(), []);
+  assert.deepEqual((await quote(parent, there)).body.error.code, 'lesson_blocked');
+  const card = await saveCard(FAMILY, 'waunakee', '02');
+  gateway.sent.length = 0;
+  assert.deepEqual((await pay(parent, there, { methodId: card, expectedTotalCents: 6180 })).body.error.code, 'lesson_blocked');
+  assert.equal(charges().length, 0);
+  assert.deepEqual((await call(parent, 'GET', `/v1/family/private-lessons/bookings/${id}`)).body.moveTo, []);
+  assert.deepEqual((await ask(parent, 'POST', `/v1/family/private-lessons/bookings/${id}/move`, { toSlotId: there.id })).body.error.code, 'lesson_blocked');
+  const off = await add(teacher, { startTime: '09:00' });
+  assert.deepEqual([off.status, off.body.error.code], [403, 'wrong_school']);
+  assert.match(off.body.error.message, /is not taking lessons at Waunakee\. Turn the school on first\./);
+  assert.equal((await add(teacher, { locationId: 'verona', startTime: '09:00' })).status, 201);
+  const view = (await desk(teacher)).body;
+  assert.deepEqual(view.instructor.locationIds, ['verona']);
+  assert.deepEqual(view.blocked.filter((row: any) => row.id !== late.id).map((row: any) => [row.id, row.state, row.blocks[0]]), [
+    [booked.id, 'booked', 'The instructor is not taking lessons at this school right now.'], [there.id, 'open', 'The instructor is not taking lessons at this school right now.']]);
+  assert.deepEqual([await taken(booked.id), await taken(late.id)], [1, 1], 'booked lessons stay booked');
+  assert.equal((await pool.query(`select count(*)::int as n from events where instructor_id = $1 and cancelled_at is null and location_id = 'waunakee'`, [ROBIN])).rows[0].n, 3, 'nothing was deleted');
+  // On again.
+  assert.equal((await set(teacher, ['verona', 'waunakee'])).status, 200);
+  assert.equal((await shown()).includes(there.id), true);
+  assert.equal((await quote(parent, there)).status, 200);
+});
+
+test('schools: at least one, only the four LVLUP schools, and only by the instructor, an owner, or a lead for their own school', async () => {
+  const set = (who: string, locationIds: unknown, id = ROBIN) => ask(who, 'PATCH', `/v1/private-lessons/desk/instructors/${id}`, { locationIds });
+  const now = async (id = ROBIN) => (await pool.query(`select location_ids from private_lesson_instructors where id = $1`, [id])).rows[0].location_ids;
+  assert.deepEqual((await set(teacher, [])).body.error.code, 'no_school');
+  assert.deepEqual((await set(teacher, 'waunakee')).body.error.code, 'no_school');
+  assert.deepEqual((await set(teacher, ['waunakee', 'goninjaW'])).body.error.code, 'bad_location');
+  assert.equal((await set(otherTeacher, ['waunakee'])).status, 403);
+  assert.equal((await set(frontDesk, ['waunakee'])).status, 403);
+  assert.deepEqual(await now(), ['waunakee', 'verona']);
+  // Their own record: any of the four.
+  assert.equal((await set(teacher, ['deforest', 'eastmad', 'waunakee', 'waunakee'])).status, 200);
+  assert.deepEqual(await now(), ['waunakee', 'eastmad', 'deforest']);
+  // A profile save that says nothing about schools leaves them alone.
+  assert.equal((await ask(teacher, 'PATCH', `/v1/private-lessons/desk/instructors/${ROBIN}`, { title: 'Instructor' })).status, 200);
+  assert.deepEqual(await now(), ['waunakee', 'eastmad', 'deforest']);
+  // A lead of one school: only an instructor who is at that school alone, and no school that is not theirs.
+  assert.equal((await set(veronaLead, ['verona'])).status, 403);
+  assert.equal((await set(owner, ['verona'])).status, 200);
+  assert.deepEqual((await set(veronaLead, ['verona', 'waunakee'])).body.error.code, 'forbidden');
+  assert.equal((await set(veronaLead, ['verona'])).status, 200);
+  assert.equal((await set(owner, ['verona', 'waunakee'])).status, 200);
+  assert.equal((await pool.query(`select count(*)::int as n from audit_log where action = 'private_lesson_profile_changed' and detail ? 'schoolsTo'`)).rows[0].n >= 4, true);
+  await flag(false);
+  assert.deepEqual((await set(teacher, ['waunakee'])).body.error.code, 'lessons_off');
+  assert.deepEqual(await now(), ['waunakee', 'verona']);
 });

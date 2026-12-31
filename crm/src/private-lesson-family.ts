@@ -17,6 +17,7 @@ import { CrmError } from './errors.ts';
 import { cancelFamilyRegistration, type LessonCancelRule } from './event-checkout.ts';
 import { refuseEventOnHold } from './hold-gate.ts';
 import { assertMemberCanRegisterEvent } from './home-school.ts';
+import { readScheduleNow } from './private-lesson-schedule.ts';
 import { assertLessonFree, clockText, findBlocks, lessonAddDays, lessonTimeOf, type LessonTime } from './private-lesson-conflicts.ts';
 import { lessonRuleWords, lessonSettings, lessonStart, lessonTimeWords, lessonsOnline, type LessonSettings } from './private-lesson-rules.ts';
 import { isPrivateLessonRow, isReservedPrivateLesson } from './private-lessons.ts';
@@ -154,6 +155,8 @@ function cancelRule(memberIds: string[], expected: unknown, now: Date): LessonCa
 async function move(pool: SqlPool, actor: Actor, members: Array<{ id: string; locationId: string }>, registrationId: string, toSlotId: string, now: Date): Promise<Answer> {
   const id = assertUuid(registrationId), target = assertUuid(toSlotId);
   const memberIds = members.map(member => member.id);
+  // Time off approved a moment ago counts. Read before the locks are taken.
+  await readScheduleNow(pool, now);
   return withTx(pool, async client => {
     const first = await loadBooked(client, id, memberIds);
     if (!first) throw notFound();

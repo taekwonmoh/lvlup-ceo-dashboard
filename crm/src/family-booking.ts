@@ -110,6 +110,7 @@ import {
   minutesBetween,
   timeOf,
 } from './private-lessons.ts';
+import { readScheduleNow } from './private-lesson-schedule.ts';
 import { assertLessonFree, clockText, findBlocks, lessonTimeOf } from './private-lesson-conflicts.ts';
 import { handleFamilyLessons, isFamilyLessonPath } from './private-lesson-family.ts';
 import { lessonForCheckout, lessonRuleWords, lessonSettings, lessonStart, lessonsOnline } from './private-lesson-rules.ts';
@@ -830,6 +831,7 @@ async function signupEmailOf(pool: SqlPool, followUp: CheckoutDeps['followUp'], 
 
 /** Writes free seats under a lock on the event, so the last spot goes to one family. */
 async function saveEventSeats(pool: SqlPool, eventId: string, members: FamilyMember[], privateLesson: boolean, by: { email: string; followUp?: CheckoutDeps['followUp'] }, lessonOnline = false): Promise<{ out: Map<string, 'registered' | 'waitlisted'>; note: string | null }> {
+  if (lessonOnline) await readScheduleNow(pool);
   return withTx(pool, async client => {
     let left = await lockEventForSignup(client, eventId, privateLesson);
     // A free lesson while the switch is on: still one student, and still nothing in its way.

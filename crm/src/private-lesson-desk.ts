@@ -22,7 +22,7 @@
  */
 import { canSeeLocation, type Actor } from './auth.ts';
 import { chicagoToday } from './dates.ts';
-import { clockLinks, instructorOffDays, offWords, postedShifts, scheduleCopy } from './private-lesson-schedule.ts';
+import { clockLinks, instructorOffDays, offWords, postedShifts, readScheduleNow, scheduleCopy } from './private-lesson-schedule.ts';
 import { CrmError } from './errors.ts';
 import { normalizeMime, processImage } from './photo-bytes.ts';
 import {
@@ -228,32 +228,43 @@ async function saveProfile(pool: SqlPool, actor: Actor, id: string, body: Record
       if (cents != null && (!Number.isInteger(cents) || cents < 0 || cents > 100000)) throw new CrmError(400, 'bad_price', 'Enter a rate from $0 to $1,000.');
       next.price = cents;
     }
+    // The schools the instructor takes lessons at. Times at a school that is turned off are kept and only hidden.
+    let schools = instructor.locationIds;
+    if (body.locationIds !== undefined) {
+      const asked = Array.isArray(body.locationIds) ? [...new Set(body.locationIds.map(String))] : [];
+      if (asked.some(school => !SCHOOLS.has(school))) throw new CrmError(400, 'bad_location', 'Choose from Waunakee, East Madison, DeForest and Verona.');
+      if (!asked.length) throw new CrmError(400, 'no_school', 'Keep at least one school. Nothing was changed.');
+      // A school lead adds only a school of their own. The instructor, and an owner, choose any of the four.
+      const added = asked.filter(school => !instructor.locationIds.includes(school));
+      if (as === 'manager' && !isOwnerActor(actor) && added.some(school => !canSeeLocation(actor, school))) {
+        throw new CrmError(403, 'forbidden', 'You can only add a school that is on your login.');
+      }
+      schools = [...SCHOOLS].filter(school => asked.includes(school));
+    }
     if (body.defaultDurationMin !== undefined) {
       const mins = Number(body.defaultDurationMin);
       if (!Number.isInteger(mins) || mins < 15 || mins > 180 || mins % 5) throw new CrmError(400, 'bad_duration', 'A lesson is 15 to 180 minutes, in steps of 5.');
       next.length = mins;
     }
     await client.query(
-      `update private_lesson_instructors set title = $2, bio = $3, default_price_cents = $4, default_duration_min = $5, updated_at = now() where id = $1`,
-      [instructor.id, next.title, next.bio, next.price, next.length]);
+      `update private_lesson_instructors set title = $2, bio = $3, default_price_cents = $4, default_duration_min = $5, location_ids = $6, updated_at = now() where id = $1`,
+      [instructor.id, next.title, next.bio, next.price, next.length, schools]);
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'private_lesson_profile_changed', 'private_lesson_instructor', $2, $3::jsonb)`,
-      [actor.email, instructor.id, JSON.stringify({ as, rateFrom: instructor.defaultPriceCents, rateTo: next.price, lengthFrom: instructor.defaultDurationMin, lengthTo: next.length })]);
+      [actor.email, instructor.id, JSON.stringify({ as, rateFrom: instructor.defaultPriceCents, rateTo: next.price, lengthFrom: instructor.defaultDurationMin, lengthTo: next.length, schoolsFrom: instructor.locationIds, schoolsTo: schools })]);
     return { saved: true };
   });
 }
 
 /** A manager says who the instructor is on the staff schedule, or takes that back. Nothing is written to the schedule. */
 async function saveClock(pool: SqlPool, actor: Actor, id: string, body: Record<string, unknown>, now: Date) {
+  const picked = body.clockStaffId == null || body.clockStaffId === '' ? null : String(body.clockStaffId);
+  const people = picked && await lessonsOnline(pool) ? (await readScheduleNow(pool, now)).staff : [];
   return withTx(pool, async client => {
     await assertOn(client);
     const instructor = await loadInstructor(client, id, true);
     if (!managesInstructor(actor, instructor.locationIds)) throw new CrmError(403, 'forbidden', 'Only an owner or the school lead chooses this.');
-    const picked = body.clockStaffId == null || body.clockStaffId === '' ? null : String(body.clockStaffId);
-    if (picked) {
-      const copy = await scheduleCopy(client, { fresh: true, now });
-      if (!copy.staff.some(one => one.id === picked)) throw new CrmError(400, 'not_on_schedule', 'That person is not on the staff schedule. Nothing was changed.');
-    }
+    if (picked && !people.some(one => one.id === picked)) throw new CrmError(400, 'not_on_schedule', 'That person is not on the staff schedule. Nothing was changed.');
     await client.query(`update private_lesson_instructors set clock_staff_id = $2, updated_at = now() where id = $1`, [instructor.id, picked]);
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, detail) values ($1, 'private_lesson_clock_linked', 'private_lesson_instructor', $2, $3::jsonb)`,
@@ -319,13 +330,15 @@ async function addSlots(pool: SqlPool, actor: Actor, body: Record<string, unknow
   if (start == null) throw new CrmError(400, 'bad_time', 'Choose a start time.');
   if (!Number.isInteger(weeks) || weeks < 1 || weeks > MAX_WEEKS) throw new CrmError(400, 'bad_weeks', `Repeat for 1 to ${MAX_WEEKS} weeks.`);
   if (!SCHOOLS.has(locationId)) throw new CrmError(400, 'bad_location', 'Choose a LVLUP school.');
+  // Time off approved a moment ago counts. Read before the locks are taken.
+  if (await lessonsOnline(pool)) await readScheduleNow(pool, now);
   return withTx(pool, async client => {
     await assertOn(client);
     // Locked, so two tabs cannot add the same time twice.
     const instructor = await loadInstructor(client, String(body.instructorId ?? ''), true);
     const as = await assertMayEdit(client, actor, instructor);
     if (!instructor.active) throw new CrmError(409, 'not_listed', 'This instructor is not listed for private lessons. A manager can turn the listing on.');
-    if (!instructor.locationIds.includes(locationId)) throw new CrmError(403, 'wrong_school', `${instructor.displayName} is not listed at ${SCHOOL_NAMES[locationId]}. A manager can add the school.`);
+    if (!instructor.locationIds.includes(locationId)) throw new CrmError(403, 'wrong_school', `${instructor.displayName} is not taking lessons at ${SCHOOL_NAMES[locationId]}. Turn the school on first.`);
     const length = body.durationMin == null || body.durationMin === '' ? instructor.defaultDurationMin : Number(body.durationMin);
     if (!Number.isInteger(length) || length < 15 || length > 180 || length % 5) throw new CrmError(400, 'bad_duration', 'A lesson is 15 to 180 minutes, in steps of 5.');
     if (start < EARLIEST || start + length > LATEST) throw new CrmError(400, 'bad_time', 'Lessons are between 5:00 AM and 10:00 PM.');
@@ -334,7 +347,7 @@ async function addSlots(pool: SqlPool, actor: Actor, body: Record<string, unknow
     const times: LessonTime[] = Array.from({ length: weeks }, (_, n) => ({ id: null, instructorId: instructor.id, hostId: locationId, day: lessonAddDays(day, n * 7), start, end: start + length }));
     if (lessonStart(times[0]).getTime() <= now.getTime()) throw new CrmError(400, 'bad_day', 'That time has passed. Choose a later one.');
     if (times[0].day > lessonAddDays(today, DAYS_AHEAD)) throw new CrmError(400, 'bad_day', `Add lessons up to ${DAYS_AHEAD} days ahead.`);
-    const blocks = await findBlocks(client, times, { adding: true, today, fresh: true });
+    const blocks = await findBlocks(client, times, { adding: true, today, held: true });
     const added: Array<{ id: string; day: string }> = [];
     const skipped: Array<{ day: string; why: string }> = [];
     for (const [index, time] of times.entries()) {
