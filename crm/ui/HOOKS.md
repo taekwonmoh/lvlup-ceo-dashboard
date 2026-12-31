@@ -217,3 +217,18 @@ The price sheet, at `#prices`, on both sides. In no menu and never asked for unt
 | `reset()` | Another person signed in. |
 
 `ctx` is `priceCtx()` in `staff.js`: `esc, api, render, live, scope(), schools()`.
+
+## window.CrmBadges (achievements.js), acts `bg-`, and window.CrmBadgeArt (badge-art.js)
+
+Badges (LVLUP achievements), at `#badges`, in the LVLUP menu only. In no menu and never asked for until `CrmTools.flag('achievements')` is true. Everything comes from `/v1/achievements` (`src/achievements.ts`, and `docs/crm/ACHIEVEMENTS.md`): the badge list with names and words, one student's badges, the rewards to hand out, and what this login may do (`canAward`, `canSetRewards`). The page works out nothing. Nothing on it charges, discounts or sends.
+
+| Call | When |
+|---|---|
+| `on()` | The switch is on. `tabAllowed('badges')` in `staff.js` reads it. |
+| `page(ctx)` | The page: Students (find one, give or take back a character badge), Rewards (to hand out, handed out), All badges (owners write what a badge comes with). |
+| `handle(act, el, ctx)` | Every tap. The search box listens for typing by itself and redraws only the list under it. |
+| `reset()` | Another person signed in. |
+
+`ctx` is `priceCtx()` in `staff.js`: `esc, api, render, live, scope()`.
+
+`CrmBadgeArt.svg(key, size)` draws one badge as an SVG string. An unknown key draws a plain medal. The block between `BADGE-ART-CORE-START` and `BADGE-ART-CORE-END` is the same text as in lvlupma-website `members/crm-preview/portal-badge-art.js`. `test/achievements-ui.test.ts` here and `portal-achievements.test.js` there check it against the same fingerprint, so change both files and both fingerprints together.

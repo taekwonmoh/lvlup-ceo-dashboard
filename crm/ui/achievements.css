@@ -1,0 +1,54 @@
+/* The staff Badges page. White, blue only for accents, the system font. One column on a phone, two on an iPad. */
+.bg-page { max-width: 980px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif; color: var(--fg, #111827); }
+.bg-head h1 { margin: 0 0 2px; }
+.bg-sub { margin: 0 0 12px; color: var(--muted, #6b7280); }
+.bg-fine { margin: 10px 2px 0; color: var(--muted, #6b7280); font-size: .88rem; }
+.bg-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+.bg-tabs .chip { min-height: 44px; }
+body[data-app="staff"] .bg-page .bg-card, .bg-card { margin: 0 0 12px; padding: 16px; background: #fff; border: 1px solid var(--line, #e5e7eb); border-radius: 14px; box-shadow: none; }
+.bg-card h3 { margin: 0 0 10px; font-size: 1rem; font-weight: 700; }
+.bg-said { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: #dcfce7; color: #14532d; font-weight: 600; }
+.bg-find label, .bg-form label, .bg-set label { display: block; margin-bottom: 6px; font-weight: 600; font-size: .92rem; }
+.bg-find input, .bg-form input, .bg-form textarea, .bg-set input:not([type="checkbox"]) { box-sizing: border-box; width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--line, #d1d5db); border-radius: 10px; background: #fff; font: inherit; }
+.bg-results { margin-top: 10px; }
+.bg-found { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 12px; border: 0; border-top: 1px solid var(--line, #e5e7eb); background: none; text-align: left; font: inherit; cursor: pointer; }
+.bg-found:hover, .bg-found:focus-visible { background: var(--accent-soft, #eef3ff); }
+.bg-found span { color: var(--muted, #6b7280); font-size: .9rem; }
+.bg-page .bg-who h2 { margin: 6px 0 2px; font-size: 1.5rem; font-weight: 700; }
+.bg-who .textbtn { min-height: 44px; padding: 0; color: var(--accent, #0058f8); }
+.bg-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.bg-pick { display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 150px; padding: 12px 8px; border: 2px solid var(--line, #e5e7eb); border-radius: 14px; background: #fff; text-align: center; font: inherit; cursor: pointer; }
+.bg-pick strong { font-size: 1rem; }
+.bg-pick span { color: var(--muted, #6b7280); font-size: .82rem; line-height: 1.3; }
+.bg-pick.on { border-color: var(--accent, #0058f8); background: var(--accent-soft, #eef3ff); }
+.bg-pick:disabled { cursor: default; opacity: .55; }
+.bg-pick:disabled .badge-art { filter: grayscale(1); }
+.bg-form { margin-top: 14px; }
+.bg-form .btn { margin-top: 10px; min-height: 48px; border-radius: 10px; }
+.bg-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line, #e5e7eb); }
+.bg-card h3 + .bg-row { border-top: 0; padding-top: 2px; }
+.bg-row > .badge-art { flex: none; }
+.bg-what { flex: 1; min-width: 0; }
+.bg-what strong { display: block; }
+.bg-what > span { display: block; color: var(--muted, #6b7280); font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; }
+.bg-what em { display: block; margin-top: 4px; color: #1e3a8a; }
+.bg-row > .textbtn { flex: none; min-height: 44px; color: var(--muted, #6b7280); }
+.bg-next > .badge-art { filter: grayscale(1); opacity: .45; }
+.bg-bar { height: 8px; margin-top: 6px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+.bg-bar i { display: block; height: 100%; border-radius: 999px; background: var(--accent, #0058f8); }
+.bg-what > span.bg-gift, .bg-gift { display: inline-block; margin-top: 6px; padding: 2px 10px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: .84rem; font-weight: 700; }
+.bg-what > span.bg-gift.done, .bg-gift.done { background: #dcfce7; color: #166534; }
+.bg-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bg-row > .bg-acts { flex: none; flex-direction: column; align-items: stretch; }
+.bg-acts .btn, .bg-acts .textbtn { min-height: 44px; }
+.bg-set { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 10px; align-items: end; }
+.bg-set label { margin: 0; color: var(--muted, #6b7280); font-size: .82rem; }
+.bg-set .bg-on { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--fg, #111827); font-size: 1rem; }
+.bg-set .bg-on input { width: 22px; height: 22px; }
+.bg-set .btn { min-height: 44px; }
+@media (min-width: 720px) {
+  .bg-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  .bg-cols .bg-card { margin: 0; }
+  .bg-picks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bg-set { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto auto; }
+}
