@@ -7,6 +7,7 @@ Staff CRM, **Messages**. Shows every text and email in and out, by school, and l
 - **Unread**: shared by everyone at the school. Opening a conversation marks it read.
 - **No school yet**: the sender is not on file. Owners see it and choose a school. Later messages follow.
 - Replies follow the same rules as other staff messages: quiet hours, opt-outs, and the delivery switches.
+- **Send anyway**: a text reply is refused from 9 PM to 8 AM. An owner sees **Send anyway** after that refusal, only for a number that texted that school in the last 24 hours and has not opted out. A second press on the page, which names who gets it, sends that one text now. The server checks the login and the last text again on that call (`afterHours: true` on the reply). Opt-outs, the delivery switches and test mode still apply. New Message, lists, events, automations and scheduled sends are never affected. The audit log (`staff_message_after_hours`) and the send log row (`afterHours`) keep who did it.
 
 Migration `169_message_center.sql` must run before the API that uses it is deployed.
 

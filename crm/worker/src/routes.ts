@@ -736,8 +736,11 @@ async function actorFrom(
   return verifyFirebase(token);
 }
 
-/** Refusals of the staff split payment routes that say what to do next: whom to pick, or the first day that works. */
-const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here', 'same_address', 'choose_address', 'payment_waiting', 'whole_or_share']);
+/**
+ * Refusals of the staff split payment routes that say what to do next: whom to pick, or the first day that works.
+ * `quiet_hours` carries only `sendAnyway`, for the one reply an owner may send after hours (conversations.ts).
+ */
+const SHOWN_DETAILS = new Set(['choose_payer', 'too_early', 'whose_card', 'already_here', 'same_address', 'choose_address', 'payment_waiting', 'whole_or_share', 'quiet_hours']);
 
 export async function dispatchCrm(input: {
   method: string;

@@ -7,6 +7,7 @@
  * rewrites every recipient to the redirect inbox or number, which must also be
  * on that list. Everyone else is dropped and logged.
  * Member SMS during quiet hours (21:00–08:00 America/Chicago) is deferred.
+ * The one exception is `afterHoursBy` on a single request: one staff reply an owner chose to send now.
  * Staff sign-in codes skip opt-out and quiet hours. Nothing here charges a card.
  */
 import { createHash } from 'node:crypto';
@@ -79,6 +80,13 @@ export type OutboundRequest = {
   sendOnce?: boolean;
   /** Written on the log instead of the start of the message, when that would hold a private link. */
   previewNote?: string;
+  /**
+   * The owner login that chose to send this one staff text during quiet hours. Only the reply route of
+   * conversations.ts sets it, after it checked the login and that the number wrote in the last day.
+   * It skips the quiet-hours wait for this request only, and is kept on the log row. Every other
+   * check here still runs. It does nothing for any other kind of message, or for email.
+   */
+  afterHoursBy?: string;
   now?: Date;
 };
 
@@ -373,6 +381,9 @@ export async function deliverOutbound(
     ...(req.recordNote || {}),
   };
   const now = req.now || new Date();
+  const quiet = req.channel === 'sms' && req.kind !== 'staff_2fa' && inQuietHours(now, env);
+  const afterHoursBy = quiet && req.kind === 'broadcast' ? String(req.afterHoursBy || '').trim() : '';
+  if (afterHoursBy && record) Object.assign(record, { afterHours: afterHoursBy });
   const smsSid = req.channel === 'sms' ? smsIdentityForSchool(env, req.locationId).messagingServiceSid : '';
   if (req.channel === 'sms' && !smsSid) {
     const ok = await writeLog(deps.log, baseEntry(req, 'failed', 'sms_sender_unset', { preview, originalMasked: plan.originalMasked }));
@@ -380,7 +391,7 @@ export async function deliverOutbound(
     return result(req, 'failed', 'sms_sender_unset');
   }
 
-  if (req.channel === 'sms' && req.kind !== 'staff_2fa' && inQuietHours(now, env)) {
+  if (quiet && !afterHoursBy) {
     const notBefore = quietUntil(now, env).toISOString();
     const ok = await writeLog(deps.log, baseEntry(req, 'deferred', 'quiet_hours', {
       notBefore,
