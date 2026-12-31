@@ -115,6 +115,7 @@ test('a finger holds a shift and moves it on an iPad, and a quick swipe only scr
 test('copy last week: somebody else copied while the box was open', { skip }, async () => {
   await open('#staff-schedule');
   await b.tap('[data-set="week"][data-value="2027-01-18"]');
+  await b.until(`/Jan 18/.test(document.querySelector('.sft-week').innerText)`);
   await b.press('Copy last week');
   assert.doesNotMatch(await b.text('.sft-panel'), /already has/);
   const page = classic(await b.tree(), NOW);
