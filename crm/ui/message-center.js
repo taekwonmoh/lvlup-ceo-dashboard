@@ -156,7 +156,7 @@
     var same = before && before.key === t.to;
     st.open = {
       id: who.id, key: t.to, who: who, messages: t.messages, error: '', draft: t.draft,
-      sendKey: same ? before.sendKey : '', sendId: same ? before.sendId : '', find: same ? before.find : null, newsAsk: same ? before.newsAsk : false,
+      sendKey: same ? before.sendKey : '', sendId: same ? before.sendId : '', find: same ? before.find : null, newsAsk: same ? before.newsAsk : false, late: same ? before.late : null,
     };
   }
 
@@ -484,18 +484,29 @@
       return top + '<p class="compose-warn">' + (sms ? 'This phone opted out of texts by replying STOP. We can text again after they reply START.' : who.bounced ? 'This email address does not work. Ask the family for a new one.' : 'This email unsubscribed, so we cannot email it.') + '</p>';
     }
     var on = who.deliveryOn && ctx.canSend(who.channel);
+    // After hours: the server refused the text and said this login may send it anyway. Two presses, both here.
+    var late = sms && on && st.open && st.open.late && st.open.late.address === who.address ? st.open.late : null;
+    var whom = (who.name ? who.name + ' at ' : '') + show(who.address);
+    var lateHtml = !late ? '' : '<div class="compose-warn mc-late" role="group" aria-label="Send after hours">' + (late.ask
+      ? '<p><strong>Send this text now to ' + esc(whom) + '?</strong> It is after hours. Their phone gets it right away, and only this one text goes out.</p>' +
+        '<button type="button" class="big primary" data-act="mc-late-send"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : 'Yes, send it now') + '</button> ' +
+        '<button type="button" class="big" data-act="mc-late-cancel"' + (st.busy ? ' disabled' : '') + '>Do not send</button>'
+      : '<p>It is after hours, so this text was not sent. ' + esc(whom) + ' texted us in the last day, so you can still answer now.</p>' +
+        '<button type="button" class="big" data-act="mc-late-ask">Send anyway</button>') + '</div>';
     return top + '<div class="family-compose"><label>Reply by ' + (sms ? 'text' : 'email') + '<textarea id="staff-draft"' + (sms ? '' : ' data-pictures="open-' + st.open.draft + '"') + ' maxlength="' + sendMax(who.channel) + '">' + esc(ctx.ui.draft || '') + '</textarea></label>' +
       ctx.tools('staff-draft') +
       '<button type="button" class="big primary" data-act="mc-send"' + (!on || st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sending…' : (sms ? 'Send text' : 'Send email')) + '</button>' +
-      '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p></div>';
+      '<p class="meta">' + (on ? 'Goes right away to ' + esc(show(who.address)) + ' only.' : (sms ? 'Texting' : 'Email') + ' is turned off on the live CRM. Nothing can be sent.') + '</p>' + lateHtml + '</div>';
   }
 
   /* ---- clicks ---- */
 
-  function send(ctx) {
+  /** `anyway` is the second press of Send anyway: the same words, sent after hours. Only an owner's is accepted. */
+  function send(ctx, anyway) {
     var st = state(ctx.ui);
     var current = st.open;
     if (!current || !current.who || st.busy) return;
+    var late = current.late;
     var box = root.document.getElementById('staff-draft');
     if (box) ctx.ui.draft = box.value;
     var text = String(ctx.ui.draft || '').trim();
@@ -503,13 +514,22 @@
     if (root.CrmEmailPictures && root.CrmEmailPictures.busy()) { ctx.toast('bad', root.CrmEmailPictures.WAIT); return; }
     // The same words keep the same id, so pressing send again after a lost answer cannot send twice.
     if (current.sendKey !== text) { current.sendKey = text; current.sendId = root.CrmMessageSend.newId(); }
+    // The offer was for those words to that number. Anything else starts over with a normal send.
+    anyway = !!(anyway && late && late.ask && late.text === text && late.address === current.who.address && current.who.channel === 'sms');
+    current.late = anyway ? late : null;
     st.busy = true;
     ctx.ui.holdScroll = true;
     ctx.render();
-    ctx.api('/v1/messages/conversations/' + encodeURIComponent(current.id) + '/reply', { method: 'POST', body: { body: text, sendId: current.sendId } }).then(function (res) {
+    ctx.api('/v1/messages/conversations/' + encodeURIComponent(current.id) + '/reply', { method: 'POST', body: anyway ? { body: text, sendId: current.sendId, afterHours: true } : { body: text, sendId: current.sendId } }).then(function (res) {
       st.busy = false;
       ctx.ui.holdScroll = true;
+      current.late = null;
       if (!res.ok) {
+        var error = res.body && res.body.error;
+        // Only the server offers this, and only to an owner for a number that texted in the last day.
+        if (!anyway && error && error.code === 'quiet_hours' && error.details && error.details.sendAnyway === true && current.who.channel === 'sms') {
+          current.late = { address: current.who.address, text: text, ask: false };
+        }
         ctx.toast('bad', root.CrmMessageSend.errorText(res) + (res.offline ? ' Press send again. They will not get it twice.' : ''));
         return;
       }
@@ -561,6 +581,11 @@
     else if (act === 'mc-news-on') setNews(ctx, true);
     else if (act === 'mc-news-ask' || act === 'mc-news-no') { if (st.open) st.open.newsAsk = act === 'mc-news-ask'; draw(ctx); }
     else if (act === 'mc-send') send(ctx);
+    else if (act === 'mc-late-ask' || act === 'mc-late-cancel') {
+      if (st.open && st.open.late) { if (act === 'mc-late-ask') st.open.late.ask = true; else st.open.late = null; }
+      draw(ctx);
+    }
+    else if (act === 'mc-late-send') { if (st.open && st.open.late && st.open.late.ask) send(ctx, true); }
     else if (act === 'mc-assign-save') assign(ctx);
     else if (act === 'mc-who-find') whoFind(ctx);
     else if (act === 'mc-who-pick') whoPick(ctx, el);
