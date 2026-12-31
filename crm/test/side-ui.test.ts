@@ -428,7 +428,7 @@ test('Parties follows the location at the top, so times are never added at anoth
 
 test('Settings on the Go Ninja side has nothing about holds or canceling, and Both still has all of it', async () => {
   const FORM = { limitFutureBooking: false, daysInAdvance: 14, bookingCutoffMinutes: 120, allowBookAfterStart: false, allowMemberCancel: true, cancelNoticeMinutes: 1440, requireCardOnFile: true, blockWhenOverdue: true, familiesSeeWhoBooked: true };
-  const settings = { status: 200, body: { locationId: 'goninjaW', sections: { info: { values: { name: 'Go Ninja Waunakee' }, version: 'i1' }, booking: { values: FORM, version: 'b1', notes: [] }, memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, version: 'm1', goNinja: true } }, status: { connections: [] }, can: {} } };
+  const settings = { status: 200, body: { locationId: 'goninjaW', sections: { info: { values: { name: 'Go Ninja Waunakee' }, version: 'i1' }, booking: { values: FORM, version: 'b1', notes: [] }, memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, version: 'm1', goNinja: true } }, status: { connections: [] }, can: {} } };
   const WORDS = /\bhold|cancel|Holds/i;
   const open = async (S: any, saved: Record<string, string>) => { S.replies['/v1/settings/goninjaW'] = settings; return boot('#settings', S, saved); };
   const page = async (at: any, id: string) => { at.desk.click('set-page', { 'data-id': id }); await at.desk.settle(); return at.html().slice(at.html().indexOf('<h1>Settings')); };

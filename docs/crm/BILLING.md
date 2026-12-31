@@ -131,7 +131,7 @@ All of these must be true:
 
 Rows that fail the last four are blocked and listed. They are not drafted. The charge does not look up a CIM profile by GymDesk member id.
 
-`pending_cancel` still drafts through the effective date. A period that starts on or after that date is not created. The effective date is `earliest_completion_on` (received + 30 calendar days) or a later staff-chosen date, never an earlier one. `billingDecision` uses `cancelEffectiveOn` when a schedule exists, and `cancelReceivedOn` otherwise.
+`pending_cancel` on a flex or monthly membership does not draft again. The last day is the end of the period already paid for. The next bill is cleared. There is no partial refund. `billingDecision` uses `cancelEffectiveOn` when a schedule exists, and `cancelReceivedOn` otherwise.
 
 ## Proration
 
@@ -159,7 +159,7 @@ A hold cannot be retroactive. The API rejects `start_on` before today for a new 
 
 Staff, or an approved request, can set a future cancel date. The schedule can be moved later or undone until the effective date. On that date, execute sets the membership to `cancelled` and clears `next_bill_on`. It does not create an invoice. The unpublished prorated final charge stays off (`HOLD_CANCEL_PRORATE_FINAL` is `0`); turning that flag on only marks the charge deferred.
 
-The notice policy defaults are 30 calendar days from the written request, and days already spent on hold are recorded without lengthening the clock. `HOLD_CANCEL_NOTICE_ANCHOR=approval` counts from the staff decision instead. `HOLD_CANCEL_HOLD_DAYS_EXTEND=1` adds those prior hold days. Both stay at the safer defaults until Mike decides.
+Flex and monthly memberships need no notice. `HOLD_CANCEL_NOTICE_DAYS` defaults to 0. Days already spent on hold are recorded and do not add a notice clock. Prepaid and other non-monthly plans keep the date staff already set.
 
 The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. The CRM path stores the request for staff to approve or deny. Approving a cancel creates the schedule above. Approving a hold writes an approved `holds` row for the requested dates, which is what pauses those drafts. A requested or denied row does not.
 

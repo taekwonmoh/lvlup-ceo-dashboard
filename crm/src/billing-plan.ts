@@ -509,7 +509,7 @@ export const replacesSql = (a: string, b: string) => `(${a}.id <> ${b}.id and ${
 const SCHEDULE_SQL = `
   select s.id::text as id, s.location_id, s.gymdesk_member_id, s.source, s.membership_id::text as membership_id, s.plan_name,
          s.amount_cents, s.billing_cadence, s.discount_bps, s.payment_method_type, s.schedule_status, s.merchant_location_id,
-         s.gymdesk_next_bill_on::text as gymdesk_next_bill_on, s.crm_next_bill_on::text as crm_next_bill_on,
+         s.gymdesk_next_bill_on::text as gymdesk_next_bill_on, s.crm_next_bill_on::text as crm_next_bill_on, s.crm_date_owned,
          greatest(s.paid_through_on, ms.paid_through_on)::text as paid_through_on, s.crm_billed_through_on::text as billed_through_on,
          s.rate_2027_cents, s.rate_effective_on::text as rate_effective_on,
          ms.status::text as membership_status, ms.family_id::text as family_id, ms.started_on::text as started_on, ms.ends_on::text as ends_on,
@@ -541,7 +541,9 @@ const SCHEDULE_SQL = `
        where mm.membership_id = ms.id) kid on true`;
 
 function scheduleRow(row: Record<string, unknown>): ScheduleRow {
-  const dueOn = dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
+  const dueOn = row.crm_date_owned && !asDay(row.crm_next_bill_on)
+    ? null
+    : dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
   const saved = int(row.anchor_day);
   const seen = asDay(row.gymdesk_next_bill_on) || dueOn;
   return {

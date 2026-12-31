@@ -15,6 +15,7 @@ import { inclusiveDays } from './hold-proration.ts';
 import type { Sql } from './query.ts';
 import { loadSplits, movedDates } from './split-terms.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
+import { applyCurrentRateOnRejoin } from './cancel-policy.ts';
 
 /** Move a schedule to a new bill date, and mark the date as the CRM's so an import leaves it alone. */
 export async function setBillDate(client: Sql, input: {
@@ -648,6 +649,7 @@ export async function restartMembership(client: Sql, input: { membershipId: stri
     [input.membershipId],
   )).rows[0];
   if (!row) return null;
+  await applyCurrentRateOnRejoin(client, input.membershipId);
   await askAboutBothAgain(client, input.membershipId, String(row.location_id));
   const schedule = (await client.query(
     `select id::text as id, billing_cadence, gymdesk_next_bill_on::text as gymdesk_next_bill_on

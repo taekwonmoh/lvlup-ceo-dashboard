@@ -59,12 +59,12 @@
   function profileHtml(cancel, esc, step) {
     if (!cancel || cancel.status !== 'scheduled') {
       return '<h2>Cancellation</h2><div class="card"><p>No cancellation is scheduled.</p>' +
-        '<p class="meta">A cancellation needs the school’s full notice, counted from the written request. Billing stops on the effective date.</p></div>';
+        '<p class="meta">You can cancel anytime. The membership stays active through the last day already paid. If they rejoin later, they join at the current rate.</p></div>';
     }
     return '<h2>Cancellation</h2><div class="card"><div class="split"><div><strong>Cancels ' + esc(cancel.effectiveOn) + '</strong>' +
       '<span class="meta">' + esc(schoolName(cancel.locationId)) + ' · notice from ' + esc(cancel.receivedOn || '') + '</span></div>' +
       '<span class="badge">Scheduled</span></div>' +
-      '<p class="meta">Billing stops on ' + esc(cancel.effectiveOn) + '. Earliest allowed date is ' + esc(cancel.earliestOn || '') + '. Nothing is charged here.</p>' + (step || '') + '</div>';
+      '<p class="meta">You can cancel anytime. Stays active through the day before ' + esc(cancel.effectiveOn) + '. No further bill. If they rejoin later, they join at the current rate.</p>' + (step || '') + '</div>';
   }
 
   function pageHtml(input) {
@@ -90,7 +90,7 @@
         '<span class="badge">' + esc(row.status || 'pending') + '</span></div>' + actions + '</div>';
     }).join('') : '<p class="quiet">The approval queue is empty.</p>';
     return '<h1>Cancels</h1>' +
-      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Notice is counted from the written request. Each school’s notice is in Settings, Memberships. Nothing is charged here.</p>' +
+      '<p class="lede">Upcoming cancellations and the hold/cancel queue. Flex and monthly memberships need no notice. The last day is the end of the period already paid. Nothing is charged here.</p>' +
       '<h2>Upcoming</h2>' + upcomingHtml +
       '<h2>Approval queue</h2>' + queueHtml;
   }

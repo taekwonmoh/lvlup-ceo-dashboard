@@ -1,12 +1,12 @@
 /**
  * Future-dated cancellations and the hold/cancel approval queue.
  *
- * A scheduled cancel honors a notice policy (default: 30 calendar days from the
- * written request, America/Chicago). Staff can move the date later or undo it
- * before it takes effect. Drafts on or after the effective date are not created.
- * Execute sets the membership to cancelled and clears next_bill_on. It does not
- * create a notice-tuition invoice: the unpublished prorated final charge stays
- * off unless the policy flag is on, and even then no invoice is written.
+ * A scheduled cancel for flex and monthly memberships needs no notice. The last
+ * day is the end of the period already paid for. Staff can move the date later
+ * or undo it before it takes effect. Drafts on or after the effective date are
+ * not created, and the next bill is cleared so nothing further is charged.
+ * Execute sets the membership to cancelled. It does not create a notice-tuition
+ * invoice and it does not refund unused days.
  *
  * The public hold/cancel form keeps writing Firebase until
  * HOLD_CANCEL_CRM_ENABLED is the exact string '1'. While the flag is off every
@@ -25,10 +25,11 @@ import { dropIntroCredit } from './intro-credit.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits, cancelNoticeDays } from './school-settings-read.ts';
+import { clearNextBill, markRateNotKept, membershipCancelDates, restoreNextBill, restoreRateKept } from './cancel-policy.ts';
 
 export type HoldCancelEnv = {
   HOLD_CANCEL_CRM_ENABLED?: string;
-  /** Whole days. Anything other than 0–365 falls back to 30. */
+  /** Whole days. Anything other than 0–365 falls back to 0. */
   HOLD_CANCEL_NOTICE_DAYS?: string;
   /** 'approval' counts from the staff decision. Anything else counts from the request. */
   HOLD_CANCEL_NOTICE_ANCHOR?: string;
@@ -45,9 +46,9 @@ export type NoticePolicy = {
   prorateFinalCharge: boolean;
 };
 
-/** Safest reading of the written rule. See the open questions in the pull request. */
+/** Flex and monthly: cancel anytime. Notice days stay 0. */
 export const DEFAULT_NOTICE_POLICY: NoticePolicy = {
-  noticeDays: 30,
+  noticeDays: 0,
   anchor: 'request',
   holdDaysExtendNotice: false,
   prorateFinalCharge: false,
@@ -257,6 +258,8 @@ type ScheduledRow = {
   prior_hold_days: number;
   resume_status: string | null;
   prior_ends_on: string | null;
+  prior_next_bill_on?: string | null;
+  prior_schedule_next_bill_on?: string | null;
   source: string;
   request_id: string | null;
 };
@@ -346,7 +349,9 @@ async function loadOpen(client: Sql, membershipId: string): Promise<ScheduledRow
             received_on::text as received_on, earliest_completion_on::text as earliest_completion_on,
             effective_on::text as effective_on, status, reason, notice_days, notice_anchor,
             prorate_final, prior_hold_days, resume_status, prior_ends_on::text as prior_ends_on,
-            source, request_id::text as request_id
+            source, request_id::text as request_id,
+            prior_next_bill_on::text as prior_next_bill_on,
+            prior_schedule_next_bill_on::text as prior_schedule_next_bill_on
        from scheduled_cancellations
       where membership_id = $1 and status = 'scheduled'`,
     [membershipId],
@@ -399,8 +404,10 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
     priorHoldDays: prior,
     policy,
   });
-  if (input.effectiveOn < notice.earliestOn) {
-    throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
+  const dates = await membershipCancelDates(client, membership.id, input.today);
+  const earliestOn = dates.flexOrMonthly && dates.effectiveOn > notice.earliestOn ? dates.effectiveOn : notice.earliestOn;
+  if (input.effectiveOn < earliestOn) {
+    throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
   }
   const reason = cleanText(input.reason, 'reason', 500, false);
   const endsOn = endsOnForCancel(input.effectiveOn, membership.ends_on);
@@ -418,7 +425,7 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
       membership.id,
       membership.location_id,
       input.receivedOn,
-      notice.earliestOn,
+      earliestOn,
       input.effectiveOn,
       reason || null,
       policy.noticeDays,
@@ -439,13 +446,21 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
     [membership.id, endsOn],
   );
   const id = String(inserted.rows[0].id);
+  if (dates.flexOrMonthly) {
+    const cleared = await clearNextBill(client, membership.id);
+    await client.query(
+      `update scheduled_cancellations set prior_next_bill_on = $2::date, prior_schedule_next_bill_on = $3::date where id = $1`,
+      [id, cleared.nextBillOn, cleared.scheduleNextBillOn],
+    );
+    await markRateNotKept(client, membership.id);
+  }
   await audit(client, input.actor.email, 'cancel_scheduled', 'scheduled_cancellation', id, membership.location_id);
   return {
     id,
     membership_id: membership.id,
     location_id: membership.location_id,
     received_on: input.receivedOn,
-    earliest_completion_on: notice.earliestOn,
+    earliest_completion_on: earliestOn,
     effective_on: input.effectiveOn,
     status: 'scheduled',
     reason: reason || null,
@@ -517,7 +532,7 @@ export async function changeScheduledCancellation(
     if (!open) throw new CrmError(404, 'not_scheduled', 'No cancellation is scheduled.');
     if (today >= open.effective_on) throw new CrmError(409, 'already_effective', 'The cancellation has reached its date.');
     if (effectiveOn < open.earliest_completion_on) {
-      throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
+      throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
     }
     await client.query(
       `update scheduled_cancellations
@@ -565,6 +580,8 @@ async function withdrawCancel(client: Sql, open: ScheduledRow, actorEmail: strin
   );
   // A student came back to After School after this last day, and got a new weekly bill. Now that the old one goes on too, billing asks which one is right.
   await askAboutBothAgain(client, open.membership_id, open.location_id);
+  await restoreNextBill(client, open.membership_id, open.prior_next_bill_on || null, open.prior_schedule_next_bill_on || null);
+  await restoreRateKept(client, open.membership_id);
   await audit(client, actorEmail, 'cancel_withdrawn', 'scheduled_cancellation', open.id, open.location_id);
   return status;
 }
@@ -653,6 +670,7 @@ export async function runDueCancellations(pool: SqlPool, input: {
           today: input.asOf,
         });
         await dropIntroCredit(client, { membershipId: String(row.membership_id), by: input.actorEmail });
+        await markRateNotKept(client, String(row.membership_id));
         // A student with no other plan has left. One with another plan is still a member.
         await client.query(
           `update members m
@@ -714,6 +732,15 @@ export async function scheduleMemberCancelIn(client: Sql, input: MemberCancel): 
       `update memberships set status = 'pending_cancel', ends_on = greatest($2::date, started_on) where id = $1`,
       [membershipId, endsOnForCancel(input.effectiveOn, open ? open.prior_ends_on : now.ends_on)],
     );
+    const dates = await membershipCancelDates(client, membershipId, input.today);
+    if (dates.flexOrMonthly) {
+      const cleared = await clearNextBill(client, membershipId);
+      await client.query(
+        `update scheduled_cancellations set prior_next_bill_on = $2::date, prior_schedule_next_bill_on = $3::date where id = $1`,
+        [id, cleared.nextBillOn, cleared.scheduleNextBillOn],
+      );
+      await markRateNotKept(client, membershipId);
+    }
     await askAboutBothAgain(client, membershipId, String(now.location_id));
     await audit(client, input.actorEmail || '', open ? 'cancel_changed' : 'cancel_scheduled', 'scheduled_cancellation', id, String(now.location_id));
   }
@@ -866,7 +893,7 @@ export async function submitHoldCancelRequest(
     earliest = notice.earliestOn;
     if (input.effectiveOn || input.requestedOn) {
       requestedOn = assertDate(input.effectiveOn ?? input.requestedOn, 'effectiveOn');
-      if (requestedOn < earliest) throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
+      if (requestedOn < earliest) throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
     }
   }
   const saved = await withTx(pool, async client => {
@@ -997,12 +1024,14 @@ export async function decideHoldCancelRequest(
     if (!membershipId) throw new CrmError(409, 'membership_required', 'Link a membership before approving.');
     if (request.kind === 'cancel') {
       const policy = await noticePolicyFor(client, env, request.location_id);
-      const effectiveOn = request.requested_on || earliestCancelOn({
+      const dates = await membershipCancelDates(client, membershipId, today);
+      const noticeEarliest = earliestCancelOn({
         receivedOn: request.received_on,
         approvedOn: today,
         priorHoldDays: await priorHoldDays(client, membershipId, request.received_on),
         policy,
       }).earliestOn;
+      const effectiveOn = request.requested_on || (dates.flexOrMonthly && dates.effectiveOn > noticeEarliest ? dates.effectiveOn : noticeEarliest);
       const scheduled = await scheduleOn(client, {
         env,
         actor,

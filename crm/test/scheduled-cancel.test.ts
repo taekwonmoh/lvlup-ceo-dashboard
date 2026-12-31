@@ -2,10 +2,10 @@
  * Future-dated cancellations and the hold/cancel approval queue.
  * DB-free: an in-memory pg mock. No Firebase, no GymDesk, no invoice, no charge.
  *
- * Proves schedule, change, undo, and execute; the 30-day notice; billing stops
- * on the effective date; the flag-off form path persists nothing; approve/deny
- * writes an audit row; an approved cancel becomes a scheduled cancel; an
- * approved hold pauses drafts only on the requested dates.
+ * Proves schedule, change, undo, and execute; cancel anytime with no notice;
+ * billing stops on the effective date; the flag-off form path persists nothing;
+ * approve/deny writes an audit row; an approved cancel becomes a scheduled cancel;
+ * an approved hold pauses drafts only on the requested dates.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -80,7 +80,9 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
 
     // Billing dates, freezes, and the student's own status are covered on a real database
     // in billing-schedule-db.test.ts.
-    if (/^(update|select)[^]*(imported_billing_schedules|recurring_billing_items|membership_freezes)/.test(q) || q.startsWith('update members m')
+    if (q.includes('left join plans') || q.includes('from memberships ms where ms.id') || q.includes('set next_bill_on = null') || q.includes('set rate_kept') || q.includes('prior_next_bill_on') || q.includes('set crm_next_bill_on = null') || q.includes('set next_bill_on = $2') || q.includes('set crm_next_bill_on = $2')) {
+      // Handled below. These reads name the billing schedule only as a subquery.
+    } else if (/^(update|select)[^]*(imported_billing_schedules|recurring_billing_items|membership_freezes)/.test(q) || q.startsWith('update members m')
       || q.startsWith('update holds') || q.includes('update family_holds')) return { rows: [], rowCount: 0 };
     if (q.startsWith('insert into scheduled_cancellations')) {
       const [membership_id, location_id, received_on, earliest_completion_on, effective_on, reason, notice_days, notice_anchor, prorate_final, prior_hold_days, resume_status, prior_ends_on, source, request_id, created_by] = params;
@@ -212,6 +214,30 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
     if (sql.includes('hold-billing')) return { rows: [], rowCount: 0 };
     if (sql.includes('from school_settings')) return { rows: [], rowCount: 0 };
     if (sql.includes('from intro_credits')) return { rows: [], rowCount: 0 };
+    if (q.includes('from memberships ms') && q.includes('left join plans')) {
+      const row = memberships.find(item => item.id === params[0]);
+      return { rows: row ? [{ paid_through_on: row.paid_through_on || null, next_bill_on: row.next_bill_on || null, billing_cadence: row.billing_cadence || 'monthly', interval: 'monthly', schedule_paid: row.paid_through_on || null, schedule_next: row.next_bill_on || null }] : [], rowCount: row ? 1 : 0 };
+    }
+    if (q.includes('from memberships ms where ms.id')) {
+      const row = memberships.find(item => item.id === params[0]);
+      return { rows: row ? [{ next_bill_on: row.next_bill_on || null, schedule_next: row.next_bill_on || null }] : [], rowCount: row ? 1 : 0 };
+    }
+    if (q.includes('set next_bill_on = null') || q.includes('set crm_next_bill_on = null') || q.includes('set rate_kept') || q.includes('prior_next_bill_on')) {
+      const row = memberships.find(item => item.id === params[0]);
+      if (row && q.includes('next_bill_on = null')) row.next_bill_on = null;
+      if (row && q.includes('rate_kept = false')) row.rate_kept = false;
+      if (row && q.includes('rate_kept = true')) row.rate_kept = true;
+      if (q.includes('prior_next_bill_on')) {
+        const open = scheduled.find(item => item.id === params[0]);
+        if (open) { open.prior_next_bill_on = params[1]; open.prior_schedule_next_bill_on = params[2]; }
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.includes('set next_bill_on = $2') || q.includes('set crm_next_bill_on = $2')) {
+      const row = memberships.find(item => item.id === params[0]);
+      if (row && q.includes('memberships')) row.next_bill_on = params[1];
+      return { rows: [], rowCount: 1 };
+    }
 
     throw new Error('unexpected SQL in scheduled-cancel test: ' + sql);
   };
@@ -223,8 +249,8 @@ function makeMock(seed: { memberships?: Row[]; holds?: Row[]; links?: Array<{ me
 
 function baseMemberships() {
   return [
-    { id: MEM, location_id: 'waunakee', status: 'active', next_bill_on: '2026-12-08', ends_on: null },
-    { id: MEM_V, location_id: 'verona', status: 'active', next_bill_on: '2026-12-08', ends_on: null },
+    { id: MEM, location_id: 'waunakee', status: 'active', next_bill_on: '2026-12-08', paid_through_on: '2026-12-07', billing_cadence: 'monthly', ends_on: null },
+    { id: MEM_V, location_id: 'verona', status: 'active', next_bill_on: '2026-12-08', paid_through_on: '2026-12-07', billing_cadence: 'monthly', ends_on: null },
   ];
 }
 
@@ -237,21 +263,21 @@ test('notice policy defaults to the written request and stays configurable', () 
   assert.equal(holdCancelWriteDestination(ON), 'crm');
   assert.equal(holdCancelWriteDestination(undefined), 'firebase');
   const policy = noticePolicyFromEnv(undefined);
-  assert.equal(policy.noticeDays, 30);
+  assert.equal(policy.noticeDays, 0);
   assert.equal(policy.anchor, 'request');
   assert.equal(policy.holdDaysExtendNotice, false);
   assert.equal(policy.prorateFinalCharge, false);
-  assert.equal(noticePolicyFromEnv({ HOLD_CANCEL_NOTICE_DAYS: 'nope' }).noticeDays, 30);
+  assert.equal(noticePolicyFromEnv({ HOLD_CANCEL_NOTICE_DAYS: 'nope' }).noticeDays, 0);
   assert.equal(noticePolicyFromEnv({ HOLD_CANCEL_NOTICE_ANCHOR: 'later' }).anchor, 'request');
   const fromRequest = earliestCancelOn({ receivedOn: '2026-12-08', approvedOn: '2026-12-20', policy });
-  assert.equal(fromRequest.earliestOn, '2027-01-07');
+  assert.equal(fromRequest.earliestOn, '2026-12-08');
   assert.equal(fromRequest.anchorOn, '2026-12-08');
   const fromApproval = earliestCancelOn({
     receivedOn: '2026-12-08',
     approvedOn: '2026-12-20',
     policy: { ...policy, anchor: 'approval' },
   });
-  assert.equal(fromApproval.earliestOn, '2027-01-19');
+  assert.equal(fromApproval.earliestOn, '2026-12-20');
   assert.equal(priorHoldDaysBefore('2026-12-08', [
     { startOn: '2026-11-01', endOn: '2026-11-10', status: 'ended' },
     { startOn: '2026-12-20', endOn: '2026-12-31', status: 'approved' },
@@ -261,7 +287,7 @@ test('notice policy defaults to the written request and stays configurable', () 
     priorHoldDays: 10,
     policy: { ...policy, holdDaysExtendNotice: true },
   });
-  assert.equal(extended.earliestOn, '2027-01-17');
+  assert.equal(extended.earliestOn, '2026-12-18');
   assert.equal(extended.holdDaysAdded, 10);
 });
 
@@ -293,7 +319,7 @@ test('the flag-off form path persists nothing and names Firebase as the destinat
 test('schedule, change, undo, and execute a future cancel', async () => {
   const mock = makeMock({ memberships: baseMemberships() });
   const tooSoon = await scheduleCancellation(mock.pool, ON, {
-    actor: lead, membershipId: MEM, receivedOn: TODAY, effectiveOn: '2027-01-01', today: TODAY, reason: 'Moving away',
+    actor: lead, membershipId: MEM, receivedOn: TODAY, effectiveOn: '2026-12-01', today: TODAY, reason: 'Moving away',
   });
   assert.equal(tooSoon.status, 400);
   assert.equal((tooSoon.body as { error: { code: string } }).error.code, 'notice_not_met');
@@ -305,7 +331,7 @@ test('schedule, change, undo, and execute a future cancel', async () => {
   });
   assert.equal(created.status, 201);
   const cancellation = (created.body as { cancellation: Row }).cancellation;
-  assert.equal(cancellation.earliestOn, '2027-01-07');
+  assert.equal(cancellation.earliestOn, '2026-12-09');
   assert.equal(cancellation.effectiveOn, '2027-02-01');
   assert.equal(cancellation.billingStopsOn, '2027-02-01');
   assert.equal(cancellation.invoiceCreated, false);
@@ -313,10 +339,10 @@ test('schedule, change, undo, and execute a future cancel', async () => {
   assert.equal(cancellation.finalCharge, 'none');
   assert.equal(mock.memberships[0].status, 'pending_cancel');
   assert.equal(mock.memberships[0].ends_on, '2027-01-31');
-  assert.equal(mock.memberships[0].next_bill_on, '2026-12-08');
+  assert.equal(mock.memberships[0].next_bill_on, null);
 
   const earlyChange = await changeScheduledCancellation(mock.pool, ON, {
-    actor: lead, membershipId: MEM, effectiveOn: '2027-01-06', today: TODAY,
+    actor: lead, membershipId: MEM, effectiveOn: '2026-12-01', today: TODAY,
   });
   assert.equal(earlyChange.status, 400);
 
@@ -409,13 +435,13 @@ test('prior hold days are recorded and do not move the default notice date', asy
   });
   assert.equal(created.status, 201);
   const cancellation = (created.body as { cancellation: Row }).cancellation;
-  assert.equal(cancellation.earliestOn, '2027-01-07');
+  assert.equal(cancellation.earliestOn, '2026-12-09');
   assert.equal(cancellation.notice.priorHoldDays, 10);
   const extended = await scheduleCancellation(mock.pool, { ...ON, HOLD_CANCEL_HOLD_DAYS_EXTEND: '1' }, {
     actor: admin, membershipId: MEM_V, receivedOn: TODAY, effectiveOn: '2027-01-17', today: TODAY,
   });
   assert.equal(extended.status, 201);
-  assert.equal((extended.body as { cancellation: Row }).cancellation.earliestOn, '2027-01-17');
+  assert.equal((extended.body as { cancellation: Row }).cancellation.earliestOn, '2026-12-18');
 });
 
 test('a prorated final charge stays deferred and creates no invoice', async () => {
@@ -465,7 +491,7 @@ test('the approval queue approves a cancel into a scheduled cancel and denies wi
   const approvedBody = approved.body as { request: Row; cancellation: Row; invoiceCreated: boolean };
   assert.equal(approvedBody.request.status, 'approved');
   assert.equal(approvedBody.cancellation.effectiveOn, '2027-02-01');
-  assert.equal(approvedBody.cancellation.earliestOn, '2027-01-07');
+  assert.equal(approvedBody.cancellation.earliestOn, '2026-12-09');
   assert.equal(approvedBody.invoiceCreated, false);
   assert.equal(mock.memberships[0].status, 'pending_cancel');
   assert.ok(mock.audits.some(row => row.action === 'hold_cancel_approved' && row.entity_id === requestId));

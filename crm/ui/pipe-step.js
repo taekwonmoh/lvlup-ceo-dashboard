@@ -6,7 +6,7 @@
     'book-trial': { ask: 'Book a trial', go: 'Book trial', done: 'Trial booked.' },
     hold: { ask: 'Put this student on hold', go: 'Put on hold', done: 'On hold.' },
     resume: { ask: 'End the hold today', go: 'End hold', done: 'Off hold.' },
-    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them.' },
+    cancel: { ask: 'Cancel this student', go: 'Cancel student', done: 'Canceled. This CRM will not bill them again.' },
     keep: { ask: 'Take the last day off, so they stay a member?', go: 'Keep the membership', done: 'They are staying. The last day was taken off.' },
     reactivate: { ask: 'Bring this student back', go: 'Bring back', done: 'Active again.' },
   };
@@ -16,8 +16,9 @@
   /** What the server answered, in words. A date is said only when it sent one. */
   function doneText(tx, body) {
     if (tx === 'cancel' && body.scheduled === true) {
-      return 'Set to end ' + longDay(body.canceledOn) + '. ' + (body.status === 'active' ? 'They stay active and are billed until then.' : 'Nothing else changes until then.');
+      return (body.note || ('You can cancel anytime. Your membership stays active through ' + longDay(body.lastDay || body.canceledOn) + '. If you rejoin later, you\'ll join at the current rate.'));
     }
+    if (tx === 'cancel' && body.note) return body.note + (body.gymdeskCharges ? ' GymDesk still does, so cancel them there too.' : '');
     if (tx === 'cancel' && body.sharedMembershipIds && body.sharedMembershipIds.length) return 'Canceled. A brother or sister is still on the same membership, so it goes on at the same price.';
     if (tx === 'keep') return STEPS[tx].done + (body.nextBillOn && body.status !== 'hold' ? ' Next payment ' + longDay(body.nextBillOn) + '.' : '');
     if (tx === 'hold') {
@@ -49,7 +50,12 @@
         return '<option value="' + row[0] + '"' + (st.reason === row[0] ? ' selected' : '') + '>' + row[1] + '</option>';
       }).join('') + '</select></label>' + dateField(esc, 'Back on (leave blank if unknown)', st, today);
     }
-    if (st.tx === 'cancel') fields = dateField(esc, 'Last day', st, '') + '<label>Reason<input id="ps-reason" data-ps="reason" maxlength="500" autocomplete="off" value="' + esc(st.reason) + '"></label>';
+    if (st.tx === 'cancel') {
+      var last = st.date || today;
+      var pretty = longDay(last);
+      fields = '<p class="meta">You can cancel anytime. Your membership stays active through ' + esc(pretty) + '. If you rejoin later, you\'ll join at the current rate.</p>' +
+        dateField(esc, 'Last day', st, '') + '<label>Reason<input id="ps-reason" data-ps="reason" maxlength="500" autocomplete="off" value="' + esc(st.reason) + '"></label>';
+    }
     return '<div class="card pipe-step"><strong>' + step.ask + '</strong>' + fields +
       (st.error ? '<p class="info-error" role="alert">' + esc(st.error) + '</p>' : '') +
       '<div class="pipe-actions"><button type="button" class="big primary" data-act="ps-go"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Saving…' : step.go) + '</button>' +
