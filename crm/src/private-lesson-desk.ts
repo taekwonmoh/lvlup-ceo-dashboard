@@ -199,7 +199,7 @@ async function deskView(pool: SqlPool, actor: Actor, search: URLSearchParams, no
     // added: put there on My lessons. While booking is off only those are taken off from this page.
     lessons: lessons.map(row => ({ ...row, added: addedHere.has(row.id) })),
     busy: busy.map(one => ({
-      locationId: one.hostId, day: one.day, startTime: clockText(one.start), endTime: one.end >= 24 * 60 ? null : clockText(one.end), kind: one.kind, title: one.title,
+      ...(one.info ? { info: true } : {}), locationId: one.hostId, day: one.day, startTime: clockText(one.start), endTime: one.end >= 24 * 60 ? null : clockText(one.end), kind: one.kind, title: one.title,
       allDay: one.allDay === true, openEnd: one.openEnd === true,
     })),
     blocked,

@@ -5326,7 +5326,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'blocksLessons', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
@@ -5460,6 +5460,7 @@
       ui.eventPhoto = row.photoUrl || row.photo || '';
       ui.eventFeatured = row.featured === true;
       ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventNoBlock = row.blocksLessons === false;
       ui.eventRankAdvancement = row.rankAdvancement === true;
       ui.eventTournament = row.tournament === true;
       ui.eventAttendance = Object.assign({}, row.attendanceMap || {});
@@ -5492,6 +5493,7 @@
       ui.eventPhoto = '';
       ui.eventFeatured = false;
       ui.eventHidden = false;
+      ui.eventNoBlock = false;
       ui.eventRankAdvancement = false;
       ui.eventTournament = false;
       ui.eventAttendance = {};
@@ -5539,6 +5541,7 @@
     ui.eventSpots = (document.getElementById('event-spots') || {}).value || ui.eventSpots;
     ui.eventPortal = !!((document.getElementById('event-portal') || {}).checked);
     ui.eventHidden = !!((document.getElementById('event-hidden') || {}).checked);
+    ui.eventNoBlock = !!((document.getElementById('event-no-block') || {}).checked);
     ui.eventFeatured = !!((document.getElementById('event-featured') || {}).checked);
     ui.eventRankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
     ui.eventTournament = !!((document.getElementById('event-tournament') || {}).checked);
@@ -5598,6 +5601,9 @@
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
+      // Only where the server knows the box (it sends blocksLessons with each event).
+      (liveEventsOn() && catalogEvents().some(function (item) { return item.blocksLessons != null; })
+        ? '<label class="checkline"><input id="event-no-block" type="checkbox"' + (ui.eventNoBlock ? ' checked' : '') + '>Does not block private lessons (a contest or a spirit week that uses no room)</label>' : '') +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>';
     var rankBlock = liveEventsOn() ? window.CrmEventsLive.toggles(ui.eventRankAdvancement === true, ui.eventTournament === true) + eventTierEditor() : (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
         rankAdvancement: ui.eventRankAdvancement === true,
@@ -13527,6 +13533,7 @@
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    var noBlockEl = document.getElementById('event-no-block');
     var allSchoolsEl = document.querySelector('input[name="event-all-schools"]:checked');
     var allSchools = !!(allSchoolsEl && allSchoolsEl.value === 'all');
     var rankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
@@ -13581,7 +13588,7 @@
       window.CrmEventsLive.save({
         name: name, eventType: row.eventType, locationId: eventAdminLoc(row), startsOn: date, endsOn: endDate,
         startTime: (timeEl && timeEl.value) || null, endTime: endTime || null, description: blurbEl ? blurbEl.value.trim() : '',
-        featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
+        featured: featured, hiddenFromStudents: hidden, blocksLessons: noBlockEl ? !noBlockEl.checked : undefined, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
         rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null, audience: ui.eventAudience,
         capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
         memberPriceCents: priceOrBlank((document.getElementById('event-member-price') || {}).value),

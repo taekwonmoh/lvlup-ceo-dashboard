@@ -13,7 +13,9 @@
  *   Events: one with a start and an end time blocks that time. One with only a start time blocks from
  *   then to the end of the day. One with no time blocks the whole day. Every day from its first to its
  *   last counts. An event for all schools (all_schools, or no school of its own) blocks every school of
- *   its brand. An event that is not published blocks nothing.
+ *   its brand. An event that is not published blocks nothing. An event marked "does not block private
+ *   lessons" (events.blocks_lessons = false, migration 314) blocks nothing either: staff still see it
+ *   on My lessons, as information.
  *   Adding a time is stricter about the instructor: any other lesson time of theirs that overlaps
  *   stops it, taken or not.
  *
@@ -116,12 +118,30 @@ function runsOn(row: Record<string, unknown>, day: string): boolean {
   return !nth || Math.floor((date.getUTCDate() - 1) / 7) + 1 === nth;
 }
 
-export type Busy = { hostId: string; day: string; start: number; end: number; kind: 'class' | 'event'; title: string; allDay?: boolean; openEnd?: boolean };
+export type Busy = {
+  hostId: string; day: string; start: number; end: number; kind: 'class' | 'event'; title: string; allDay?: boolean; openEnd?: boolean;
+  /** An event marked as not blocking private lessons. It is there to be seen and stops nothing. */
+  info?: boolean;
+};
+
+let markKnown = false;
+/** Migration 314 is in this database: events can be marked as not blocking lessons. Asked until it is, then remembered. */
+export async function lessonBlockMarkKnown(db: Sql): Promise<boolean> {
+  if (markKnown) return true;
+  try {
+    markKnown = (await db.query(
+      `select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'events' and column_name = 'blocks_lessons'`)).rows.length > 0;
+  } catch { /* a database that cannot be asked has no mark */ }
+  return markKnown;
+}
+/** For a test that takes the column away again. */
+export function forgetLessonBlockMark(): void { markKnown = false; }
 
 const NINJA = ['goninjaW', 'goninjaV'];
 const brandOf = (hostId: string) => (NINJA.includes(hostId) ? 'goninja' : 'lvlup');
 
-/** Everything on a school's own schedule on these days that a lesson may not overlap: rules 1, 2 and 3. */
+/** Everything on a school's own schedule on these days that a lesson may not overlap: rules 1, 2 and 3.
+ * An event marked as not blocking is in the list with `info`, for the page that draws the week. findBlocks leaves it out. */
 export async function schoolBusy(db: Sql, hosts: string[], days: string[], today: string): Promise<Busy[]> {
   const out: Busy[] = [];
   if (!hosts.length || !days.length) return out;
@@ -174,7 +194,7 @@ export async function schoolBusy(db: Sql, hosts: string[], days: string[], today
 
   // 3. Published events. A private lesson is not an event. One for all schools counts at every school of its brand.
   const events = (await db.query(
-    `select e.location_id, e.brand, (e.all_schools or e.location_id is null) as everywhere, e.name,
+    `select e.location_id, e.brand, (e.all_schools or e.location_id is null) as everywhere, e.name, ${await lessonBlockMarkKnown(db) ? 'e.blocks_lessons' : 'true'} as blocks,
             e.starts_on::text as first, coalesce(e.ends_on, e.starts_on)::text as last, e.start_time, e.end_time
        from events e
       where e.cancelled_at is null and e.published
@@ -191,7 +211,7 @@ export async function schoolBusy(db: Sql, hosts: string[], days: string[], today
     const at = row.everywhere === true ? hosts.filter(host => brandOf(host) === String(row.brand) || host === row.location_id) : [String(row.location_id)];
     for (const day of sorted) {
       if (day < String(row.first) || day > String(row.last)) continue;
-      for (const hostId of at) out.push({ hostId, day, start, end, kind: 'event', title: String(row.name || 'Event'), ...(from == null ? { allDay: true } : openEnd ? { openEnd: true } : {}) });
+      for (const hostId of at) out.push({ hostId, day, start, end, kind: 'event', title: String(row.name || 'Event'), ...(from == null ? { allDay: true } : openEnd ? { openEnd: true } : {}), ...(row.blocks === false ? { info: true } : {}) });
     }
   }
   return out;
@@ -211,6 +231,7 @@ export async function findBlocks(db: Sql, times: LessonTime[], opts: { adding?: 
   const instructors = [...new Set(times.map(time => time.instructorId).filter((id): id is string => !!id))];
   const add = (index: number, block: Block) => { out[index].push(block); };
   for (const busy of await schoolBusy(db, hosts, days, opts.today)) {
+    if (busy.info) continue;
     times.forEach((time, index) => {
       if (time.hostId === busy.hostId && time.day === busy.day && overlaps(time, busy)) add(index, { kind: busy.kind, title: busy.title, start: clockText(busy.start), end: clockText(busy.end), ...(busy.allDay ? { allDay: true } : {}), ...(busy.openEnd ? { openEnd: true } : {}) });
     });

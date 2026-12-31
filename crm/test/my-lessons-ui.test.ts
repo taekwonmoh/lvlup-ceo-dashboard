@@ -185,3 +185,22 @@ test('setting up, before families book in the app: the page works, says families
   assert.equal(live.includes('Families do not see any of this yet'), false);
   assert.ok(live.includes('data-act="myl-off" data-id="old"'));
 });
+
+test('an event that does not block lessons is drawn as information: no gray block, and the day keeps its Add button', () => {
+  const { my, ctx } = load(true);
+  const day = body().days[1];
+  my.show(body({ lessons: [], busy: [
+    { info: true, locationId: 'waunakee', day, startTime: '00:00', endTime: null, kind: 'event', title: 'Winter Referral Contest', allDay: true },
+  ] }));
+  const html = my.panel(ctx);
+  assert.match(html, /<li class="myl-item myl-info"><span class="myl-time">All day<\/span><span class="myl-what">Event: Winter Referral Contest[^<]* · lessons can still be booked<\/span>/);
+  assert.equal(html.includes('myl-item myl-busy'), false);
+  assert.ok(html.includes('data-act="myl-add" data-day="' + day + '"'));
+  // The same event when it does block: gray, and no Add button on a day it fills at every school.
+  my.show(body({ lessons: [], instructor: { ...body().instructor, locationIds: ['waunakee'] }, busy: [
+    { locationId: 'waunakee', day, startTime: '00:00', endTime: null, kind: 'event', title: 'Winter Referral Contest', allDay: true },
+  ] }));
+  const blocked = my.panel(ctx);
+  assert.ok(blocked.includes('myl-item myl-busy'));
+  assert.equal(blocked.includes('data-act="myl-add" data-day="' + day + '"'), false);
+});
