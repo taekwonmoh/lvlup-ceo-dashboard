@@ -159,14 +159,17 @@ function clock(minutes: number): string {
   return `${hour % 12 || 12}${minute ? ':' + String(minute).padStart(2, '0') : ''} ${hour < 12 ? 'AM' : 'PM'}`;
 }
 
+/** The refusal of a text during quiet hours. `details` is only for the one reply an owner may send anyway (conversations.ts). */
+export function quietRefusal(env: OutboundEnv, details?: Record<string, unknown>): CrmError {
+  const window = quietWindow(env);
+  return new CrmError(409, 'quiet_hours', `Texts do not go out from ${clock(window.start)} to ${clock(window.end)}. Nothing was sent.`, details);
+}
+
 export function assertCanDeliver(env: OutboundEnv, channel: Channel, now: Date): void {
   if (!channelLive(env, channel)) {
     throw new CrmError(409, 'delivery_off', `${channel === 'sms' ? 'Text' : 'Email'} delivery is off. Nothing was sent.`);
   }
-  if (quietNow(env, channel, now)) {
-    const window = quietWindow(env);
-    throw new CrmError(409, 'quiet_hours', `Texts do not go out from ${clock(window.start)} to ${clock(window.end)}. Nothing was sent.`);
-  }
+  if (quietNow(env, channel, now)) throw quietRefusal(env);
 }
 
 export const CONTACT_COLUMNS = `

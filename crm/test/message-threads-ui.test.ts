@@ -41,7 +41,7 @@ const OPEN = {
   ],
 };
 
-function open(o: { threads?: object[]; one?: object; flags?: object; fail?: boolean } = {}) {
+function open(o: { threads?: object[]; one?: object; flags?: object; fail?: boolean; reply?: (body: any) => Reply } = {}) {
   const asked: URLSearchParams[] = [];
   const posts: { path: string; body: any }[] = [];
   const desk = bootDesk('#messages-history', (path, body, _method, query) => {
@@ -61,7 +61,7 @@ function open(o: { threads?: object[]; one?: object; flags?: object; fail?: bool
         nextBefore: null,
       });
     }
-    if (body) { posts.push({ path, body }); return ok(path.endsWith('/reply') ? { status: 'sent', sent: true } : { read: true }); }
+    if (body) { posts.push({ path, body }); return path.endsWith('/reply') ? (o.reply ? o.reply(body) : ok({ status: 'sent', sent: true })) : ok({ read: true }); }
     if (path.startsWith('/v1/messages/people/')) return ok(o.one || OPEN);
     return ok({});
   });
@@ -171,6 +171,85 @@ test('the reply box is the one that already existed: it goes to who wrote last, 
   desk.click('mc-send');
   await desk.settle();
   assert.equal(posts.filter(row => row.path.endsWith('/reply')).at(-1)!.path, '/v1/messages/conversations/' + MAIL + '/reply');
+});
+
+const QUIET = 'Texts do not go out from 9 PM to 8 AM. Nothing was sent.';
+const refused = (details?: object): Reply => ({ status: 409, body: { error: { code: 'quiet_hours', message: QUIET, ...(details ? { details } : {}) } } });
+
+test('after hours, Send anyway shows only when the server offers it, and takes a second press that names who gets it', async () => {
+  const { desk, posts, text } = open({ reply: body => body.afterHours === true ? ok({ status: 'sent', sent: true }) : refused({ sendAnyway: true }) });
+  const replies = () => posts.filter(row => row.path.endsWith('/reply'));
+  await desk.settle();
+  desk.click('mc-thread', { 'data-id': T1 });
+  await desk.settle();
+  assert.ok(!/mc-late/.test(desk.html()), 'nothing about after hours before a send is refused');
+  desk.fields['staff-draft'] = 'Yes, 5 works.';
+  desk.click('mc-send');
+  await desk.settle();
+  assert.ok(text().includes(QUIET));
+  assert.match(text(), /It is after hours, so this text was not sent\. Dana Alder at \(555\) 555-0107 texted us in the last day, so you can still answer now\. Send anyway/);
+  assert.ok(!desk.html().includes('data-act="mc-late-send"'), 'the first press only asks');
+  assert.deepEqual(replies().map(row => row.body.afterHours), [undefined]);
+
+  desk.click('mc-late-ask');
+  await desk.settle();
+  assert.equal(replies().length, 1, 'asking sends nothing');
+  assert.match(text(), /Send this text now to Dana Alder at \(555\) 555-0107\? It is after hours\. Their phone gets it right away, and only this one text goes out\. Yes, send it now Do not send/);
+  desk.click('mc-late-cancel');
+  await desk.settle();
+  assert.ok(!/mc-late/.test(desk.html()) && replies().length === 1, 'Do not send closes it and sends nothing');
+  assert.equal(desk.fields['staff-draft'], 'Yes, 5 works.', 'the words stay in the box');
+
+  desk.click('mc-send');
+  await desk.settle();
+  desk.click('mc-late-ask');
+  desk.click('mc-late-send');
+  desk.click('mc-late-send');
+  await desk.settle();
+  const sent = replies();
+  assert.deepEqual(sent.map(row => [row.path, row.body.body, row.body.afterHours]), [
+    ['/v1/messages/conversations/' + DAD + '/reply', 'Yes, 5 works.', undefined],
+    ['/v1/messages/conversations/' + DAD + '/reply', 'Yes, 5 works.', undefined],
+    ['/v1/messages/conversations/' + DAD + '/reply', 'Yes, 5 works.', true],
+  ]);
+  assert.equal(new Set(sent.map(row => row.body.sendId)).size, 1, 'the same words keep one send id');
+  assert.match(desk.html(), /Text sent to \(555\) 555-0107\./);
+  assert.ok(!/mc-late/.test(desk.html()));
+});
+
+test('Send anyway is for those words to that number: new words or another address start over', async () => {
+  const { desk, posts } = open({ reply: body => body.afterHours === true ? ok({ status: 'sent', sent: true }) : refused({ sendAnyway: true }) });
+  await desk.settle();
+  desk.click('mc-thread', { 'data-id': T1 });
+  await desk.settle();
+  desk.fields['staff-draft'] = 'Yes, 5 works.';
+  desk.click('mc-send');
+  await desk.settle();
+  desk.click('mc-late-ask');
+  desk.fields['staff-draft'] = 'Different words.';
+  desk.click('mc-late-send');
+  await desk.settle();
+  assert.deepEqual(posts.filter(row => row.path.endsWith('/reply')).map(row => [row.body.body, row.body.afterHours]), [['Yes, 5 works.', undefined], ['Different words.', undefined]]);
+  assert.ok(!desk.html().includes('data-act="mc-late-send"'), 'it is asked again for the new words');
+  desk.click('mc-to', { 'data-key': 'email dana@example.test' });
+  assert.ok(!/mc-late/.test(desk.html()), 'an email reply never shows it');
+});
+
+test('an older server, or a login that is not an owner, sees the refusal as before with no Send anyway', async () => {
+  for (const reply of [() => refused(), () => refused({ sendAnyway: 'yes' }), (): Reply => ({ status: 409, body: { error: { code: 'opted_out', message: 'This family opted out of that channel.', details: { sendAnyway: true } } } })]) {
+    const { desk, posts, text } = open({ reply });
+    await desk.settle();
+    desk.click('mc-thread', { 'data-id': T1 });
+    await desk.settle();
+    desk.fields['staff-draft'] = 'Yes, 5 works.';
+    desk.click('mc-send');
+    await desk.settle();
+    assert.ok(!/mc-late|Send anyway/.test(desk.html()));
+    assert.match(text(), /Texts do not go out|opted out/);
+    desk.click('mc-late-send');
+    await desk.settle();
+    assert.deepEqual(posts.filter(row => row.path.endsWith('/reply')).map(row => row.body.afterHours), [undefined]);
+  }
 });
 
 test('an unmatched number is its own thread: it asks who this is and which school, with no reply box yet', async () => {

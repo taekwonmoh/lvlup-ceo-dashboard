@@ -4595,6 +4595,8 @@ button.mc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .mc-news .textbtn { min-height: 44px; padding: 0 16px; color: var(--accent); font-weight: 600; }
 .mc-news-acts { display: flex; margin-left: -16px; }
 /* column-reverse opens the thread at the newest message */
+.mc-late p { margin: 0 0 10px; }
+.mc-late .big { margin: 0 8px 4px 0; }
 .mc-thread { display: flex; flex-direction: column-reverse; max-height: 52vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 16px; }
 .mc-thread > div { display: flex; flex-direction: column; gap: 12px; }
 .mc-msg { max-width: min(80%, 560px); padding: 10px 14px; border-radius: 12px; background: #f3f4f6; }
