@@ -224,7 +224,7 @@ const named = (seen: any) => seen.rows.map((row: any) => row.name);
 test('on a computer the groups start closed, open in place with the cursor still on them, and are open again after a reload', { skip }, async () => {
   await openMenu(1360, 900, '#today');
   let seen = await menu('.rail');
-  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Programs', 'Money']);
+  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Events', 'Money']);
   fits(seen, 'closed');
   const people = seen.rows.find((row: any) => row.group === 'people');
   // One lead and one family request are inside People. The sum is beside the arrow, in line with the Messages count.
@@ -236,7 +236,7 @@ test('on a computer the groups start closed, open in place with the cursor still
   await run("document.getElementById('menu-rail-people').focus()");
   await press('#menu-rail-people');
   seen = await menu('.rail');
-  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Programs', 'Money']);
+  assert.deepEqual(named(seen), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Events', 'Money']);
   fits(seen, 'People open');
   const open = seen.rows.find((row: any) => row.group === 'people');
   assert.deepEqual([open.open, open.badge, open.top, seen.focus, seen.saved], [true, null, was, 'menu-rail-people', '{"people":true}']);
@@ -273,12 +273,12 @@ test('on a phone More opens a group in place, with the arrow at the right edge a
   await openMenu(390, 844, '#today');
   await press('.bar-menu');
   let seen = await menu('.more-sheet .panel');
-  assert.deepEqual(named(seen).slice(0, 5), ['Messages', 'Staff', 'People', 'Programs', 'Money']);
+  assert.deepEqual(named(seen).slice(0, 5), ['Messages', 'Staff', 'People', 'Events', 'Money']);
   fits(seen, 'More');
   for (const row of seen.rows.filter((one: any) => one.group)) assert.ok(row.arrow.right > row.right - 24, row.name + ': the arrow is at the right edge');
   await press('#menu-more-people');
   seen = await menu('.more-sheet .panel');
-  assert.deepEqual(named(seen).slice(2, 9), ['People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Waivers', 'Programs']);
+  assert.deepEqual(named(seen).slice(2, 9), ['People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Waivers', 'Events']);
   fits(seen, 'More, People open');
   assert.equal(seen.focus, 'menu-more-people');
   for (const row of seen.rows) assert.ok(row.right - row.left >= 280 && row.height >= 44, JSON.stringify(row));

@@ -37,7 +37,7 @@ test('iPad rail covers the front-desk primary views and can expand', () => {
   // The iPad draws the one menu table: the rows that are always there, then the three groups.
   assert.match(js, /var MENU_TOP = \['today', 'schedule', 'inbox', 'staff', 'shift'\]/);
   assert.match(js, /\['people', 'People', 'users', \['people', 'leads', /);
-  assert.match(js, /\['programs', 'Programs', 'star', \['events', 'parties', 'private-lessons', /);
+  assert.match(js, /\['programs', 'Events', 'star', \['events', 'parties', 'private-lessons', /);
   assert.match(js, /\['money', 'Money', 'card', \['memberships', 'prices', 'pos', 'floor', 'money', 'doing'\]\]/);
   assert.match(js, /return menuHtml\(railIsExpanded\(\) \? 'full' : 'short'\)/);
   assert.match(js, /\['today', 'Today', 'home', 'Today', 'desk'\]/);
