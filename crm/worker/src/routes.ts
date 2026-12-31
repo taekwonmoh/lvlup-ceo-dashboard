@@ -177,6 +177,7 @@ import { handleEventsImport, isEventsImportPath } from '../../src/events-import.
 import { handleEventsAdmin, isEventsAdminPath } from '../../src/events-admin.ts';
 import { handleLessonAlerts, isLessonAlertPath } from '../../src/lesson-alert-admin.ts';
 import { handlePrivateLessonsAdmin, isPrivateLessonsAdminPath } from '../../src/private-lessons-admin.ts';
+import { handleLessonDesk, handleLessonPhoto, isLessonDeskPath, isLessonPhotoPath, isLessonPhotoUpload } from '../../src/private-lesson-desk.ts';
 import { handleEventRegistration, isEventRegistrationPath } from '../../src/event-registration-staff.ts';
 import { handleTournament, isTournamentPath } from '../../src/tournament-staff.ts';
 import { handleRankEvents, isRankEventPath } from '../../src/rank-events.ts';
@@ -1103,6 +1104,8 @@ export async function dispatchCrm(input: {
         public: true,
       });
     }
+    // An instructor's picture for the families' app. Only one an instructor or a manager uploaded, and only while they are listed.
+    if (isLessonPhotoPath(method, parts)) return await handleLessonPhoto(pool as unknown as SqlPool, parts[4]);
     if (parts[0] === 'v1' && parts[1] === 'public' && parts[2] === 'events') {
       if (method === 'GET' && parts.length === 3) {
         return await listMemberSiteEvents(pool as unknown as SqlPool, env);
@@ -1689,6 +1692,19 @@ export async function dispatchCrm(input: {
         body: await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+      });
+    }
+    // An instructor's own bio, picture, rate and lesson times. Off until private_lessons_online is on.
+    if (isLessonDeskPath(parts)) {
+      const raw = isLessonPhotoUpload(method, parts);
+      return await handleLessonDesk({
+        method, parts, search: url.searchParams, actor,
+        body: raw || method === 'GET' ? {} : await readJson(),
+        rawBody: raw ? await input.readRawBody?.() : undefined,
+        contentType: input.contentType,
+        // The Worker's own address, for the picture's link.
+        origin: url.origin,
+        pool: pool as unknown as SqlPool,
       });
     }
     // Who is told about a private lesson, and how. Owners and managers only: it has mobile numbers.
