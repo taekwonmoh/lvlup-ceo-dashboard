@@ -41,7 +41,7 @@ const group = (html: string, id: string) => rows(html).find((row) => row.group =
 
 test('a computer opens on four rows and three closed groups, and a closed group carries the sum of its counts', async () => {
   const { rail } = await boot('#today', 1440);
-  assert.deepEqual(names(rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Programs', 'Money']);
+  assert.deepEqual(names(rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Events', 'Money']);
   assert.deepEqual(rows(rail()).filter((row) => row.group).map((row) => [row.group, row.open]), [['people', false], ['programs', false], ['money', false]]);
   // One new lead and two family requests are inside People. Messages keeps its own count, in view at all times.
   assert.deepEqual(rows(rail()).map((row) => row.count), [0, 0, 3, 0, 3, 0, 0]);
@@ -55,7 +55,7 @@ test('an open group shows every page that was in the menu, each count on its own
   for (const id of ['people', 'programs', 'money']) await press('menu-group', { 'data-group': id });
   assert.deepEqual(names(rail()), ['Today', 'Class schedule', 'Messages', 'Staff',
     'People', 'Members', 'Leads', 'Family groups', 'Family requests', 'Referrals', 'Retention Radar',
-    'Programs', 'Events', 'Parties', 'Private Lessons',
+    'Events', 'LVLUP Events', 'Go Ninja Parties', 'Private Lessons',
     'Money', 'Memberships', 'Price sheet', 'Pro Shop', 'Door desk', 'Billing']);
   const seen = Object.fromEntries(rows(rail()).map((row) => [row.name, row]));
   assert.deepEqual([seen.People.count, seen.Leads.count, seen['Family requests'].count, seen.Members.count], [0, 1, 2, 0]);
@@ -66,7 +66,7 @@ test('an open group shows every page that was in the menu, each count on its own
 });
 
 test('the group that holds the open page is open, and only that one', async () => {
-  for (const [hash, id, page] of [['#leads', 'people', 'Leads'], ['#members', 'people', 'Members'], ['#events', 'programs', 'Events'], ['#private-lessons', 'programs', 'Private Lessons'], ['#pos', 'money', 'Pro Shop'], ['#billing', 'money', 'Billing']]) {
+  for (const [hash, id, page] of [['#leads', 'people', 'Leads'], ['#members', 'people', 'Members'], ['#events', 'programs', 'LVLUP Events'], ['#private-lessons', 'programs', 'Private Lessons'], ['#pos', 'money', 'Pro Shop'], ['#billing', 'money', 'Billing']]) {
     const { rail, kept } = await boot(hash, 1440);
     assert.deepEqual(rows(rail()).filter((row) => row.open).map((row) => row.group), [id], hash);
     assert.ok(rows(rail()).some((row) => row.name === page && row.on && row.inside), hash);
@@ -135,40 +135,40 @@ test('a login sees only its own pages inside a group, and a group with no page i
 
 test('an iPad has the same rows and groups: counts on the icons in the narrow strip, on the right once it is wide', async () => {
   const { rail, press } = await boot('#today', 820);
-  assert.deepEqual(names(rail()), ['Today', 'Schedule', 'Messages', 'Staff', 'People', 'Programs', 'Money']);
+  assert.deepEqual(names(rail()), ['Today', 'Schedule', 'Messages', 'Staff', 'People', 'Events', 'Money']);
   const strip = rows(rail()).filter((row) => row.count);
   assert.deepEqual(strip.map((row) => [row.name, row.count, row.countOnIcon]), [['Messages', 3, true], ['People', 3, true]]);
   await press('menu-group', { 'data-group': 'people' });
-  assert.deepEqual(names(rail()).slice(names(rail()).indexOf('People')), ['People', 'Members', 'Leads', 'Requests', 'Radar', 'Programs', 'Money']);
+  assert.deepEqual(names(rail()).slice(names(rail()).indexOf('People')), ['People', 'Members', 'Leads', 'Requests', 'Radar', 'Events', 'Money']);
   assert.deepEqual(rows(rail()).filter((row) => row.count).map((row) => [row.name, row.count, row.countOnIcon]), [['Messages', 3, true], ['Leads', 1, true], ['Requests', 2, true]]);
   // Opened wide, it is the menu of a computer.
   await press('rail-toggle');
   assert.match(rail(), /class="rail is-expanded"/);
-  assert.deepEqual(names(rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Programs', 'Money']);
+  assert.deepEqual(names(rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Events', 'Money']);
   assert.equal(rows(rail()).some((row) => row.countOnIcon), false);
   // Held sideways: wide, and narrow again when it is collapsed.
   const land = await boot('#leads', 1100);
-  assert.deepEqual(names(land.rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Programs', 'Money']);
+  assert.deepEqual(names(land.rail()), ['Today', 'Class schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Events', 'Money']);
   await land.press('rail-toggle');
   assert.match(land.rail(), /class="rail is-collapsed"/);
-  assert.deepEqual(names(land.rail()), ['Today', 'Schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Requests', 'Radar', 'Programs', 'Money']);
+  assert.deepEqual(names(land.rail()), ['Today', 'Schedule', 'Messages', 'Staff', 'People', 'Members', 'Leads', 'Requests', 'Radar', 'Events', 'Money']);
 });
 
 test('More on a phone has the same groups, without the two pages of the bar at the bottom', async () => {
   const { sheet, press, kept, desk } = await boot('#today', 390, {}, { who: { role: 'admin', platformRole: 'owner' } });
   await press('more');
-  assert.deepEqual(names(sheet()), ['Messages', 'Staff', 'People', 'Programs', 'Money', 'Settings']);
+  assert.deepEqual(names(sheet()), ['Messages', 'Staff', 'People', 'Events', 'Money', 'Settings']);
   assert.deepEqual(rows(sheet()).map((row) => row.count), [3, 0, 3, 0, 0, 0]);
   assert.match(sheet(), /data-act="compose-open">New message/);
   assert.match(sheet(), /class="big" href="\/classic\.html#home"/);
   await press('menu-group', { 'data-group': 'people' });
   assert.match(desk.html(), /more-sheet/, 'More stays open while a group opens');
-  assert.deepEqual(names(sheet()).slice(2, 9), ['People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Waivers', 'Programs']);
+  assert.deepEqual(names(sheet()).slice(2, 9), ['People', 'Members', 'Leads', 'Family requests', 'Retention Radar', 'Waivers', 'Events']);
   assert.match(sheet(), /id="menu-more-people" data-act="menu-group" data-group="people" aria-expanded="true" aria-controls="menu-more-people-rows"/);
   assert.deepEqual(kept(), { people: true }, 'the phone remembers it the same way');
   await press('menu-group', { 'data-group': 'programs' });
   await press('menu-group', { 'data-group': 'money' });
-  assert.deepEqual(names(sheet()).slice(names(sheet()).indexOf('Programs')), ['Programs', 'Events', 'Parties', 'Private Lessons', 'Money', 'Memberships', 'Pro Shop', 'Door desk', 'Billing', 'Settings']);
+  assert.deepEqual(names(sheet()).slice(names(sheet()).indexOf('Events')), ['Events', 'LVLUP Events', 'Go Ninja Parties', 'Private Lessons', 'Money', 'Memberships', 'Pro Shop', 'Door desk', 'Billing', 'Settings']);
   // A page of a group closes More and opens that page.
   await press('member-stage', { 'data-stage': 'leads' });
   assert.equal(desk.where(), '#leads');

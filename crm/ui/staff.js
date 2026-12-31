@@ -582,7 +582,7 @@
   var MENU_TOP = ['today', 'schedule', 'inbox', 'staff', 'shift'];
   var MENU_GROUPS = [
     ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'radar', 'waivers']],
-    ['programs', 'Programs', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
+    ['programs', 'Events', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
     ['money', 'Money', 'card', ['memberships', 'prices', 'pos', 'floor', 'money', 'doing']],
   ];
   /** Which groups this browser left open. Kept on the device, so it is the same after a reload. */
@@ -812,7 +812,7 @@
     if (id === 'waivers') return { id: id, more: true, title: liveDesk() ? 'Waivers' : 'Waiver rules', short: 'Waivers', icon: 'check', attrs: ' data-act="tab" data-tab="waivers"', on: ui.tab === 'waivers' };
     if (id === 'parties') {
       if (!partyMenu('railbtn')) return null;
-      return { id: id, title: 'Parties', short: 'Parties', icon: 'cake', attrs: ' data-act="party-list"', on: !!ui.partyScreen && ui.tab === 'today' };
+      return { id: id, title: 'Go Ninja Parties', short: 'Parties', icon: 'cake', attrs: ' data-act="party-list"', on: !!ui.partyScreen && ui.tab === 'today' };
     }
     if (id === 'doing') {
       if (!seesDoing()) return null;
@@ -820,7 +820,7 @@
     }
     var tab = myTabs().filter(function (row) { return row[0] === id; })[0];
     if (!tab) return null;
-    var title = id === 'schedule' ? 'Class schedule' : tab[1];
+    var title = id === 'schedule' ? 'Class schedule' : id === 'events' ? 'LVLUP Events' : tab[1];
     var short = tab[3];
     if (id === 'floor') {
       var floorHash = String(location.hash || '');
