@@ -47,7 +47,7 @@
     // Every part has to be in for the chosen school before the page says that nothing is waiting.
     var known = today && (away != null || ctx.radarError) && ctx.leadsKnown !== false;
     return '<section class="needs-you" aria-label="What needs you"><h2>What needs you</h2>' +
-      (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing is waiting.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '')) +
+      (rows.join('') + calls || (known ? (ctx.radarError || failed === null ? '' : '<p class="quiet">Nothing needs you right now.</p>') : ctx.todayError ? '<p class="quiet">This did not load.</p>' : '')) +
       (!known && !ctx.todayError ? '<p class="quiet" role="status">Loading…</p>' : '') +
       (failed === null ? '<p class="quiet">Tuition to look at could not be counted. Open Payments to fix to check.</p>' : '') +
       (ctx.radarError ? '<p class="quiet">The list of quiet students did not load. Open Retention Radar to try again.</p>' : '') + '</section>';

@@ -35,10 +35,10 @@ test('iPad tier is 768 to 1180 and keeps phone tabs plus desktop rail', () => {
 test('iPad rail covers the front-desk primary views and can expand', () => {
   assert.match(js, /function ipadRailNav\(\)/);
   assert.match(js, /\['today', 'Today', 'home'\]/);
-  assert.match(js, /\['schedule', 'Schedule', 'calendar'\]/);
+  assert.match(js, /\['schedule', 'Schedule', 'schedule'\]/);
   assert.match(js, /\['people', 'Members', 'users'\]/);
-  assert.match(js, /\['leads', 'Leads', 'star'\]/);
-  assert.match(js, /\['events', 'Events', 'calendar'\]/);
+  assert.match(js, /\['leads', 'Leads', 'leads'\]/);
+  assert.match(js, /\['events', 'Events', 'events'\]/);
   assert.match(js, /\['inbox', 'Messages', 'message'\]/);
   assert.match(js, /\['pos', 'Pro Shop', 'bag'\]/);
   assert.match(js, /data-act="rail-toggle"/);

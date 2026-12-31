@@ -28,18 +28,18 @@
 .sd-words { display: grid; gap: 1px; flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #57575c; }
 .sd-words strong { font-size: 15px; color: #111; }
 body[data-app="staff"] .sd-choice .nav-badge { position: static; margin: 0; min-width: 22px; height: 22px; font-size: 12px; }
-/* On the dark side menu the button and its list are dark too. The phone keeps the light ones. */
-.rail .sd-now { border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.05); color: #fff; }
-.rail button.sd-now:hover { border-color: rgba(255, 255, 255, 0.5); }
-.rail .sd-now:focus-visible, .rail .sd-choice:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
-.rail .sd-logo.lv { height: 44px; max-width: 100%; margin: -4px 0; object-fit: contain; content: url(../../images/lvlup-logo-white.png); }
-.rail .sd-list { border-color: #3a3a3d; background: #161618; color: #fff; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
-.rail .sd-choice { border-left: 3px solid transparent; color: #fff; }
-.rail .sd-choice:hover { background: rgba(255, 255, 255, 0.08); }
-.rail .sd-choice.on { border-left-color: var(--rail-line); background: var(--rail-box); }
-.rail .sd-choice .ico, .rail .sd-words strong { color: #fff; }
-.rail .sd-words { color: #c0c0c0; }
-.rail .sd-tile { border-color: #3a3a3d; background: #0a0a0a; }
+/* The light side menu keeps the same light switch and list as the phone. */
+.rail .sd-now { border-color: var(--line); background: #fff; color: #1d1d1f; }
+.rail button.sd-now:hover { border-color: #c7c7cc; }
+.rail .sd-now:focus-visible, .rail .sd-choice:focus-visible { outline: 3px solid #0058f8; outline-offset: -3px; }
+.rail .sd-logo.lv { height: 44px; max-width: 100%; margin: -4px 0; object-fit: contain; background: transparent; }
+.rail .sd-list { border-color: #e5e5e7; background: #fff; color: #111; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.16); }
+.rail .sd-choice { border-left: 0; color: #111; }
+.rail .sd-choice:hover { background: #f5f5f7; }
+.rail .sd-choice.on { border-left-color: transparent; background: var(--rail-box); }
+.rail .sd-choice .ico, .rail .sd-words strong { color: #111; }
+.rail .sd-words { color: #57575c; }
+.rail .sd-tile { border-color: #e5e5e7; background: #fff; }
 .sd-switch.sd-more { margin: 4px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 body[data-app="staff"] .rail:has(.sd-list) { z-index: 46; overflow: visible; }
 body[data-app="staff"] .school-bar:has(.sd-list) { z-index: 46; overflow: visible; }
@@ -104,7 +104,7 @@ html[data-side="goninja"] {
   --fg: #111111;
   --muted: #5f5f66;
 }
-html[data-side="goninja"], html[data-side="goninja"] body[data-app="staff"] { background: #f6f6f7; }
+html[data-side="goninja"], html[data-side="goninja"] body[data-app="staff"] { background: #ffffff; }
 html[data-side="goninja"] body[data-app="staff"] .desk { background: transparent; }
 html[data-side="goninja"] body[data-app="staff"] .utility { display: none; }
 html[data-side="goninja"] body[data-app="staff"] .school-bar { top: 0; background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom: 1px solid var(--line); }
@@ -120,11 +120,10 @@ html[data-side="goninja"] [data-act="pos-school"]:not([data-id^="goninja"]) { di
 .sd-places button.on { background: #0a0a0a; color: #fff; }
 body[data-app="staff"] .school-bar .sd-one { padding: 0 6px; font-weight: 700; color: #111; }
 
-/* The side menu has the same look as LVLUP (portal.css), with the glow and the chosen page in red. */
-html[data-side="goninja"] body[data-app="staff"] .rail { --rail-glow: rgba(216, 0, 0, 0.45); --rail-line: #ef3b3b; --rail-box: rgba(216, 0, 0, 0.24); }
-/* Darker behind the logo, because half of it is red. */
-html[data-side="goninja"] .rail .sd-now { background: rgba(10, 10, 10, 0.72); }
-html[data-side="goninja"] .sd-phone .sd-now, html[data-side="goninja"] .sd-more .sd-now { border-color: #3a3a3d; background: #0a0a0a; color: #fff; }
+/* The side menu has the same look as LVLUP (portal.css), with the chosen page in red. */
+html[data-side="goninja"] body[data-app="staff"] .rail { --rail-glow: transparent; --rail-line: #d80000; --rail-box: #fdeeee; }
+html[data-side="goninja"] .rail .sd-now { background: #fff; }
+html[data-side="goninja"] .sd-phone .sd-now, html[data-side="goninja"] .sd-more .sd-now { border-color: var(--line); background: #fff; color: #111; }
 html[data-side="goninja"] body[data-app="staff"] .staff-tabs .nav-badge { background: #d80000; }
 html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color: var(--muted); }
 
@@ -156,7 +155,7 @@ html[data-side="goninja"] body[data-app="staff"] .more-sheet .rail-label { color
 @media (max-width: 767px) {
   .sd-long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   html[data-side="goninja"] body[data-app="staff"] .school-bar { flex-wrap: wrap; gap: 8px; padding: 0 12px 8px; }
-  html[data-side="goninja"] .sd-phone { flex: 1 0 100%; margin: 0 -12px; padding: 6px 12px; background: #0a0a0a; }
+  html[data-side="goninja"] .sd-phone { flex: 1 0 100%; margin: 0 -12px; padding: 6px 12px; background: #fff; }
   html[data-side="goninja"] .sd-phone .sd-now { width: auto; min-width: 116px; padding: 6px 10px; }
   /* The locations, Find, and release 3's menu button stay on one row, down to the narrowest phone.
      A row breaks before anything in it shrinks, so the locations start small and grow to their own width. */

@@ -1,4 +1,4 @@
-/** The side menu of the staff CRM: the look of the families' sidebar, blue for LVLUP and red for Go Ninja. */
+/** The side menu of the staff CRM: a light rail, blue for LVLUP and red for Go Ninja. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,14 +19,14 @@ const STAFF = 'body[data-app="staff"] .rail';
 const blue = rule(portal, STAFF);
 const red = rule(side, 'html[data-side="goninja"] ' + STAFF);
 
-test('LVLUP, Both and a page with no side have the colors of the families\' sidebar', () => {
-  assert.equal(value(blue, 'background'), 'radial-gradient(80% 40% at 20% 0%, var(--rail-glow), transparent 60%), var(--rail-bg)');
-  assert.equal(value(blue, '--rail-bg'), '#0a0a0a');
-  assert.equal(value(blue, '--rail-glow'), 'rgba(37, 99, 235, 0.45)');
-  assert.equal(value(blue, '--rail-box'), 'rgba(37, 99, 235, 0.16)');
-  assert.equal(value(blue, '--rail-line'), '#2563eb');
+test('LVLUP, Both and a page with no side have a light side menu', () => {
+  assert.equal(value(blue, 'background'), 'var(--rail-bg)');
+  assert.equal(value(blue, '--rail-bg'), '#ffffff');
+  assert.equal(value(blue, '--rail-glow'), 'transparent');
+  assert.equal(value(blue, '--rail-box'), '#eef3ff');
+  assert.equal(value(blue, '--rail-line'), '#0058f8');
   const on = rule(portal, STAFF + ' .railbtn.on');
-  assert.match(on, /border-left-color: var\(--rail-line\)[\s\S]*background: var\(--rail-box\)[\s\S]*color: #fff/);
+  assert.match(on, /background: var\(--rail-box\)[\s\S]*color: var\(--rail-line\)/);
   assert.equal(on, rule(portal, STAFF + ' .navbtn.on'), 'the iPad draws some pages with the class of the phone bar');
 });
 
@@ -59,14 +59,13 @@ test('every word on the side menu can be read, also where the glow is brightest'
   const hover = read(value(rule(portal, STAFF + ' .railbtn:hover'), 'background'));
   const list = read(value(rule(side, '.rail .sd-list'), 'background'));
   const small = read(value(rule(side, '.rail .sd-words'), 'color'));
-  const white = read('#fff');
+  const chosen = read(value(rule(portal, STAFF + ' .railbtn.on'), 'color') === 'var(--rail-line)' ? '#0058f8' : value(rule(portal, STAFF + ' .railbtn.on'), 'color'));
   for (const [name, colors] of [['LVLUP', blue], ['Go Ninja', red]]) {
-    const black = read(value(blue, '--rail-bg'));
+    const ground = read(value(blue, '--rail-bg'));
     const box = read(value(colors, '--rail-box'));
-    for (const ground of [black, over(read(value(colors, '--rail-glow')), black)]) {
-      for (const [what, top, under] of [['a page', words, ground], ['a page under the pointer', words, over(hover, ground)], ['a section', label, ground], ['the chosen page', white, over(box, ground)], ['the side in the list', small, over(box, list)], ['a side under the pointer', small, over(hover, list)]] as [string, Color, Color][]) {
-        assert.ok(contrast(top, under) >= 4.5, `${name}, ${what}: ${contrast(top, under).toFixed(2)}`);
-      }
+    const line = name === 'Go Ninja' ? read('#d80000') : chosen;
+    for (const [what, top, under] of [['a page', words, ground], ['a page under the pointer', words, hover], ['a section', label, ground], ['the chosen page', line, box], ['the side in the list', small, list], ['a side under the pointer', small, hover]] as [string, Color, Color][]) {
+      assert.ok(contrast(top, under) >= 4.5, `${name}, ${what}: ${contrast(top, under).toFixed(2)}`);
     }
   }
 });

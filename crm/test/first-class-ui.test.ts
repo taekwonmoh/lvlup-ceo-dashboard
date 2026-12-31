@@ -260,7 +260,7 @@ test('a family that came is a call with the way to enroll, and the calls can be 
 test('Today shows the card above the calls, and a screen without the feature is as before', () => {
   const p = page({});
   const base = { esc: p.ctx.esc, today: { failedPayments: 0, attendanceToday: 0 }, leads: 0, radar: { summary: { bySchool: [] } }, scope: 'verona', sessions: [], classes: [], school: () => ({ name: '' }), time: String, clockUrl: '#' };
-  assert.match(plain(p.home.deskHtml(base)), /Nothing is waiting/);
+  assert.match(plain(p.home.deskHtml(base)), /Nothing needs you right now/);
   assert.doesNotMatch(plain(p.home.deskHtml(base)), /first class/i);
   const html = plain(p.home.deskHtml({ ...base, firstBook: true, firstToday: '<p>CARD</p>', firstTasks: '<p>CALLS</p>' }));
   assert.match(html, /CARD.*Book a first class.*What needs you CALLS/);
