@@ -117,8 +117,8 @@ test('a hold says to stop GymDesk too, and only when GymDesk charges the student
   assert.equal(await said('hold', { nextBillOn: null, gymdeskCharges: false }), 'On hold.');
   assert.match(await said('resume', { membershipActive: true, nextBillOn: '2027-02-09', gymdeskCharges: true }), /Next payment Feb 9, 2027\. End the hold in GymDesk too/);
   assert.doesNotMatch(await said('resume', { membershipActive: true, nextBillOn: '2027-02-09', gymdeskCharges: false }), /GymDesk/);
-  assert.equal(await said('cancel', { gymdeskCharges: true }), 'Canceled. This CRM will not bill them. GymDesk still does, so cancel them there too.');
-  assert.equal(await said('cancel', { gymdeskCharges: false }), 'Canceled. This CRM will not bill them.');
+  assert.equal(await said('cancel', { gymdeskCharges: true }), 'Canceled. This CRM will not bill them again. GymDesk still does, so cancel them there too.');
+  assert.equal(await said('cancel', { gymdeskCharges: false }), 'Canceled. This CRM will not bill them again.');
 });
 
 test('the saved card note names GymDesk only for a family GymDesk charges', async () => {

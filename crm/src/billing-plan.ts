@@ -105,8 +105,10 @@ export function previousBillDate(billDate: string, cadence: Cadence, anchorDay?:
   return back.toISOString().slice(0, 10);
 }
 
-export function dueDateOf(row: { crm_next_bill_on?: string | null; gymdesk_next_bill_on?: string | null }): string | null {
+export function dueDateOf(row: { crm_next_bill_on?: string | null; gymdesk_next_bill_on?: string | null; crm_date_owned?: boolean | null }): string | null {
   const crm = row.crm_next_bill_on && DAY.test(row.crm_next_bill_on) ? row.crm_next_bill_on : null;
+  // The CRM owns the date and cleared it: no further bill. GymDesk's old date does not come back.
+  if (row.crm_date_owned && !crm) return null;
   const gymdesk = row.gymdesk_next_bill_on && DAY.test(row.gymdesk_next_bill_on) ? row.gymdesk_next_bill_on : null;
   return crm || gymdesk;
 }

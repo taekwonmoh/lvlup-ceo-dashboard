@@ -155,7 +155,7 @@ export async function applyCurrentRateOnRejoin(db: Sql, membershipId: string): P
   await db.query(
     `update imported_billing_schedules
         set amount_cents = $2, discount_bps = 0, rate_2027_cents = null, rate_source = null,
-            rate_effective_on = null, crm_amount_owned = true
+            rate_effective_on = null
       where membership_id = $1`,
     [membershipId, cents],
   );

@@ -151,7 +151,7 @@ test('staff can still put a Go Ninja membership on hold, and cancel one', async 
   const held = await ask(owner, 'POST', '/v1/members/pipeline/hold', { memberId: kid.member, reason: 'travel', startOn: day(1), endOn: day(20) });
   assert.ok(held.status < 300, JSON.stringify(held.body));
   const other = await world.kid({ name: 'Ben', location: 'goninjaV', dueOn: day(20) });
-  const gone = await ask(owner, 'POST', '/v1/members/pipeline/cancel', { memberId: other.member, reason: 'Moved away' });
+  const gone = await ask(owner, 'POST', '/v1/members/pipeline/cancel', { memberId: other.member, reason: 'Moved away', canceledOn: today });
   assert.equal(gone.status, 200, JSON.stringify(gone.body));
   assert.equal(await person(other), 'cancelled');
 });
