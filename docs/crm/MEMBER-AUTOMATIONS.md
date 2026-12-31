@@ -18,7 +18,7 @@ It sends the way the first-class follow-ups do: the 5-minute timer, one saved ro
 ## Before a message goes, all of this is true
 
 1. The main switch `member_automations` is on, this school is on, and its group is on.
-2. The owner read these exact words. When any word or day of a group changes in the code, that group stops until the owner reads it again. The old start day stays.
+2. The owner read these exact words. When any word of a group changes in the code, that group stops until the owner reads it again. The old start day stays. A send-day change outside the gear group also stops that group. A change to the gear send days alone does not change the gear wordsMark, so a live gear group keeps sending.
 3. The owner checked that GymDesk's own messages are off at this school.
 4. The student joined, or earned the belt, after the latest of the three switches. Somebody who was a member before is not new. A plan with the word Trial in its name is not a membership. Turning a switch off and on again sets a new day, so students already on their path do not start again.
 5. It is between 10 AM and 7 PM Central.
@@ -47,7 +47,7 @@ The family is read again right before each send. A message that is too late is l
 - A plain thank-you does not pause the family. A question, a concern, or a reply that is not clearly thanks does.
 - Belts count when staff or testing gave them. A belt typed on the profile, or from the GymDesk refresh, counts only when a lower belt is on record. A belt from the first import never counts, and neither does one the student already had, or a lower one than they had. Gear and Athlete Development count from the first Yellow Belt day.
 - A belt with a later record that puts the student lower was a mistake. It sends nothing more, and its open tasks go away. When the real belt comes, it counts.
-- Sparring starts at Camo Belt. The gear messages and the sizing task go out at Yellow Belt, the belt before, so the gear is sized and ordered in time. No message may say that sparring starts at Yellow Belt. A test reads every wording for that. The one-month message names the two belts to Beginners and Adult students only. Tigers do not spar, so their one-month message says nothing about sparring or its gear. It still tells them about weapons. Tiger Leaders do spar. A student whose membership is Tiger Leaders reads that gear is needed when sparring starts, with no belt named, as before. A Tiger and a Tiger Leader in one family get this one message apart, because the words differ.
+- Sparring starts at Camo Belt. The sizing task goes out on the Yellow Belt day. The gear messages go out 28, 38, and 48 days after that belt, so the gear is sized and ordered in time. No message may say that sparring starts at Yellow Belt. A test reads every wording for that. The one-month message names the two belts to Beginners and Adult students only. Tigers do not spar, so their one-month message says nothing about sparring or its gear. It still tells them about weapons. Tiger Leaders do spar. A student whose membership is Tiger Leaders reads that gear is needed when sparring starts, with no belt named, as before. A Tiger and a Tiger Leader in one family get this one message apart, because the words differ.
 - Gear reminders stop when the student has "has gear", or bought a gear set in the Pro Shop, at the register, or in GymDesk.
 - A message the email company refused is not tried again, because it may have taken it. The lead gets a task. A message that was still going out 15 minutes later is closed as "We do not know if it went", with the same kind of task.
 - A reply pauses the family, and the lead gets a task. "Keep going" on Today or in Settings starts it again. A reply that was missed as it came in, for example while the main switch was off, gets its pause and its task from the timer. What a family writes more than 120 days after the last message is not an answer to it: it is in Messages, and nothing stops.
@@ -59,6 +59,6 @@ The family is read again right before each send. A message that is too late is l
 
 ## To change something
 
-- Words or days: `member-automation-words.ts`. The owner has to read that group again.
+- Words: `member-automation-words.ts`. The owner has to read that group again. Gear send days can move without a new read, because the gear wordsMark still uses the days that were approved with the copy.
 - A new message: add a line to `MESSAGES`, and a rule in `allowed()` if not everybody gets it.
 - Tests: `test/member-automations.test.ts` and `test/member-automations-ui.test.ts`.

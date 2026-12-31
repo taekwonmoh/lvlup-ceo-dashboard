@@ -246,8 +246,10 @@ function milestone(p: Reader, n: number): Mail {
 }
 
 // --- sparring gear ------------------------------------------------------------------------
-// Sparring starts at Camo Belt. These go out at Yellow Belt, the belt before, so the gear is sized
-// and ordered in time. No line here may say that sparring starts at Yellow Belt.
+// Sparring starts at Camo Belt. These go out 28 days after Yellow Belt, the belt before, so the
+// gear is sized and ordered in time. No line here may say that sparring starts at Yellow Belt.
+// wordsMark still hashes the days the owner already read (1, 11, 21), so this timing change does
+// not stop a live gear group.
 
 const gearLink = (p: Reader): Block[] => [{ button: ['Open the Pro Shop', SHOP] }, p.gear ? `Look for: ${p.gear}.` : 'Look under Training & Sparring.'];
 const HAVE_GEAR = "Already have gear? Just reply and let us know, and we'll stop these reminders.";
@@ -315,10 +317,10 @@ export const MESSAGES: MessageDef[] = [
   { key: 'ask2', group: 'question', name: 'How is it going? Second time', when: 'Day 75', day: 75, late: 6, counts: 'join', checkin: true, mail: ask },
   { key: 'month3', group: 'checkins', name: 'Three months', when: 'Day 84. Other words when they came fewer than 4 times in the last 30 days (3 on one class a week)', day: 84, late: 7, counts: 'join', checkin: true, mail: month3 },
   ...[10, 25, 50].map((n): MessageDef => ({ key: `classes${n}`, group: 'milestones', name: `${n} classes`, when: `The day after class ${n}`, day: 1, late: 7, counts: 'classes', classes: n, mail: p => milestone(p, n) })),
-  { key: 'gear1', group: 'gear', name: 'Order sparring gear', when: 'The day after Yellow Belt', day: 1, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear1 },
+  { key: 'gear1', group: 'gear', name: 'Order sparring gear', when: '28 days after Yellow Belt', day: 28, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear1 },
   { key: 'adp', group: 'upgrades', name: 'Athlete Development invitation', when: '4 days after Yellow Belt, from age 8, where the school offers it. Staff can say "not yet" before', day: 4, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: adp },
-  { key: 'gear2', group: 'gear', name: 'Get sized', when: '11 days after Yellow Belt', day: 11, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear2 },
-  { key: 'gear3', group: 'gear', name: 'Last gear reminder', when: '21 days after Yellow Belt', day: 21, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear3 },
+  { key: 'gear2', group: 'gear', name: 'Get sized', when: '38 days after Yellow Belt', day: 38, late: 6, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear2 },
+  { key: 'gear3', group: 'gear', name: 'Last gear reminder', when: '48 days after Yellow Belt', day: 48, late: 10, counts: 'yellow', tracks: ['beginners', 'adult'], mail: gear3 },
 ];
 export const messageOf = (key: string) => MESSAGES.find(row => row.key === key);
 
@@ -403,8 +405,14 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
   return out;
 }
 
+/** Days the owner already approved for the gear group. Send days moved later; the hash stays. */
+const GEAR_MARK_DAY: Record<string, number> = { gear1: 1, gear2: 11, gear3: 21 };
+
 /** Changes when any word of a group changes. A group sends only while the owner has read these exact words. */
 export function wordsMark(group: Group): string {
-  const all = MESSAGES.filter(row => row.group === group).flatMap(row => samplesOf(row, 'waunakee', { prices: { four: 10_000, six: 58_500, year: 110_500 }, gear: 'Item' }).map(sample => `${row.key}|${row.day}|${sample.about}|${sample.subject || ''}|${sample.text}`));
+  const all = MESSAGES.filter(row => row.group === group).flatMap(row => {
+    const markDay = group === 'gear' ? GEAR_MARK_DAY[row.key] : row.day;
+    return samplesOf(row, 'waunakee', { prices: { four: 10_000, six: 58_500, year: 110_500 }, gear: 'Item' }).map(sample => `${row.key}|${markDay}|${sample.about}|${sample.subject || ''}|${sample.text}`);
+  });
   return createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 16);
 }
