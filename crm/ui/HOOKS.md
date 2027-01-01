@@ -233,6 +233,21 @@ Badges (LVLUP achievements), at `#badges`, in the LVLUP menu only. In no menu an
 
 `CrmBadgeArt.svg(key, size)` draws one badge as an SVG string. An unknown key draws a plain medal. The block between `BADGE-ART-CORE-START` and `BADGE-ART-CORE-END` is the same text as in lvlupma-website `members/crm-preview/portal-badge-art.js`. `test/achievements-ui.test.ts` here and `portal-achievements.test.js` there check it against the same fingerprint, so change both files and both fingerprints together.
 
+## window.CrmLifeLinks (lifelinks.js), acts `lfl-`
+
+LifeLinks (nominations for LVLUP students, in place of the paper form), at `#lifelinks`, in the LVLUP menu only, under People. In no menu and never asked for until `CrmTools.flag('lifelinks')` is true. Everything comes from `/v1/lifelinks` (`src/lifelinks.ts`, and `docs/crm/LIFELINKS.md`): the four categories with their colours, the lists, the counts, the limits, and what this login may do (`canDecide`). The page works out nothing. Nothing on it charges, discounts or sends.
+
+| Call | When |
+|---|---|
+| `on()` | The switch is on. `tabAllowed('lifelinks')` in `staff.js` reads it. |
+| `count()` | Nominations waiting at the school on screen, for the menu row. 0 until the first answer is back. |
+| `pull(ctx, again)` | Asks for the counts. `staff.js` calls it when it draws the menu row and when the school changes. It asks once for each school unless `again` is true, and never while the switch is off. |
+| `page(ctx)` | The page: To review (approve, decline), Clips to hand out, History, and Add a nomination (find a student, category, reason). |
+| `handle(act, el, ctx)` | Every tap. The search box and the reason box listen for typing by themselves, so the keyboard stays up and what was typed is kept. |
+| `reset()` | Another person signed in. |
+
+`ctx` is `priceCtx()` in `staff.js`: `esc, api, render, live, scope()`. The logo is `ui/lifelinks-logo.png`.
+
 ## The menu (`staff.js`)
 
 One table draws the LVLUP and Both menu everywhere: the side menu of a computer, the narrow strip and the wide menu of an iPad, and More on a phone.

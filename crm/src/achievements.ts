@@ -250,7 +250,7 @@ async function cards(db: Sql, memberIds: string[], forStaff: boolean) {
 // ---------------------------------------------------------------------------
 
 /** The LVLUP students this sign-in may see: a parent's children, or only the student who signed in. */
-async function ownStudents(pool: SqlPool, actor: Actor): Promise<Row[]> {
+export async function ownStudents(pool: SqlPool, actor: Actor): Promise<Row[]> {
   if (actor.role !== 'guardian' && actor.role !== 'member') throw HIDDEN();
   const out: Row[] = [];
   const schools = LVLUP_SCHOOLS.filter(id => !actor.viewAs?.locationIds || actor.viewAs.locationIds.includes(id));
