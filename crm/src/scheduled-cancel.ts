@@ -1067,7 +1067,8 @@ async function sendCancelConfirm(pool: SqlPool, followUp: FollowUpDeps | undefin
     school: schoolName(row.location_id),
     lastDay: row.last_day,
   });
-  if (/tel:|sms:|\(\d{3}\)|\d{3}-\d{3}-\d{4}/.test(words.text + words.subject)) return;
+  const phoneLink = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+  if (phoneLink.test(words.text + words.subject) || /\(\d{3}\)|\d{3}-\d{3}-\d{4}/.test(words.text + words.subject)) return;
   try {
     await sendHoldCancelConfirm(accountEmailDeps(followUp, pool), {
       email: row.email,

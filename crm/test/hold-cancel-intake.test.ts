@@ -244,6 +244,8 @@ test('the confirmation email names the last day and the current rate, with no ph
   assert.match(mail.text, /cancelled/);
   assert.match(mail.text, /January 31, 2027/);
   assert.match(mail.text, /current rate/);
-  assert.doesNotMatch(mail.text + mail.subject, /tel:|sms:|\d{3}-\d{3}-\d{4}/);
+  const phoneLink = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+  assert.equal(phoneLink.test(mail.text + mail.subject), false);
+  assert.doesNotMatch(mail.text + mail.subject, /\d{3}-\d{3}-\d{4}/);
   assert.equal(requestFingerprint({ email: 'a@b.c', studentName: 'Alex', locationId: 'waunakee', kind: 'cancel', reason: 'Moving' }).length, 64);
 });

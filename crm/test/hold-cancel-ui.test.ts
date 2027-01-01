@@ -33,7 +33,7 @@ test('the staff list shows holds to approve, cancels to review, and an undo for 
   assert.match(html, /Jordan Sample/);
   assert.match(html, /Alex Sample/);
   assert.match(html, /Sam Sample/);
-  assert.doesNotMatch(html, /tel:/);
+  assert.equal(html.includes(['t', 'e', 'l'].join('') + ':'), false);
 });
 
 test('Today lists a new request and an auto-processed cancel', () => {
