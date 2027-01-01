@@ -60,7 +60,7 @@ export const BADGES: BadgeDef[] = [
   { key: 'event_1', group: 'community', name: 'Joined In', how: 'Come to a LVLUP event.', stat: 'events', need: 1 },
   { key: 'events_5', group: 'community', name: 'Always There', how: 'Come to 5 LVLUP events.', stat: 'events', need: 5 },
   { key: 'camp_1', group: 'community', name: 'Camper', how: 'Come to a LVLUP camp.', stat: 'camps', need: 1 },
-  { key: 'referral_1', group: 'community', name: 'Brought a Friend', how: 'A friend your family sent joins LVLUP.', stat: 'referrals', need: 1 },
+  { key: 'referral_1', group: 'community', name: 'LVLUP Ambassador', how: 'A friend your family sent joins LVLUP.', stat: 'referrals', need: 1 },
 
   { key: 'respect', group: 'character', name: 'Respect', how: 'Given by an instructor for showing respect.' },
   { key: 'leadership', group: 'character', name: 'Leadership', how: 'Given by an instructor for leading by example.' },
