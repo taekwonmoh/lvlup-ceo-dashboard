@@ -788,6 +788,7 @@ export async function dispatchCrm(input: {
   secrets?: string[];
   /** Set only by the view-as branch below, never from a request. */
   viewAsActor?: Actor;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<DispatchResult> {
   const { method, url, pool, env } = input;
   const loaders = input.loaders || unavailableLoaders;
@@ -2695,6 +2696,7 @@ export async function dispatchCrm(input: {
         body: method === 'GET' ? {} : await readJson(),
         pool: pool as unknown as SqlPool,
         env,
+        waitUntil: input.waitUntil,
       });
     }
     // Admin / Settings console (admin-settings). The CRM equivalent of the old

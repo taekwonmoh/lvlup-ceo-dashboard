@@ -1,6 +1,8 @@
 /** What each of the Worker's timers does. The times are in wrangler.jsonc. */
 import { runAutoCheckins } from '../../src/auto-checkin.ts';
 import { sendDayBeforeReminders } from '../../src/class-reminder-emails.ts';
+import { continueBillingToday } from '../../src/daily-jobs.ts';
+import type { DailyRunDeps } from '../../src/daily-recurring-billing.ts';
 import { runDailyTimer, type TimerEvent } from '../../src/daily-timer.ts';
 import { sendFamilyMail } from '../../src/family-account-mail.ts';
 import { endOldRequests } from '../../src/family-links.ts';
@@ -18,7 +20,8 @@ import type { CrmWorkerEnv } from './app.ts';
  * nothing while it is off: first-class follow-ups, newsletters whose time has come, messages to
  * private lesson instructors, emails about family accounts, and the class reminder for tomorrow that a
  * family asked for.
- * Nothing else runs then, and never billing.
+ * Then, only when today's billing paused for time, the rest of those charges continue.
+ * The 5-minute timer never starts the day's billing.
  */
 export const AUTO_CHECKIN_CRON = '*/5 * * * *';
 
@@ -31,7 +34,7 @@ async function alone(event: string, job: () => Promise<void>): Promise<void> {
   }
 }
 
-export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerEnv, deps: { now?: Date } = {}): Promise<void> {
+export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerEnv, deps: DailyRunDeps = {}): Promise<void> {
   if (event.cron === AUTO_CHECKIN_CRON) {
     await alone('auto_checkin', async () => {
       const run = await runAutoCheckins(pool, env);
@@ -67,6 +70,10 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('class_reminders', async () => {
       const run = await sendDayBeforeReminders(pool, env, { now: deps.now });
       if (run.sent) console.log(JSON.stringify({ event: 'class_reminders', sent: run.sent }));
+    });
+    await alone('billing_continue', async () => {
+      const run = await continueBillingToday(pool, env, deps);
+      if (run) console[run.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'billing_continue', ...run }));
     });
     return;
   }

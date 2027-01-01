@@ -343,7 +343,7 @@ test('one bad family does not stop the others, and a refused school login stops 
   assert.match(second.errorSummary || '', /school_login_failed:waunakee/);
 });
 
-test('out of time and the daily limit leave the rest for the next run, and say so', async () => {
+test('out of time leaves the rest for a continuation the same day, and the daily limit still waits until tomorrow', async () => {
   await Promise.all([w.kid(), w.kid(), w.kid()]);
   const none = await w.run({}, { budgetMs: 0 });
   assert.deepEqual([none.leftoverCount, none.chargedCount], [3, 0]);

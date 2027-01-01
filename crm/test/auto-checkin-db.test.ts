@@ -840,15 +840,16 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
     // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether member messages are on, whether newsletters are on, whether
-    // messages to instructors are on, then whether family requests and the family account emails are on. Nothing else.
+    // messages to instructors are on, then whether family requests and the family account emails are on, then whether billing is on so a leftover run can continue.
+    // The daily jobs themselves are not started.
     assert.deepEqual(
       [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[4] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[5] || ''),
-        seen.slice(6).every(sql => /from crm_feature_flags/.test(sql))],
-      [8, true, true, true, true, true, true, true]);
-    // The last one asks for all switches at once.
+        seen.slice(6, 8).every(sql => /from crm_feature_flags/.test(sql)), /from recurring_billing_config/.test(seen[8] || '')],
+      [9, true, true, true, true, true, true, true, true]);
+    // The last switch read asks for all switches at once.
     assert.deepEqual(keys.slice(0, -1), ['first_class_followups', 'member_automations', 'newsletter_studio', 'lesson_alerts', 'family_links']);
     assert.ok((keys.at(-1) as string[]).includes('family_logins'));
-    assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
+    assert.ok(!seen.some(sql => /job_runs|recurring_billing_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());
     assert.equal(seen.length, 0);

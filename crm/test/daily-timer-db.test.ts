@@ -42,7 +42,7 @@ test('in summer 6 AM bills and the 7 AM timer does nothing, also when 6 AM left 
   const said = await morning('2027-07-05', BOTH);
   assert.deepEqual([said.at(-1), said.filter(line => line === 'billing done').length], ['daily_jobs_other_timer late', 1]);
   assert.deepEqual([paid(), (await billing()).attempts], [['2027-07-05'], 1]);
-  // Out of time before the first charge: it waits for the next morning, as it always did.
+  // Out of time before the first charge: 7 AM still does nothing. The 5-minute timer continues it.
   await w.reset();
   await w.kid({ dueOn: '2027-07-05' });
   await morning('2027-07-05', BOTH, { budgetMs: 0 });

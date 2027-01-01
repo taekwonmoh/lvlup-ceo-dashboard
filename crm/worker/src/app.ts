@@ -345,6 +345,7 @@ export async function handleWorkerRequest(request: Request, env: CrmWorkerEnv, c
       loaders: deps.loaders,
       redact: true,
       secrets,
+      waitUntil: ctx?.waitUntil ? (promise) => ctx.waitUntil!(promise) : undefined,
     });
     if (result.bytes) {
       return withCors(new Response(Buffer.from(result.bytes), {

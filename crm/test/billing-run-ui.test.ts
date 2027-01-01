@@ -188,6 +188,41 @@ test('saving a school that is off sends its date and limit, and a new date on on
   assert.match(page.text(), /New start date for Waunakee/);
 });
 
+test('when today still has payments left, the day picker opens on today and the charge button is there', async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const page = desk('#billing-run', all({
+    [B + 'config']: config({ chargingOn: true, nextRun: { on: '2027-01-06', at: '2027-01-06T12:00:00.000Z' }, schools: [{ locationId: 'waunakee', on: true, paused: false, startOn: today, dayCapCents: null }] }),
+    [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 3, readyCents: 30900 } }),
+    [B + 'runs']: { runs: [], stopped: [], today: { runDate: today, continuing: true, leftoverCount: 3, chargedCount: 10, chargedCents: 100000, declinedCount: 1, going: false, finishedAt: null, runIds: [], schools: {} } },
+  }));
+  await page.settle();
+  await page.settle();
+  assert.match(page.html(), new RegExp('id="br-day"[^>]*value="' + today + '"'));
+  assert.match(page.html(), /data-kind="run"/);
+  assert.match(page.text(), /Charge 3 payments now/);
+});
+
+test('a charge that answers before it finishes shows progress, then the paid and declined counts', async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  let polls = 0;
+  const page = desk('#billing-run', all({
+    [B + 'config']: config({ chargingOn: true, nextRun: { on: today, at: today + 'T12:00:00.000Z' }, schools: config().schools.slice(0, 1) }),
+    [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }),
+    ['POST ' + B + 'run']: { status: 202, body: { id: 'run-1', running: true, chargedCount: 0, declinedCount: 0, leftoverCount: 2, mode: 'live' } },
+    [B + 'runs/run-1']: () => {
+      polls += 1;
+      return { status: 200, body: { id: 'run-1', running: false, finishedAt: today + 'T12:05:00Z', chargedCount: 1, chargedCents: 10300, declinedCount: 1, leftoverCount: 0, mode: 'live', lines: [], stops: [], errorSummary: null } };
+    },
+  }));
+  await page.settle();
+  page.click('br-ask', { 'data-kind': 'run' });
+  page.click('br-go');
+  await page.settle();
+  assert.equal(polls, 1);
+  assert.match(page.text(), /1 payment charged, \$103\.00 · 1 declined/);
+  assert.doesNotMatch(page.text(), /No answer came back/);
+});
+
 test('charging now names one school and the count and total that were shown', async () => {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   const live = { [B + 'config']: config({ chargingOn: true, nextRun: { on: today, at: today + 'T12:00:00.000Z' } }), [B + 'preview']: preview({ on: today, totals: { ...preview().totals, readyCount: 2, readyCents: 20600 } }) };
@@ -967,8 +1002,8 @@ test('a run that was stopped by turning billing off does not say the next run ta
   const all5 = await say([off], 5);
   assert.match(all5, /\$103\.00 · 5 not reached\. The run stopped early\. A school was turned off [^.]*\. The ones not reached are not charged until billing is turned on again\./);
   assert.doesNotMatch(all5, /next run, under|left for the next run/);
-  assert.match(await say([off, { locationId: 'verona', text: 'The run ran out of time.', turnedOff: false, notReached: 2 }], 7),
-    /Where billing was turned off, the ones not reached are not charged until billing is turned on again\. The others wait for the next run, under Who would be charged\./);
+  assert.match(await say([off, { locationId: 'verona', text: 'The run paused so it stays inside the Worker\'s limits. The rest continue on the next timer.', turnedOff: false, continuing: true, notReached: 2 }], 7),
+    /Where billing was turned off, the ones not reached are not charged until billing is turned on again\. The others continue on the next timer\./);
 });
 
 test('a move or an answer that is refused loads the list again behind the box', async () => {

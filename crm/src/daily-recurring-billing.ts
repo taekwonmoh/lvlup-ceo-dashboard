@@ -49,10 +49,19 @@ export {
 } from './billing-plan.ts';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-/** Leaves room under the Worker's 15 minute limit for the charge in progress. */
-const BUDGET_MS = 10 * 60_000;
+/** Leaves room under the Worker's 15 minute limit for the charge in progress. Leftovers continue on the next 5-minute timer. */
+export const BUDGET_MS = 10 * 60_000;
+/**
+ * Each charge is one Authorize.net fetch, and a receipt or a decline notice can be another.
+ * 450 charges leaves room under 1,000 subrequests even when every family is told.
+ */
+export const CHARGE_CAP = 450;
+/** Parallel Authorize.net charges. Five keeps a 400-payment day well under the 10 minute budget. */
+export const CHARGE_CONCURRENCY = 5;
 /** Longer than any charge can take. A claim this old has no process behind it. */
 const STALE_MS = 20 * 60_000;
+/** Schools a later pass the same day does not charge again, because this run already stopped there. */
+export const SCHOOL_STOPS = new Set(['school_login_failed', 'too_many_declines', 'records_not_found', 'gateway_not_answering', 'school_turned_off', 'lvlup_account_stopped']);
 
 export type RecurringBillingEnv = ChargeEnv & FollowUpEnv & CardRescueEnv & {
   AUTHORIZENET_LIVE?: string;
@@ -122,6 +131,8 @@ export type DailyRunResult = {
   lines: RunLine[];
   errorSummary: string | null;
   config: RecurringConfig;
+  /** True when the owner’s request answered before the charges finished. */
+  running?: boolean;
 };
 
 export type DailyRunInput = {
@@ -132,6 +143,8 @@ export type DailyRunInput = {
   confirm?: boolean;
   actorEmail?: string | null;
   locationIds?: string[];
+  /** Schools a continuation does not charge again today, because an earlier pass already stopped there. */
+  skipLocationIds?: string[];
   /** What the person saw before confirming. */
   expectedCount?: number;
   expectedCents?: number;
@@ -143,9 +156,18 @@ export type DailyRunDeps = {
   followUp?: FollowUpDeps;
   now?: Date;
   budgetMs?: number;
+  /** Most charges this invocation may send. Tests set a small number. */
+  chargeCap?: number;
+  /** How many gateway charges may be in flight. Tests can set 1 to keep the old order. */
+  chargeConcurrency?: number;
   /** The time now. Set by the run when `now` is given, and it goes on from there. */
   clock?: () => Date;
+  /** Worker fetch: keep charging after the owner’s request has already answered. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 };
+
+/** HTTP waitUntil lasts about 30 seconds after the answer. Leave room to save the run. */
+export const WAIT_BUDGET_MS = 20_000;
 
 /** What one charge or one save needs to know about the run it belongs to. */
 export type RunContext = {
@@ -630,14 +652,17 @@ async function tellAboutCard(ctx: RunContext, line: PlanLine): Promise<void> {
 
 /** A receipt or notice never changes what happened to the money. */
 async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: FollowUpDeps) => Promise<string>, retryWaits?: number[]): Promise<void> {
-  try {
-    const status = await send({ ...followUpOf(ctx), ...(retryWaits ? { retryWaits } : {}) });
-    // Whoever is sending it writes it down.
-    if (status === 'sending') return;
-    await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
-  } catch {
-    // Nothing to undo.
-  }
+  const work = (async () => {
+    try {
+      const status = await send({ ...followUpOf(ctx), ...(retryWaits ? { retryWaits } : {}) });
+      // Whoever is sending it writes it down.
+      if (status === 'sending') return;
+      await ctx.pool.query(`update recurring_billing_items set notification_status = $2 where id = $1`, [itemId, status]);
+    } catch {
+      // Nothing to undo.
+    }
+  })();
+  await work;
 }
 
 const notSent = (err: unknown) => console.error(JSON.stringify({ event: 'late_tuition_emails_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
@@ -768,20 +793,28 @@ function stopAfter(inRow: Map<string, { unclear: number; declined: number; recor
 }
 
 /**
- * Carry the plan out, one family at a time. Each family is planned again just before its
- * turn, so a payment, hold, or cancellation from a moment ago counts.
+ * Carry the plan out. Families stay in order. Different families, and different schools,
+ * charge together up to `chargeConcurrency`. Each family is planned again just before its
+ * turn, so a payment, hold, or cancellation from a moment ago counts. A batch of families
+ * is planned in one read.
  */
 export async function executePlan(ctx: RunContext, plan: BillingPlan, locationIds: string[]): Promise<{ lines: RunLine[]; notes: string[] }> {
   const lines: RunLine[] = [];
   const notes: string[] = [];
   const started = Date.now();
   const budget = ctx.deps.budgetMs ?? BUDGET_MS;
+  const chargeCap = ctx.deps.chargeCap ?? CHARGE_CAP;
+  const concurrency = Math.min(6, Math.max(1, ctx.deps.chargeConcurrency ?? CHARGE_CONCURRENCY));
+  let charges = 0;
+  const pause = () => off || Date.now() - started >= budget || charges >= chargeCap;
   /** Card accounts nothing more is charged on. */
   const stopped = new Set<string>();
   /** How many bills in a row went wrong on a card account, and how. */
   const inRow = new Map<string, { unclear: number; declined: number; record: number }>();
   let off = false;
-  /** `carrier`: the LVLUP account that takes a Go Ninja bill. */
+  /** A school stays at one charge at a time until a charge there succeeds, so a bad account stops after the same three or eight answers as before. */
+  const healthy = new Set<string>();
+  /** `carrier`: the LVLUP account that takes a Go Ninja bill. Read again before every charge. */
   const stillOn = async (school: string, carrier: string | null = null): Promise<boolean> => {
     const now = await switchesNow(ctx.pool, school, carrier);
     if (now.on && now.schoolOn && now.carrierOn) return true;
@@ -801,34 +834,17 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
       stopped.add(account);
       notes.push(`${stop}:${account}`);
     }
+    if (result.status === 'charged') healthy.add(account);
+    else healthy.delete(account);
     return result;
   };
   const work = (line: PlanLine) => !line.blockedBy && (TAKES_MONEY.has(line.action) || line.action === 'settle' || !!line.moveTo || line.kind !== 'due');
-  for (const family of families(plan)) {
-    // Everyone after this waits for the next run, and is reported.
-    if (off || Date.now() - started >= budget) {
-      lines.push(...family.lines.map(line => runLine(line, work(line) && TAKES_MONEY.has(line.action) ? 'leftover' : plannedStatus(line))));
-      if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
-      continue;
-    }
-    if (!family.lines.some(line => work(line) || (!!line.needsCard && !line.blockedBy))) {
-      lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
-      notes.push(...family.lines.flatMap(line => (line.blockedBy === 'no_own_login' ? [`no_own_login:${line.merchantLocationId}`] : [])));
-      continue;
-    }
-    let fresh: PlanLine[];
-    try {
-      fresh = (await planBillingRun(ctx.pool, { on: ctx.on, locationIds, scheduleIds: family.scheduleIds, config: ctx.config, env: ctx.env })).lines;
-    } catch {
-      notes.push('plan_failed');
-      lines.push(...family.lines.map(line => runLine(line, 'leftover')));
-      continue;
-    }
+
+  const carryFamily = async (family: { scheduleIds: string[]; lines: PlanLine[] }, fresh: PlanLine[]) => {
     for (const line of fresh) {
       const school = line.merchantLocationId;
       try {
         if (line.blockedBy) {
-          // It was ready when the run began, so the school was turned off since.
           const since = (SCHOOL_OFF.has(line.blockedBy) || line.blockedBy === 'lvlup_account_paused') && family.lines.some(was => was.merchantLocationId === school && work(was));
           if (since) notes.push(`${line.blockedBy === 'lvlup_account_paused' ? 'lvlup_account_stopped' : 'school_turned_off'}:${school}`);
           lines.push(runLine(line, since ? 'leftover' : 'skipped', { reason: line.blockedBy }));
@@ -836,7 +852,6 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
         else if (off) lines.push(runLine(line, TAKES_MONEY.has(line.action) ? 'leftover' : plannedStatus(line)));
         else if (line.action === 'settle') lines.push(await settleLine(ctx, line));
         else if (line.action === 'decide') {
-          // First, so a run that stops here tells them the next time.
           await tellAboutCard(ctx, line);
           lines.push(await saveDecision(ctx, line));
         }
@@ -852,21 +867,109 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
         }
         else if (!(await stillOn(school, carrierOf(line)))) lines.push(runLine(line, 'leftover'));
         else if (line.action === 'split') {
-          lines.push(await openAndCharge(ctx, line, async (share, charge) => (off || stopped.has(school) || !(await stillOn(school)) ? runLine(share, 'leftover') : count(school, await charge()))));
+          lines.push(await openAndCharge(ctx, line, async (share, charge) => {
+            if (off || stopped.has(school) || !(await stillOn(school))) return runLine(share, 'leftover');
+            if (pause()) {
+              notes.push(off ? 'turned_off' : 'out_of_time');
+              return runLine(share, 'leftover');
+            }
+            charges += 1;
+            return count(school, await charge());
+          }));
         }
-        else lines.push(count(carrierOf(line) || school, await (line.action === 'share' ? chargeShare(ctx, line) : chargeLine(ctx, line))));
+        else {
+          if (pause()) {
+            notes.push(off ? 'turned_off' : 'out_of_time');
+            lines.push(runLine(line, 'leftover'));
+          } else {
+            charges += 1;
+            lines.push(count(carrierOf(line) || school, await (line.action === 'share' ? chargeShare(ctx, line) : chargeLine(ctx, line))));
+          }
+        }
       } catch (err) {
         if (err instanceof Changed) lines.push(changedLine(line, err));
         else {
-          // One bad record never stops the other families.
           lines.push(runLine(line, 'error', { reason: 'not_saved' }));
           notes.push(`not_saved:${line.scheduleId}`);
           console.error(JSON.stringify({ event: 'recurring_billing_line_failed', scheduleId: line.scheduleId, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
         }
       }
     }
+  };
+
+  const leave = (family: { lines: PlanLine[] }) => {
+    lines.push(...family.lines.map(line => runLine(line, work(line) && TAKES_MONEY.has(line.action) ? 'leftover' : plannedStatus(line))));
+    if (family.lines.some(work)) notes.push(off ? 'turned_off' : 'out_of_time');
+  };
+
+  const runSchool = async (schoolFamilies: Array<{ scheduleIds: string[]; lines: PlanLine[] }>) => {
+    let at = 0;
+    while (at < schoolFamilies.length) {
+      if (pause()) {
+        for (const family of schoolFamilies.slice(at)) leave(family);
+        await saveProgress(ctx.pool, ctx.runId, lines);
+        return;
+      }
+      const chargeAccount = (family: { lines: PlanLine[] }) => {
+        const line = family.lines.find(one => work(one)) || family.lines[0];
+        return line?.method?.merchantLocationId || line?.merchantLocationId || '';
+      };
+      // The first charge on an account runs alone, so a pause or a bad answer stops the next one.
+      // After that account has a success, later families on it may charge together.
+      const batch: typeof schoolFamilies = [];
+      for (const family of schoolFamilies.slice(at)) {
+        const paying = chargeAccount(family);
+        const payingRow = inRow.get(paying);
+        const payingStreak = (payingRow?.declined || 0) + (payingRow?.record || 0) + (payingRow?.unclear || 0);
+        const open = healthy.has(paying) && payingStreak === 0 && !stopped.has(paying);
+        if (!batch.length) {
+          batch.push(family);
+          if (!open) break;
+          continue;
+        }
+        if (!open || batch.length >= concurrency) break;
+        batch.push(family);
+      }
+      at += batch.length;
+      const ready = batch.filter(family => family.lines.some(line => work(line) || (!!line.needsCard && !line.blockedBy)));
+      for (const family of batch) {
+        if (ready.includes(family)) continue;
+        lines.push(...family.lines.map(line => (line.blockedBy ? runLine(line, 'skipped', { reason: line.blockedBy }) : runLine(line, plannedStatus(line)))));
+        notes.push(...family.lines.flatMap(line => (line.blockedBy === 'no_own_login' ? [`no_own_login:${line.merchantLocationId}`] : [])));
+      }
+      if (!ready.length) continue;
+      let fresh: PlanLine[] = [];
+      try {
+        fresh = (await planBillingRun(ctx.pool, { on: ctx.on, locationIds, scheduleIds: ready.flatMap(family => family.scheduleIds), config: ctx.config, env: ctx.env })).lines;
+      } catch {
+        notes.push('plan_failed');
+        for (const family of ready) lines.push(...family.lines.map(line => runLine(line, 'leftover')));
+        continue;
+      }
+      await Promise.all(ready.map(family => carryFamily(family, fresh.filter(line => family.scheduleIds.includes(line.scheduleId)))));
+      await saveProgress(ctx.pool, ctx.runId, lines);
+    }
+  };
+
+  const bySchool = new Map<string, Array<{ scheduleIds: string[]; lines: PlanLine[] }>>();
+  for (const family of families(plan)) {
+    const school = family.lines[0]?.locationId || family.lines[0]?.merchantLocationId || '';
+    bySchool.set(school, [...(bySchool.get(school) || []), family]);
   }
+  await Promise.all([...bySchool.values()].map(runSchool));
   return { lines, notes };
+}
+
+async function saveProgress(pool: SqlPool, runId: string, lines: RunLine[]): Promise<void> {
+  const totals = totalsOf(lines);
+  await pool.query(
+    `update recurring_billing_runs
+        set planned_count = $2, charged_count = $3, declined_count = $4, skipped_count = $5, missing_profile_count = $6, error_count = $7,
+            planned_cents = $8, charged_cents = $9, unconfirmed_count = $10, leftover_count = $11, lines = $12::jsonb
+      where id = $1 and finished_at is null`,
+    [runId, totals.plannedCount, totals.chargedCount, totals.declinedCount, totals.skippedCount, totals.missingProfileCount, totals.errorCount,
+      totals.plannedCents, totals.chargedCents, totals.unconfirmedCount, totals.leftoverCount, JSON.stringify(lines)],
+  ).catch(() => undefined);
 }
 
 /** One billing pass. A dry run reads, saves the list of what would happen, and changes nothing else. */
@@ -876,8 +979,10 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   const today = chicagoToday(now);
   const on = input.billDate || today;
   if (!DAY.test(on)) throw new CrmError(400, 'bad_date', 'Use a date like 2027-01-05.');
-  const locationIds = input.locationIds || [...LOCATION_IDS];
-  for (const id of locationIds) if (!isLocationId(id)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  const asked = input.locationIds || [...LOCATION_IDS];
+  for (const id of asked) if (!isLocationId(id)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  const locationIds = asked.filter(id => !(input.skipLocationIds || []).includes(id));
+  if (!locationIds.length) throw new CrmError(400, 'bad_location', 'Unknown school.');
 
   const config = await loadBillingConfig(pool);
   const manualLive = input.triggeredBy === 'manual' && input.dryRun === false;
@@ -907,29 +1012,77 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
   }
   const mode = live ? 'live' : 'dry_run';
   const runId = await startRun(pool, { on, mode, triggeredBy: input.triggeredBy, actorEmail: input.actorEmail || null, locationIds });
-  let lines: RunLine[];
-  let notes: string[] = [];
-  const followUp = followUpOf({ deps, env, pool });
-  if (live) {
-    // First, while the mail service still knows the emails of a run that stopped yesterday. Only bills
-    // that stay as they are today: one the run may charge or close now is told about afterwards.
-    const same = plan.lines.filter(line => line.itemId && ((line.action === 'skip' && line.reason === 'retry_later') || (line.action === 'decide' && line.reason === 'declined')));
-    if (config.declineNotices && same.length) await sendLateDeclines(pool, followUp, now, on, same.map(line => line.itemId!)).catch(notSent);
-    await sendLateReceipts(pool, followUp, on, true).catch(notSent);
+  const planned = plan.lines.filter(line => TAKES_MONEY.has(line.action) && line.totalCents > 0 && !line.blockedBy);
+  await pool.query(`update recurring_billing_runs set planned_count = $2, planned_cents = $3 where id = $1`, [runId, planned.length, planned.reduce((sum, line) => sum + line.totalCents, 0)]).catch(() => undefined);
+
+  const carryOut = async (): Promise<DailyRunResult> => {
+    let lines: RunLine[];
+    let notes: string[] = [];
+    const followUp = followUpOf({ deps, env, pool });
+    if (live) {
+      const same = plan.lines.filter(line => line.itemId && ((line.action === 'skip' && line.reason === 'retry_later') || (line.action === 'decide' && line.reason === 'declined')));
+      if (config.declineNotices && same.length) await sendLateDeclines(pool, followUp, now, on, same.map(line => line.itemId!)).catch(notSent);
+      await sendLateReceipts(pool, followUp, on, true).catch(notSent);
+    }
+    if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
+    else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
+    const totals = await finishRun(pool, runId, lines, notes);
+    if (live) {
+      if (config.declineNotices) await sendLateDeclines(pool, followUp, now, on).catch(notSent);
+      await sendLateReceipts(pool, followUp, on).catch(notSent);
+      await closeDoneBillTasks(pool).catch(notSent);
+      if (input.triggeredBy === 'manual' && totals.leftoverCount > 0 && pausedForLimits(totals.errorSummary)) {
+        await pool.query(
+          `insert into job_runs (job, run_on, status, detail) values ('billing', $1::date, 'partial', $2::jsonb)
+           on conflict (job, run_on) do update set status = 'partial', finished_at = now(), detail = excluded.detail
+             where job_runs.status <> 'running'`,
+          [on, JSON.stringify({ leftoverCount: totals.leftoverCount, errorSummary: totals.errorSummary, runId })],
+        ).catch(() => undefined);
+      }
+    }
+    return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
+  };
+
+  if (live && input.triggeredBy === 'manual' && deps.waitUntil) {
+    deps.budgetMs = deps.budgetMs ?? WAIT_BUDGET_MS;
+    deps.waitUntil(runDailyRecurringBillingCarry(carryOut, pool, runId));
+    return {
+      id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, running: true,
+      plannedCount: planned.length, chargedCount: 0, declinedCount: 0, skippedCount: 0, missingProfileCount: 0, errorCount: 0,
+      unconfirmedCount: 0, leftoverCount: planned.length, plannedCents: planned.reduce((sum, line) => sum + line.totalCents, 0), chargedCents: 0,
+      lines: [], errorSummary: null, config,
+    };
   }
-  if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
-  else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
-  const totals = await finishRun(pool, runId, lines, notes);
-  if (live) {
-    if (config.declineNotices) await sendLateDeclines(pool, followUp, now, on).catch(notSent);
-    await sendLateReceipts(pool, followUp, on).catch(notSent);
-    await closeDoneBillTasks(pool).catch(notSent);
+  return await carryOut();
+}
+
+async function runDailyRecurringBillingCarry(carryOut: () => Promise<DailyRunResult>, pool: SqlPool, runId: string): Promise<void> {
+  try {
+    await carryOut();
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'manual_billing_failed', runId, message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
+    await pool.query(`update recurring_billing_runs set error_summary = 'not_finished', finished_at = now() where id = $1 and finished_at is null`, [runId]).catch(() => undefined);
   }
-  return { id: runId, runDate: on, mode, triggeredBy: input.triggeredBy, ...totals, lines, config };
 }
 
 /** A run that left bills it was going to charge: where, why, and how many. No school: it is not known which bills it left. `turnedOff`: nothing charges them until billing is turned on again. */
-export type RunStop = { locationId: string | null; text: string; turnedOff: boolean; notReached: number };
+export type RunStop = { locationId: string | null; text: string; turnedOff: boolean; notReached: number; continuing?: boolean };
+
+export const pausedForLimits = (summary: string | null) => (summary || '').split('; ').some(note => note.split(':')[0] === 'out_of_time');
+
+/** Schools this summary says not to charge again on a later pass the same day. */
+export function schoolsStoppedIn(errorSummary: string | null): string[] {
+  return [...new Set((errorSummary || '').split('; ').map(note => note.split(':')).filter(([code, merchant]) => SCHOOL_STOPS.has(code) && merchant)
+    .map(([, merchant]) => LOCATION_IDS.find(id => id === merchant || merchantAccountId(id, null) === merchant) ?? merchant!))];
+}
+
+export async function schoolsStoppedToday(pool: SqlPool, on: string): Promise<string[]> {
+  const rows = (await pool.query(
+    `select error_summary from recurring_billing_runs where run_date = $1::date and mode = 'live' and finished_at is not null`,
+    [on],
+  )).rows;
+  return [...new Set(rows.flatMap(row => schoolsStoppedIn(row.error_summary as string | null)))];
+}
 
 function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationId: string) => boolean = () => true): RunStop[] {
   const stops = [...new Set((errorSummary || '').split('; '))].map(note => note.split(':')).filter(([code]) => STOPS_A_RUN.has(code))
@@ -941,7 +1094,7 @@ function stopsOf(errorSummary: string | null, lines: RunLine[], sees: (locationI
     const rest = left.filter(line => (locationId ? line.locationId === locationId : !named.has(line.locationId)));
     // One that ended for every school is told for each school it left bills at, so another school's run does not answer it.
     const schools = locationId || !rest.length ? [locationId] : [...new Set(rest.map(line => line.locationId))];
-    return schools.map(school => ({ locationId: school, text: runText(code)!, turnedOff: TURNED_OFF.has(code), notReached: rest.filter(line => !school || line.locationId === school).length }));
+    return schools.map(school => ({ locationId: school, text: runText(code)!, turnedOff: TURNED_OFF.has(code), notReached: rest.filter(line => !school || line.locationId === school).length, ...(code === 'out_of_time' ? { continuing: true } : {}) }));
   });
 }
 
@@ -980,6 +1133,8 @@ async function openStops(pool: SqlPool, actor: Actor, now: Date): Promise<Array<
     return stopsOf(run.gone ? 'not_finished' : run.errorSummary, run.lines, id => canSeeLocation(actor, id))
       .map(stop => (run.gone && !stop.locationId && schools.length === 1 ? { ...stop, locationId: schools[0] } : stop))
       .filter(stop => (stop.locationId !== null || run.gone || stop.notReached > 0) && !passed(stop))
+      // Today's pause for time is continued by the 5-minute timer. It is not a stop that waits until tomorrow.
+      .filter(stop => !(stop.continuing && run.runDate === chicagoToday(now)))
       .map(stop => ({ ...stop, runId: run.id, runDate: run.runDate, triggeredBy: run.triggeredBy }));
   });
 }
@@ -1035,7 +1190,62 @@ async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams, no
     `select ${RUN_COLUMNS} from recurring_billing_runs where (location_ids is null or location_ids && $1::text[]) and actor_email is distinct from 'system:desk-payments' order by run_date desc, started_at desc limit ${limit}`,
     [seesRun(actor)],
   );
-  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)), /** Runs that stopped early and nobody has run again since. */ stopped: await openStops(pool, actor, now) } };
+  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)), /** Runs that stopped early and nobody has run again since. */ stopped: await openStops(pool, actor, now), today: await todayBilling(pool, actor, now) } };
+}
+
+type TodaySchool = { chargedCount: number; chargedCents: number; declinedCount: number; errorCount: number; unconfirmedCount: number; leftoverCount: number };
+
+/** What today's live runs have done so far, including a continuation after a pause. */
+async function todayBilling(pool: SqlPool, actor: Actor, now: Date) {
+  const on = chicagoToday(now);
+  const rows = (await pool.query(
+    `select id::text as id, triggered_by, started_at, finished_at, error_summary, leftover_count, lines
+       from recurring_billing_runs
+      where run_date = $1::date and mode = 'live' and actor_email is distinct from 'system:desk-payments'
+      order by started_at`,
+    [on],
+  )).rows;
+  if (!rows.length) return null;
+  const empty = (): TodaySchool => ({ chargedCount: 0, chargedCents: 0, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0 });
+  const schools: Record<string, TodaySchool> = {};
+  const all = empty();
+  const add = (into: TodaySchool, line: RunLine) => {
+    if (!canSeeLocation(actor, line.locationId)) return;
+    if (line.status === 'charged') { into.chargedCount += 1; into.chargedCents += line.totalCents; }
+    if (line.status === 'declined') into.declinedCount += 1;
+    if (line.status === 'error') into.errorCount += 1;
+    if (line.status === 'unconfirmed') into.unconfirmedCount += 1;
+  };
+  for (const row of rows) {
+    for (const line of (Array.isArray(row.lines) ? row.lines : []) as RunLine[]) {
+      add(all, line);
+      schools[line.locationId] ||= empty();
+      add(schools[line.locationId], line);
+    }
+  }
+  const last = rows[rows.length - 1];
+  const going = !last.finished_at && now.getTime() - new Date(last.started_at as string).getTime() <= STILL_GOING_MS;
+  const pause = [...rows].reverse().find(row => row.finished_at && Number(row.leftover_count) > 0 && pausedForLimits(row.error_summary as string | null));
+  const charged = new Set(rows.flatMap(row => ((Array.isArray(row.lines) ? row.lines : []) as RunLine[]).filter(line => line.status === 'charged' || line.status === 'declined' || line.status === 'settled').map(line => line.scheduleId)));
+  const still = pause ? ((Array.isArray(pause.lines) ? pause.lines : []) as RunLine[]).filter(line => line.status === 'leftover' && !charged.has(line.scheduleId) && canSeeLocation(actor, line.locationId)) : [];
+  const continuing = going || still.length > 0;
+  all.leftoverCount = continuing ? still.length : 0;
+  if (continuing) {
+    for (const line of still) {
+      schools[line.locationId] ||= empty();
+      schools[line.locationId].leftoverCount += 1;
+    }
+  }
+  const finishedAt = !continuing && last.finished_at ? new Date(last.finished_at as string).toISOString() : null;
+  return {
+    runDate: on,
+    going,
+    continuing,
+    finishedAt,
+    runIds: rows.map(row => String(row.id)),
+    ...all,
+    schools,
+  };
 }
 
 /** Names are joined when a run is opened, never saved with it. */
@@ -1051,7 +1261,7 @@ async function getRun(pool: SqlPool, actor: Actor, id: string) {
        from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
     [[...new Set(view.lines.flatMap(line => line.membershipId || []))]],
   )).rows.map(item => [String(item.id), { names: String(item.names), memberId: String(item.member_id) }]));
-  return { status: 200, body: { ...view, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '')?.names || '', memberId: names.get(line.membershipId || '')?.memberId || null, reasonText: runText(line.reason),
+  return { status: 200, body: { ...view, running: !view.finishedAt, lines: view.lines.map(line => ({ ...line, memberNames: names.get(line.membershipId || '')?.names || '', memberId: names.get(line.membershipId || '')?.memberId || null, reasonText: runText(line.reason),
     ...(line.shares ? { shares: line.shares.map(share => ({ ...share, reasonText: runText(share.reason) })) } : {}) })) } };
 }
 
@@ -1080,7 +1290,7 @@ async function triggerRun(pool: SqlPool, actor: Actor, body: Record<string, unkn
     expectedCount: optionalInt(body.expectedCount),
     expectedCents: optionalInt(body.expectedCents),
   }, deps);
-  return { status: 200, body: { ...result, stops: stopsOf(result.errorSummary, result.lines) } };
+  return { status: result.running ? 202 : 200, body: { ...result, stops: stopsOf(result.errorSummary, result.lines) } };
 }
 
 export async function handleDailyRecurringBilling(ctx: {
@@ -1092,12 +1302,13 @@ export async function handleDailyRecurringBilling(ctx: {
   pool: SqlPool;
   env: RecurringBillingEnv;
   deps?: DailyRunDeps;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<{ status: number; body: unknown }> {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertFinance(ctx.actor);
   try {
     if (ctx.parts.length === 5) return await getRun(ctx.pool, ctx.actor, ctx.parts[4]);
-    if (ctx.method === 'POST') return await triggerRun(ctx.pool, ctx.actor, ctx.body, ctx.env, ctx.deps || {});
+    if (ctx.method === 'POST') return await triggerRun(ctx.pool, ctx.actor, ctx.body, ctx.env, { ...(ctx.deps || {}), ...(ctx.waitUntil ? { waitUntil: ctx.waitUntil } : {}) });
     return await listRuns(ctx.pool, ctx.actor, ctx.search, ctx.deps?.now || new Date());
   } catch (err) {
     rethrowDb(err);

@@ -808,8 +808,10 @@ test('an owner of one school is told whose answer it takes', async () => {
 test('a stop says whether the next run takes the rest, and says it once', async () => {
   await manyKids(2, null);
   await w.run({}, { budgetMs: 0 });
-  const [late] = (await call('GET', '/v1/admin/billing/runs')).stopped;
-  assert.deepEqual([late.text, late.turnedOff, late.notReached], ['The run ran out of time.', false, 2]);
+  const paused = await call('GET', '/v1/admin/billing/runs');
+  assert.equal(paused.stopped.length, 0, 'today a pause for time continues, so it is not a stop that waits until tomorrow');
+  assert.equal(paused.today.continuing, true);
+  assert.equal(paused.today.leftoverCount, 2);
   for (const note of ['turned_off', 'school_turned_off:waunakee']) {
     await w.pool.query('update recurring_billing_runs set error_summary = $1', [note]);
     const [off] = (await call('GET', '/v1/admin/billing/runs')).stopped;
@@ -896,14 +898,15 @@ test('a run that ran out of time is still told about at one school after another
   const east = await manyKids(2, null, 'eastmad');
   await w.run({}, { budgetMs: 0 });
   assert.equal(w.charges.length, 0);
-  const stopped = async () => (await call('GET', '/v1/admin/billing/runs')).stopped.map((stop: any) => [stop.locationId, stop.notReached]).sort();
-  assert.deepEqual(await stopped(), [['eastmad', 2], ['waunakee', 2]]);
+  const body = async () => call('GET', '/v1/admin/billing/runs');
+  assert.equal((await body()).today.continuing, true);
+  assert.equal((await body()).today.leftoverCount, 4);
   const look = await call('GET', '/v1/admin/billing/preview?location=eastmad');
   await call('POST', '/v1/admin/billing/run', { dryRun: false, confirm: true, locationId: 'eastmad', expectedCount: 2, expectedCents: look.totals.totalCents });
   assert.deepEqual([chargesFor(east[0]).length, chargesFor(east[1]).length], [1, 1]);
-  assert.deepEqual(await stopped(), [['waunakee', 2]]);
+  assert.equal((await body()).today.continuing, true, 'Waunakee is still waiting for the continuation');
   await w.at('2027-01-02').run();
-  assert.deepEqual(await stopped(), []);
+  assert.equal((await body()).today?.continuing || false, false);
 });
 
 test('a morning run for every school that never ended is told about until each school that bills was run', async () => {

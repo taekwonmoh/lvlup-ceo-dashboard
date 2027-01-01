@@ -1,4 +1,4 @@
-/** The Worker has two daily timers and a 5-minute one. The 5-minute one checks students in and sends free class messages. It must never run the daily jobs, which include billing. */
+/** The Worker has two daily timers and a 5-minute one. The 5-minute one checks students in and sends free class messages. It must never start the daily jobs. It continues billing only after a pause for time. */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
