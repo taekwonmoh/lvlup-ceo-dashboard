@@ -2235,7 +2235,7 @@
       if (shiftOn()) rows = rows.concat(shiftDesk().finds());
     }
     if (tabAllowed('family-groups')) rows.push({ kind: 'page', tab: 'family-groups', title: 'Families to group', hint: 'One family on separate accounts', words: 'household merge siblings duplicate', hash: '#families-to-group' });
-    if (tabAllowed('badges')) rows.push({ kind: 'page', tab: 'badges', title: 'Badges', hint: 'Give a character badge, and rewards to hand out', words: 'badge achievement award respect leadership perseverance helping reward patch', hash: '#badges' });
+    if (tabAllowed('badges')) rows.push({ kind: 'page', tab: 'badges', title: 'Badges', hint: 'A student’s badges, and give a character badge', words: 'badge achievement award respect leadership perseverance helping', hash: '#badges' });
     if (tabAllowed('prices')) rows.push({ kind: 'page', tab: 'prices', title: 'Price sheet', hint: 'What memberships, upgrades and fees cost', words: 'price cost how much tuition upgrade fee discount', hash: '#prices' });
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
     if (partyMenu('railbtn')) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
