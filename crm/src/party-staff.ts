@@ -42,6 +42,7 @@ import { canRefund, cardRefundsOffText, cardRefundsOn } from './refund-access.ts
 import { canDiscount, canEnroll, platformRoleOf } from './scope.ts';
 import { assertSwitch, isOwnerActor } from './staff-access.ts';
 import { readOpaqueData } from './staff-payment-vault.ts';
+import { handlePartyChecklist } from './party-checklist.ts';
 
 type Db = Pick<Sql, 'query'>;
 const refuse = (status: number, code: string, message: string) => new CrmError(status, code, message);
@@ -750,6 +751,10 @@ export async function handlePartyStaff(input: Input): Promise<Answer | null> {
     if (method === 'GET' && depth === 2) {
       await myParty(pool, actor, id);
       return { status: 200, body: await partyView(pool, actor, id) };
+    }
+    // Instructors host parties. The checklist is theirs, even though other party writes stay at the desk.
+    if (parts[4] === 'checklist') {
+      return handlePartyChecklist({ method, parts, body, pool, actor });
     }
     if (depth >= 2 && (method === 'POST' || method === 'PATCH')) {
       await myParty(pool, actor, id);

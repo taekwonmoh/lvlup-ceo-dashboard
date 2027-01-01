@@ -15,7 +15,7 @@
   var CHECKING = 'This payment is being checked. Do not charge again.';
   var S = fresh();
 
-  function fresh() { return { loc: '', month: '', view: 'board', id: '', cache: {}, note: null, sheet: null, book: null, panel: false, waiver: null, started: false }; }
+  function fresh() { return { loc: '', month: '', view: 'board', id: '', tab: 'party', cache: {}, note: null, sheet: null, book: null, panel: false, waiver: null, started: false }; }
   /** Another person may be next on this iPad, so nothing that was read or typed stays. An answer still on its way is dropped. */
   function reset() { S = fresh(); }
 
@@ -84,6 +84,8 @@
   function boardOf(ctx, loc, from, to, key) { return ask(ctx, key || 'board|' + loc + '|' + from, '/v1/parties/board?locationId=' + loc + '&from=' + from + '&to=' + to, 'times'); }
   function monthBoard(ctx) { return boardOf(ctx, S.loc, S.month + '-01', lastDay(S.month)); }
   function party(ctx, id) { return ask(ctx, 'party|' + id, '/v1/parties/bookings/' + encodeURIComponent(id)); }
+  function checklist(ctx, id) { return ask(ctx, 'check|' + id, '/v1/parties/bookings/' + encodeURIComponent(id) + '/checklist'); }
+  function keepCheck(id, body) { S.cache['check|' + id] = { at: Date.now(), busy: false, state: 'ready', body: body, message: '' }; }
 
   function button(ctx, act, label, attrs, cls) {
     return '<button type="button" class="' + (cls || 'big') + '" data-act="' + act + '"' + Object.keys(attrs || {}).map(function (at) {
@@ -357,7 +359,20 @@
       html += '<section class="card"><h2>Links to give the family</h2>' + (live ? '' : '<p class="meta">Both links now say that the party is canceled.</p>') +
         (p.guestLink ? linkRow(ctx, 'pd-guest-link', 'Guest link', 'Guests say who is coming here.', p.guestLink, qrLink(p) ? button(ctx, 'pd-qr', 'QR code') : '') : '') + (p.hostLink ? linkRow(ctx, 'pd-host-link', 'Host link', 'Only for the family that booked. It shows the guest list.', p.hostLink) : '') + '</section>';
     }
-    html += '</div><section class="card"><div class="split"><h2>Guests (' + coming.length + ')</h2>' + (live && may.book ? button(ctx, 'pd-guest', 'Add a guest', { 'data-id': '' }, 'chip') : '') + '</div>' +
+    html += '</div>';
+    var check = checklist(ctx, p.id);
+    var checkOn = check.body && check.body.on === true;
+    if (checkOn) {
+      html += '<div class="pd-tabs pc-tabs" role="group" aria-label="Party page">' +
+        button(ctx, 'pd-tab', 'Party', { 'data-tab': 'party', 'aria-pressed': S.tab !== 'checklist' ? 'true' : 'false' }, 'chip' + (S.tab !== 'checklist' ? ' on' : '')) +
+        button(ctx, 'pd-tab', 'Checklist', { 'data-tab': 'checklist', 'aria-pressed': S.tab === 'checklist' ? 'true' : 'false' }, 'chip' + (S.tab === 'checklist' ? ' on' : '')) +
+        '</div>';
+    }
+    if (checkOn && S.tab === 'checklist') {
+      html += (root.CrmPartyChecklist ? root.CrmPartyChecklist.html(ctx, check.body, !live) : '<p class="quiet">The checklist did not load.</p>');
+      return html;
+    }
+    html += '<section class="card"><div class="split"><h2>Guests (' + coming.length + ')</h2>' + (live && may.book ? button(ctx, 'pd-guest', 'Add a guest', { 'data-id': '' }, 'chip') : '') + '</div>' +
       (p.birthdayWaiver === 'needed' || p.birthdayWaiver === 'at_desk' ? '<p class="meta">Waiver of the birthday child: ' + (p.birthdayWaiver === 'needed' ? 'not signed yet' : 'sign at the desk') + '</p>' : p.birthdayWaiver === 'signed' ? '<p class="meta">Waiver of the birthday child: signed</p>' : '') +
       (coming.length ? '<ul class="pd-guests">' + coming.map(function (g) { return guestHtml(ctx, g, live && may.book); }).join('') + '</ul>' : '<p class="quiet">Nobody is on the list yet.</p>') + '</section>';
     if ((p.history || []).length) html += '<section class="card"><h2>What happened</h2><ul class="pd-history">' + p.history.map(function (h) { return '<li>' + esc(h.text) + '<div class="meta">' + esc([stamp(h.at), h.by].filter(Boolean).join(' · ')) + '</div></li>'; }).join('') + '</ul></section>';
@@ -661,7 +676,7 @@
     });
   }
   function keepParty(body) { if (body && body.id) S.cache['party|' + body.id] = { at: Date.now(), busy: false, state: 'ready', body: body, message: '' }; }
-  function flash(text) { S.note = { tone: 'ok', text: text }; }
+  function flash(text, tone) { S.note = { tone: tone || 'ok', text: text }; }
   function current() { var row = S.cache['party|' + S.id]; return row && row.body; }
 
   function choice(ctx, sheet, label) {
@@ -794,7 +809,7 @@
   /** Opened from Today, More, or a link. A payment with no answer is not walked away from. */
   function open() { if (!(S.book && (S.book.busy || S.book.step === 'checking'))) { S.view = 'board'; S.book = null; } S.sheet = null; S.note = null; }
 
-  function go(ctx, view, id) { S.view = view; S.id = id || ''; S.note = null; S.sheet = null; S.book = null; ctx.render(); if (root.scrollTo) root.scrollTo(0, 0); }
+  function go(ctx, view, id) { S.view = view; S.id = id || ''; S.tab = 'party'; S.note = null; S.sheet = null; S.book = null; ctx.render(); if (root.scrollTo) root.scrollTo(0, 0); }
 
   function copy(ctx, id) {
     var node = el(id);
@@ -878,7 +893,7 @@
   function handle(act, node, ctx) {
     // The refund window closed. What is still to give back may be different now.
     if (act === 'tx-refund-close') { stale(); return false; }
-    if (act.indexOf('pd-') !== 0) return false;
+    if (act.indexOf('pd-') !== 0 && act.indexOf('pc-') !== 0) return false;
     if (!signedIn(ctx)) return true;
     var at = function (key) { return node.getAttribute(key) || ''; };
     var s = S.sheet;
@@ -891,6 +906,8 @@
     if (act === 'pd-resume') { resume(ctx); ctx.render(); return true; }
     if (act === 'pd-board') { go(ctx, 'board'); return true; }
     if (act === 'pd-party') { go(ctx, 'party', at('data-id')); return true; }
+    if (act === 'pd-tab') { S.tab = at('data-tab') === 'checklist' ? 'checklist' : 'party'; ctx.render(); return true; }
+    if (act.indexOf('pc-') === 0) { checkAct(act, node, ctx); return true; }
     if (act === 'pd-copy') { copy(ctx, at('data-from')); return true; }
     if (act === 'pd-qr') { openQr(ctx); return true; }
     if (act === 'pd-qr-save') { if (s && s.kind === 'qr' && s.picture) saveQr(ctx, s); return true; }
@@ -1009,6 +1026,18 @@
   /** Keeps what is typed, so a redraw loses nothing. The card is never kept here. */
   function onInput(target, ctx) {
     var id = target.id || '';
+    if (id.indexOf('pc-') === 0) {
+      var p = current();
+      var kit = root.CrmPartyChecklist;
+      if (!p || !kit) return true;
+      if (id === 'pc-last-party') {
+        checkAct('pc-last', { getAttribute: function () { return target.checked ? '1' : '0'; } }, ctx);
+      } else if (id === 'pc-incident-on') {
+        var row = S.cache['check|' + p.id];
+        if (row && row.body) { row.body.incident = Object.assign({}, row.body.incident || {}, { occurred: !!target.checked }); ctx.render(); }
+      }
+      return true;
+    }
     if (id.indexOf('pd-') !== 0) return false;
     var b = S.book;
     var s = S.sheet;
@@ -1037,10 +1066,42 @@
     return true;
   }
 
+  function checkAct(act, node, ctx) {
+    var p = current();
+    var kit = root.CrmPartyChecklist;
+    if (!p || !kit || S.busy) return;
+    var n = node.getAttribute('data-n') || '';
+    var path = '/v1/parties/bookings/' + encodeURIComponent(p.id) + '/checklist';
+    var send = function (method, url, body, done) {
+      S.busy = true;
+      ctx.api(url, { method: method, body: body }).then(function (res) {
+        S.busy = false;
+        if (res && res.ok && res.body) { keepCheck(p.id, res.body); if (done) done(res.body); }
+        else flash((res && res.body && res.body.error && res.body.error.message) || 'The checklist did not save.', 'bad');
+        ctx.render();
+      });
+    };
+    if (act === 'pc-initial') {
+      var extra = kit.fieldValue('pc-extra-' + n);
+      var note = kit.fieldValue('pc-note-' + n);
+      send('POST', path + '/steps/' + encodeURIComponent(n), { extra: extra || undefined, note: note || undefined });
+      return;
+    }
+    if (act === 'pc-undo') { send('POST', path + '/steps/' + encodeURIComponent(n) + '/undo', {}); return; }
+    if (act === 'pc-save-note') { send('PATCH', path + '/steps/' + encodeURIComponent(n), { note: kit.fieldValue('pc-note-' + n) }); return; }
+    if (act === 'pc-skip-photo') { send('PATCH', path, { photoSkipped: true }); return; }
+    if (act === 'pc-complete') { send('POST', path + '/complete', {}, function () { flash('Checklist complete.'); }); return; }
+    if (act === 'pc-save-fields') {
+      send('PATCH', path, { tip: kit.fieldValue('pc-tip'), suppliesLow: kit.fieldValue('pc-supplies'), incident: kit.incidentFromPage() });
+      return;
+    }
+    if (act === 'pc-last') { send('PATCH', path, { lastParty: node.getAttribute('data-on') === '1' }); }
+  }
+
   /** A redraw replaces every box. The typed card stays in the boxes, in this page only. */
   function keep() {
     var active = document.activeElement;
-    var focus = active && active.id && active.id.indexOf('pd-') === 0 ? active.id : '';
+    var focus = active && active.id && (active.id.indexOf('pd-') === 0 || active.id.indexOf('pc-') === 0) ? active.id : '';
     var rows = CARD.map(function (id) { var node = el(id); return node && node.value ? [id, node.value] : null; }).filter(Boolean);
     if (!focus && !rows.length) return null;
     var from = null;

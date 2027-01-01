@@ -47,6 +47,8 @@ export const FEATURE_KEYS = [
   'private_lessons_online',
   'private_lesson_setup',
   'achievements',
+  'party_checklist',
+  'party_checklist_slack',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
