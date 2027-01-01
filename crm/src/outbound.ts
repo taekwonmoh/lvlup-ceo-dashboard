@@ -60,7 +60,7 @@ export type OutboundRequest = {
     text: string;
     textBody: string;
     html?: string;
-    attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[];
+    attachments?: { cid?: string; filename: string; contentType: string; contentBase64: string }[];
     /** The words with their picture marks (email-pictures.ts), kept on the log next to the plain text. */
     pictured?: string;
   };
@@ -436,7 +436,7 @@ async function putOnWire(
   env: OutboundEnv | undefined,
   req: OutboundRequest,
   to: string,
-  rendered: { subject: string; text: string; textBody: string; html?: string; attachments?: { cid: string; filename: string; contentType: string; contentBase64: string }[] },
+  rendered: { subject: string; text: string; textBody: string; html?: string; attachments?: { cid?: string; filename: string; contentType: string; contentBase64: string }[] },
   deps: OutboundDeps,
 ): Promise<string> {
   // The channel flag is the gate. The shared automation flag stays whatever the
@@ -464,7 +464,7 @@ async function putOnWire(
             filename: file.filename,
             content: file.contentBase64,
             contentType: file.contentType,
-            contentId: file.cid,
+            ...(file.cid ? { contentId: file.cid } : {}),
           })),
         } : {}),
         ...(req.unsubscribeUrl ? { unsubscribeUrl: req.unsubscribeUrl } : {}),
