@@ -46,6 +46,7 @@ export const FEATURE_KEYS = [
   'price_sheet',
   'private_lessons_online',
   'private_lesson_setup',
+  'achievements',
 ] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
