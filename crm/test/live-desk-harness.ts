@@ -38,8 +38,9 @@ function fits(query: string, width: number) {
  * clock is the time on the wall at the school, like '16:25'. Left out, it is the real time.
  * `saved` is what this browser already had in localStorage.
  * `signedOut` boots the page with no login at all, as a kiosk or a new phone opens it.
+ * `day` pins the calendar date, like '2027-01-01', so a test does not follow the real clock.
  */
-export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}, signedOut = false) {
+export function bootDesk(hash: string, first: Answer, width = 0, clock = '', saved: Record<string, string> = {}, signedOut = false, day = '') {
   let answer = first;
   const calls: string[] = [];
   /** Form fields a test has filled in, by element id. */
@@ -119,7 +120,9 @@ export function bootDesk(hash: string, first: Answer, width = 0, clock = '', sav
   context.window = context;
   context.self = context;
   vm.createContext(context);
-  if (clock) vm.runInContext(`{ const Real = Date;
+  if (day) vm.runInContext(`{ const Real = Date; const pinned = Date.parse('${day}T18:00:00Z');
+    globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(pinned); } static now() { return pinned; } }; }`, context);
+  else if (clock) vm.runInContext(`{ const Real = Date;
     const part = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Real()).split(':').map(Number);
     const want = '${clock}'.split(':').map(Number);
     const by = ((want[0] - part[0]) * 60 + want[1] - part[1]) * 60000;

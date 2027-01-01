@@ -1,6 +1,6 @@
 /* How we are doing, the morning card, and the four numbers on Billing.
    Every number comes from the server: GET /v1/financials/summary?view=doing, and the billing
-   run's own record. Nothing is added up here that the server already answered, and nothing on
+   day's own totals. Nothing is added up here that the server already answered, and nothing on
    these screens charges a card or sends a message. */
 (function (root) {
   var RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['last', 'Last month'], ['year', 'This year']];
@@ -246,6 +246,14 @@
   function isMorning(run) { return run.mode === 'live' && run.triggeredBy === 'cron'; }
 
   function runLines(ctx, id) { return load(ctx, 'run', '/v1/admin/billing/runs/' + encodeURIComponent(id), function (body) { return Array.isArray(body.lines); }); }
+  function dayLines(ctx) { return load(ctx, 'day', '/v1/admin/billing/runs/today', function (body) { return Array.isArray(body.lines); }); }
+
+  /** The day's totals for one school, when a school is picked. */
+  function dayAtSchool(day, school) {
+    if (!school) return day;
+    var empty = { chargedCount: 0, chargedCents: 0, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0 };
+    return Object.assign({}, empty, (day.schools && day.schools[school]) || {}, { runDate: day.runDate, laterRuns: day.laterRuns, going: day.going });
+  }
 
   /** The run's record for one school, when a school is picked and the run was for more of them. */
   function atSchool(ctx, run, school, many) {
@@ -285,6 +293,7 @@
     var preview = given ? given.next : load(ctx, 'next', '/v1/admin/billing/preview?on=' + view.nextRun.on + (school ? '&location=' + school : ''), function (body) { return !!body.totals; });
     var run = (runs.body.runs || []).filter(isMorning)[0];
     var now = today();
+    var dayRun = runs.body.today && runs.body.today.runDate === now ? runs.body.today : null;
     var stops = (runs.body.stopped || []).filter(function (stop) { return !school || !stop.locationId || stop.locationId === school; });
     var said = !!given;
     var start = firstStart(view, school);
@@ -295,8 +304,10 @@
     stops.forEach(function (stop) {
       bad = true;
       if (said) return;
+      var left = stop.notReached;
+      if (dayRun && stop.runDate === now) left = school ? dayAtSchool(dayRun, school).leftoverCount : dayRun.leftoverCount;
       parts.push('<p class="on-alert" role="alert"><strong>The ' + (stop.triggeredBy === 'cron' ? 'morning run' : 'run') + ' on ' + esc(day(stop.runDate)) + ' stopped early' + (stop.locationId ? ' at ' + esc(names(ctx, [stop.locationId])) : '') + '.</strong> ' + esc(stop.text) +
-        (stop.notReached ? ' ' + esc(count(stop.notReached, 'payment was', 'payments were')) + ' not reached.' + (stop.turnedOff ? (stop.notReached === 1 ? ' It is' : ' They are') + ' not charged until billing is turned on again.' : (stop.notReached === 1 ? ' It waits' : ' They wait') + ' for the next run.') : '') + '</p>');
+        (left ? ' ' + esc(count(left, 'payment was', 'payments were')) + ' not reached.' + (stop.turnedOff ? (left === 1 ? ' It is' : ' They are') + ' not charged until billing is turned on again.' : (left === 1 ? ' It waits' : ' They wait') + ' for the next run.') : '') + '</p>');
     });
     var on = view.chargingOn && !!start;
     // The run of today is late a quarter of an hour after its time.
@@ -308,10 +319,10 @@
     else if (due && (!run || run.runDate < now)) {
       bad = true;
       parts.push('<p class="on-alert" role="alert"><strong>This morning’s run did not start.</strong> Nobody was charged by itself today. What was due waits for the next run.</p>');
-    } else if (!run && !stops.length) parts.push('<p>The first run is on <strong>' + esc(day(start > view.nextRun.on ? start : view.nextRun.on, { weekday: 'long', month: 'long', day: 'numeric' })) + '</strong>.</p>');
-    if (run) {
-      var did = atSchool(ctx, run, school, view.schools.length > 1);
-      when = run.runDate === now ? 'This morning' : day(run.runDate, { weekday: 'long', month: 'short', day: 'numeric' });
+    } else if (!run && !dayRun && !stops.length) parts.push('<p>The first run is on <strong>' + esc(day(start > view.nextRun.on ? start : view.nextRun.on, { weekday: 'long', month: 'long', day: 'numeric' })) + '</strong>.</p>');
+    if (dayRun || run) {
+      var did = dayRun ? dayAtSchool(dayRun, school) : atSchool(ctx, run, school, view.schools.length > 1);
+      when = dayRun ? (dayRun.laterRuns ? 'Today' : 'This morning') : run.runDate === now ? 'This morning' : day(run.runDate, { weekday: 'long', month: 'short', day: 'numeric' });
       if (!did) parts.push('<p class="quiet" role="status">Looking up this morning.</p>');
       else if (did.failed) parts.push('<p>' + esc(when) + ': what the run did at ' + esc(names(ctx, [school])) + ' could not be read. ' + link('on-again', 'Try again', ' data-name="run"') + '</p>');
       else {
@@ -319,9 +330,10 @@
         if (did.errorCount) also.push(count(did.errorCount, 'did not go through', 'did not go through'));
         if (did.unconfirmedCount) also.push(did.unconfirmedCount + (did.unconfirmedCount === 1 ? ' has' : ' have') + ' no clear answer');
         if (did.leftoverCount && !stops.length) also.push(did.leftoverCount + (did.leftoverCount === 1 ? ' waits' : ' wait') + ' for the next run');
+        var going = dayRun ? dayRun.going : run && !run.finishedAt;
         parts.push('<div class="on-did"><p class="on-did-line"><span class="on-did-when">' + esc(when) + ':</span> <strong>' + esc(did.chargedCount.toLocaleString('en-US')) + ' paid, <span class="tabular">' + esc(ctx.money(did.chargedCents)) + '</span>.</strong> ' +
-          (did.declinedCount ? '<strong class="on-declined">' + did.declinedCount.toLocaleString('en-US') + ' declined.</strong>' : 'None declined.') + (also.length ? ' ' + esc(also.join(', ')) + '.' : '') + (run.finishedAt ? '' : ' It is still going.') + '</p>' +
-          '<div class="on-links">' + (did.chargedCount ? link('on-run', 'See who paid') : '') + (did.declinedCount ? link('on-fix', 'See payments to fix') : '') + '</div></div>');
+          (did.declinedCount ? '<strong class="on-declined">' + did.declinedCount.toLocaleString('en-US') + ' declined.</strong>' : 'None declined.') + (also.length ? ' ' + esc(also.join(', ')) + '.' : '') + (going ? ' It is still going.' : '') + '</p>' +
+          '<div class="on-links">' + (did.chargedCount ? link('on-run', 'See who paid') : '') + (did.declinedCount || did.errorCount ? link('on-fix', 'See payments to fix') : '') + '</div></div>');
       }
     }
     if (on) {
@@ -336,7 +348,7 @@
           (n && Array.isArray(preview.body.lines) ? '<div class="on-links">' + link('on-next', 'Show who') + '</div>' : '') + '</div>');
       }
     }
-    var over = sheet && sheet.kind === 'run' && run ? runSheet(ctx, run, school, when) : sheet && sheet.kind === 'next' && next && preview.state === 'ready' ? nextSheet(ctx, preview.body, school, next) : '';
+    var over = sheet && sheet.kind === 'run' && (dayRun || run) ? (dayRun ? daySheet(ctx, school, when) : runSheet(ctx, run, school, when)) : sheet && sheet.kind === 'next' && next && preview.state === 'ready' ? nextSheet(ctx, preview.body, school, next) : '';
     return parts.join('') ? box(parts.join(''), bad ? 'bad' : '') + over : '';
   }
 
@@ -354,7 +366,18 @@
   function runSheet(ctx, run, school, when) {
     var one = runLines(ctx, run.id);
     if (one.state !== 'ready') return sheetBox(ctx, when, placeOf(ctx, school), '', '', again(ctx, one, 'run'));
-    var mine = one.body.lines.filter(function (line) { return !school || line.locationId === school; });
+    return linesSheet(ctx, one.body.lines, school, when);
+  }
+
+  /** Everybody charged today, including a later run, a single charge, and a retry. */
+  function daySheet(ctx, school, when) {
+    var one = dayLines(ctx);
+    if (one.state !== 'ready') return sheetBox(ctx, when, placeOf(ctx, school), '', '', again(ctx, one, 'day'));
+    return linesSheet(ctx, one.body.lines, school, when);
+  }
+
+  function linesSheet(ctx, lines, school, when) {
+    var mine = lines.filter(function (line) { return !school || line.locationId === school; });
     var of = function (status) { return mine.filter(function (line) { return line.status === status; }); };
     var paid = of('charged');
     return sheetBox(ctx, when, placeOf(ctx, school), count(paid.length, 'payment') + ', ' + ctx.money(centsOf(paid)), 'With card fees.',
@@ -403,7 +426,7 @@
     if (act === 'on-range') { range = el.getAttribute('data-range') || 'month'; sheet = null; ctx.render(); return true; }
     if (act === 'on-again') {
       var name = el.getAttribute('data-name');
-      if (name === 'morning') ['config', 'runs', 'run', 'next'].forEach(function (one) { delete cells[one]; }); else delete cells[name];
+      if (name === 'morning') ['config', 'runs', 'run', 'day', 'next'].forEach(function (one) { delete cells[one]; }); else delete cells[name];
       ctx.render();
       return true;
     }
@@ -430,6 +453,6 @@
   root.CrmOwnerNumbers = {
     html: html, morningHtml: morningHtml, billingTiles: billingTiles, handle: handle,
     /** Somebody changed the billing switches or ran billing, so the card is read again. */
-    reload: function () { ['config', 'runs', 'run', 'next'].forEach(function (name) { delete cells[name]; }); },
+    reload: function () { ['config', 'runs', 'run', 'day', 'next'].forEach(function (name) { delete cells[name]; }); },
   };
 })(typeof window !== 'undefined' ? window : globalThis);
