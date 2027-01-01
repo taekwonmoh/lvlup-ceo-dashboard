@@ -8,7 +8,7 @@ import { BADGES, GROUPS, isAwarded } from '../src/achievement-badges.ts';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 // The families' app has the same block of text: lvlupma-website members/crm-preview/portal-badge-art.js, checked there against this same value.
-const ART_FINGERPRINT = 'f19ddb3292068e062c47f6c3abe613a7b251d921b6d8d3387b6c443ab966eb8b';
+const ART_FINGERPRINT = 'ee1bb941a71926c1f7f31633250fcf766df2882b46e01cf0055823107ef8b791';
 
 const top = (over = {}) => ({
   on: true, groups: GROUPS, canAward: true, schools: [{ id: 'waunakee', name: 'Waunakee' }],

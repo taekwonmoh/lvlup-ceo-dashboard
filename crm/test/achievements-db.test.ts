@@ -190,7 +190,7 @@ test('on: a parent sees their own LVLUP students, with badges counted from what 
   assert.deepEqual(keysOf(ben), ['referral_1']);
   // A badge is virtual only: no answer has a word about a reward.
   assert.doesNotMatch(JSON.stringify(body), /reward/i);
-  assert.equal(body.badges.length, 25);
+  assert.equal(body.badges.length, 26);
   assert.doesNotMatch(JSON.stringify(body), /Testerson|example\.test/, 'no last name and no email');
 });
 
