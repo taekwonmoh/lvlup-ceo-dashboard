@@ -348,3 +348,153 @@ body[data-app="staff"] .mc-late .big {
 body[data-app="staff"] .myl-panel .myl-day h4 span {
   font-size: 12px;
 }
+
+/* ---- The menu: three groups that open (People, Programs, Money), and the Staff page ----
+   White, with blue only on the open page, on a count, and on a closed group that holds the open page.
+   staff.js draws the same rows for a computer, both menus of an iPad, and More on a phone. */
+body[data-app="staff"] .rail .rail-group .menu-chev,
+body[data-app="staff"] .more-sheet .menu-group .menu-chev {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-left: auto;
+  color: #8e8e93;
+  transition: transform 0.15s ease;
+}
+body[data-app="staff"] .rail .rail-group > .nav-badge + .menu-chev {
+  margin-left: 0;
+}
+body[data-app="staff"] .rail .rail-group[aria-expanded="true"] .menu-chev,
+body[data-app="staff"] .more-sheet .menu-group[aria-expanded="true"] .menu-chev {
+  transform: rotate(90deg);
+}
+body[data-app="staff"] .rail .rail-group.has-on,
+body[data-app="staff"] .rail .rail-group.has-on .menu-chev {
+  color: var(--rail-line);
+}
+body[data-app="staff"] .rail .rail-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 6px 13px;
+  padding-left: 2px;
+  border-left: 1px solid rgba(0, 0, 0, 0.1);
+}
+body[data-app="staff"] .rail .rail-rows .railbtn {
+  min-height: 40px;
+  padding-left: 8px;
+  gap: 6px;
+}
+/* A row inside a group starts further in, so it is a little smaller: the longest name and its count still fit.
+   On a narrower menu or with a wider font the name goes onto a second line. It is never cut. */
+body[data-app="staff"] .rail .rail-rows .railbtn > span:not(.nav-ico):not(.nav-badge) {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.2;
+  white-space: normal;
+  text-align: left;
+}
+body[data-app="staff"] .rail .rail-rows .railbtn .nav-ico {
+  margin-right: 2px;
+}
+
+/* The narrow strip of an iPad: an icon and one word. An open group is a thin frame around its rows. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  body[data-app="staff"] .rail:not(.is-expanded) .menu-chev { display: none; }
+  body[data-app="staff"] .rail:not(.is-expanded) .rail-rows {
+    margin: 0 2px 6px;
+    padding: 2px 0;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 14px;
+  }
+  body[data-app="staff"] .rail:not(.is-expanded) .rail-rows .railbtn { padding: 8px 1px; gap: 3px; }
+  body[data-app="staff"] .rail:not(.is-expanded) .rail-rows .railbtn > span:not(.nav-ico):not(.nav-badge) { font-size: 10px; white-space: nowrap; text-align: center; }
+  body[data-app="staff"] .rail:not(.is-expanded) .rail-rows .railbtn .nav-ico { margin-right: 0; }
+}
+@media (min-width: 1024px) and (max-width: 1180px) {
+  body[data-app="staff"] .rail.is-collapsed .menu-chev { display: none; }
+  body[data-app="staff"] .rail.is-collapsed .rail-rows {
+    margin: 0 2px 6px;
+    padding: 2px 0;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 14px;
+  }
+  body[data-app="staff"] .rail.is-collapsed .rail-rows .railbtn { padding: 8px 1px; gap: 3px; }
+  body[data-app="staff"] .rail.is-collapsed .rail-rows .railbtn > span:not(.nav-ico):not(.nav-badge) { font-size: 10px; white-space: nowrap; text-align: center; }
+  body[data-app="staff"] .rail.is-collapsed .rail-rows .railbtn .nav-ico { margin-right: 0; }
+}
+
+/* More on a phone. */
+body[data-app="staff"] .more-sheet .menu-group,
+body[data-app="staff"] .more-sheet .menu-in {
+  justify-content: flex-start;
+  text-align: left;
+}
+body[data-app="staff"] .more-sheet .menu-group.has-on,
+body[data-app="staff"] .more-sheet .menu-group.has-on .menu-chev {
+  color: #0058f8;
+}
+body[data-app="staff"] .more-sheet .menu-rows {
+  margin: 0 0 4px 14px;
+  padding-left: 12px;
+  border-left: 2px solid rgba(0, 0, 0, 0.08);
+}
+body[data-app="staff"] .more-sheet .big .nav-badge {
+  background: #0058f8;
+  color: #ffffff;
+}
+html[data-side="goninja"] body[data-app="staff"] .more-sheet .big .nav-badge {
+  background: #d80000;
+}
+
+/* Staff: the time clock and the staff schedule on one page. */
+body[data-app="staff"] .staff-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  max-width: 900px;
+  margin: 8px 0 24px;
+}
+body[data-app="staff"] .staff-way {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 88px;
+  padding: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  color: #1d1d1f;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+body[data-app="staff"] .staff-way:hover { border-color: rgba(0, 88, 248, 0.5); }
+body[data-app="staff"] .staff-way:focus-visible { outline: 3px solid #0058f8; outline-offset: 2px; }
+body[data-app="staff"] .staff-way-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: #eef3ff;
+  color: #0058f8;
+}
+body[data-app="staff"] .staff-way-ico .ico { width: 22px; height: 22px; }
+body[data-app="staff"] .staff-way-words { display: grid; gap: 2px; min-width: 0; }
+body[data-app="staff"] .staff-way-words strong { font-size: 17px; font-weight: 620; letter-spacing: -0.018em; }
+body[data-app="staff"] .staff-way-words span { color: #6e6e73; font-size: 14px; line-height: 1.35; }
+body[data-app="staff"] .staff-ways-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+body[data-app="staff"] .staff-ways-tabs a.chip {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}

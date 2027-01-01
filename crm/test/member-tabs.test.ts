@@ -89,7 +89,7 @@ function boot(hash: string, saved?: unknown) {
     (listeners[type] = listeners[type] || []).push(fn);
   };
   vm.runInNewContext(
-    ['crm/ui/cycles.js', 'crm/ui/rules.js', 'crm/ui/preview-data.js', 'crm/ui/portal.js', 'crm/ui/member.js']
+    ['crm/ui/cycles.js', 'crm/ui/rules.js', 'crm/ui/preview-data.js', 'crm/ui/portal.js', 'crm/ui/belt-frame.js', 'crm/ui/member.js']
       .map((path) => read(path))
       .join('\n'),
     context,

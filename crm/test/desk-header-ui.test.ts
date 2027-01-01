@@ -62,14 +62,20 @@ test('the link picker of a message has no membership part while there is no page
   assert.doesNotMatch(page.html(), /Membership plans|gymdesk\.com/i);
 });
 
-test('Retention Radar is under People, after Members and Leads', async () => {
+test('Retention Radar is in the People group, after Members and Leads, and Memberships is under Money', async () => {
   const page = await openDesk('#today', full, () => undefined, 1440);
-  const html = page.html();
-  const rail = html.slice(html.indexOf('<p class="rail-label">Desk</p>'));
-  assert.ok(rail.length > 100, 'the rail is drawn with its headings');
-  const desk = rail.slice(0, rail.indexOf('<p class="rail-label">People</p>'));
-  const people = rail.slice(rail.indexOf('<p class="rail-label">People</p>'), rail.indexOf('<p class="rail-label">Shop'));
-  assert.doesNotMatch(desk, /Retention Radar/, 'it is no longer under Desk');
-  const at = ['>Members<', '>Leads<', '>Retention Radar<', '>Memberships<'].map(word => people.indexOf(word));
-  assert.ok(at.every((where, i) => where > (at[i - 1] ?? -1)), 'Members, Leads, Retention Radar, Memberships: ' + at.join(' '));
+  const rail = () => /<nav class="rail[\s\S]*?<\/nav>/.exec(page.html())![0];
+  /** The rows of one open group. */
+  const rows = (name: string) => new RegExp('<div class="rail-rows" id="menu-rail-' + name + '-rows"[^>]*>([\\s\\S]*?)</div>').exec(rail())?.[1] || '';
+  assert.ok(rail().length > 100, 'the rail is drawn');
+  assert.doesNotMatch(rail(), /Retention Radar|>Memberships</, 'a closed group shows none of its rows');
+  await page.click('menu-group', { 'data-group': 'people' });
+  await page.click('menu-group', { 'data-group': 'money' });
+  const people = rows('people');
+  const at = ['>Members<', '>Leads<', '>Retention Radar<'].map(word => people.indexOf(word));
+  assert.ok(at.every((where, i) => where > (at[i - 1] ?? -1)), 'Members, Leads, Retention Radar: ' + at.join(' '));
+  assert.doesNotMatch(people, />Memberships</);
+  assert.match(rows('money'), />Memberships</);
+  // Nothing of People is above the groups, where Today and the class schedule are.
+  assert.doesNotMatch(rail().slice(0, rail().indexOf('data-group="people"')), /Retention Radar|>Members</);
 });
