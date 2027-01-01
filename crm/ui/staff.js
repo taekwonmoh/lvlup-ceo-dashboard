@@ -5681,8 +5681,8 @@
 
   function eventEditor() {
     if (!ui.eventEditor) return '';
-    // The roster still opens from a calendar day. The edit form does not, without the switch.
-    if (!can('events') && !ui.eventFocus) return '';
+    // A calendar day still opens the roster. The edit form needs the events switch.
+    if (!can('events')) return '';
     var types = rules.staffEventTypes();
     var editing = ui.eventEditor !== 'new';
     var preview = rules.decorateEvent({
@@ -13644,6 +13644,7 @@
   }
 
   function saveEvent() {
+    if (!can('events')) return;
     captureEventEditorDraft(); // Every message below redraws the form, so keep what was typed.
     var nameEl = document.getElementById('event-name');
     var dateEl = document.getElementById('event-date');
@@ -13812,6 +13813,7 @@
   }
 
   function deleteEvent(id) {
+    if (!can('events')) return;
     if (!id || id === 'new') { ui.eventEditor = ''; render(); return; }
     if (liveEventsOn()) { window.CrmEventsLive.remove(id, eventLiveCtx()); return; }
     store.extraEvents = (store.extraEvents || []).filter(function (item) { return item.id !== id; });
