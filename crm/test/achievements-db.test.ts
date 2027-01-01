@@ -1,5 +1,5 @@
 /** LVLUP badges through the Worker: migration 312 and its undo, the switch, who may see whom, the counting from what
- * is on file, character badges, and the reward list. A local database. Every person here is invented, and every date
+ * is on file, and character badges. A badge is virtual only: no reward address is left. A local database. Every person here is invented, and every date
  * is long past so the day the test runs does not matter. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -129,9 +129,8 @@ test('the switch starts off: every address says so, the timer does nothing, and 
   assert.equal((await one(`select enabled from crm_feature_flags where key = 'achievements'`)).enabled, false);
   assert.equal((await call('/v1/crm-flags', OWNER)).body.flags.achievements, false);
   for (const [path, who, body] of [
-    ['/v1/me/achievements', parentA()], ['/v1/me/achievements/seen', parentA(), {}], ['/v1/achievements', OWNER], ['/v1/achievements/rewards', OWNER],
+    ['/v1/me/achievements', parentA()], ['/v1/me/achievements/seen', parentA(), {}], ['/v1/achievements', OWNER],
     ['/v1/achievements/member/' + kids.Ada.id, OWNER], ['/v1/achievements/award', COACH, { memberId: kids.Ada.id, badgeKey: 'respect' }],
-    ['/v1/achievements/settings', OWNER, { badgeKey: 'classes_25', reward: 'A patch', on: true }],
   ] as [string, Who, unknown?][]) {
     const res = await call(path, who, body);
     assert.equal(res.status, 404, path);
@@ -162,7 +161,7 @@ test('312 twice changes nothing, the undo takes only its own switch and tables, 
 
 test('the routes are family routes and carry no money', () => {
   assert.equal(familySelfServicePath('GET', ['v1', 'me', 'achievements']), true);
-  assert.equal(isMoneyPath('GET', ['v1', 'achievements', 'rewards']), false);
+  assert.equal(isMoneyPath('GET', ['v1', 'achievements', 'students']), false);
 });
 
 test('on: a parent sees their own LVLUP students, with badges counted from what is on file', async () => {
@@ -183,14 +182,14 @@ test('on: a parent sees their own LVLUP students, with badges counted from what 
   assert.equal(on('years_5'), '2026-01-10');
   assert.equal(on('referral_1'), '2025-02-20');
   // What is next, with how far along.
-  assert.deepEqual(ada.next.find((row: any) => row.key === 'classes_50'), { key: 'classes_50', have: 27, need: 50, reward: null });
-  assert.deepEqual(ada.next.find((row: any) => row.key === 'belts_5'), { key: 'belts_5', have: 2, need: 5, reward: null });
-  assert.deepEqual(ada.next.find((row: any) => row.key === 'tournament_5'), { key: 'tournament_5', have: 1, need: 5, reward: null });
+  assert.deepEqual(ada.next.find((row: any) => row.key === 'classes_50'), { key: 'classes_50', have: 27, need: 50 });
+  assert.deepEqual(ada.next.find((row: any) => row.key === 'belts_5'), { key: 'belts_5', have: 2, need: 5 });
+  assert.deepEqual(ada.next.find((row: any) => row.key === 'tournament_5'), { key: 'tournament_5', have: 1, need: 5 });
   // Ben has no class yet. His family sent a friend.
   const ben = body.students.find((row: any) => row.firstName === 'Ben');
   assert.deepEqual(keysOf(ben), ['referral_1']);
-  // No reward anywhere until an owner writes one.
-  assert.ok(body.students.every((row: any) => row.earned.every((badge: any) => badge.reward === null)));
+  // A badge is virtual only: no answer has a word about a reward.
+  assert.doesNotMatch(JSON.stringify(body), /reward/i);
   assert.equal(body.badges.length, 25);
   assert.doesNotMatch(JSON.stringify(body), /Testerson|example\.test/, 'no last name and no email');
 });
@@ -240,7 +239,7 @@ test('no family sees another family, and a student who signs in sees only themse
   const ben = await call('/v1/me/achievements', { role: 'member', email: 'ben@example.test', familyIds: [kids.Ben.family], memberId: kids.Ben.id });
   assert.deepEqual(ben.body.students.map((row: any) => row.firstName), ['Ben']);
   // A family cannot open the staff addresses.
-  for (const path of ['/v1/achievements', '/v1/achievements/rewards', '/v1/achievements/member/' + kids.Cy.id, '/v1/achievements/students?q=cy']) {
+  for (const path of ['/v1/achievements', '/v1/achievements/member/' + kids.Cy.id, '/v1/achievements/students?q=cy']) {
     assert.equal((await call(path, parentA())).status, 403, path);
   }
   assert.equal((await call('/v1/achievements/award', parentA(), { memberId: kids.Ada.id, badgeKey: 'respect' })).status, 403);
@@ -325,58 +324,30 @@ test('finding a student: by name, in this login\'s LVLUP schools only', async ()
   assert.deepEqual(await find('%25%25', DESK), []);
 });
 
-test('rewards: none until an owner writes one, then a list for the desk, and nothing is charged or sent', async () => {
-  const owed = async (who: Who, more = '') => (await call('/v1/achievements/rewards' + more, who)).body.rows;
-  assert.deepEqual(await owed(OWNER), []);
-  const set = (who: Who, body: unknown) => call('/v1/achievements/settings', who, body);
-  assert.equal((await set(DESK, { badgeKey: 'classes_25', reward: 'LVLUP patch', on: true })).status, 403);
-  assert.equal((await set(OWNER, { badgeKey: 'classes_25', reward: '', on: true })).body.error.code, 'reward_needed');
-  assert.equal((await set(OWNER, { badgeKey: 'nope', reward: 'x', on: true })).body.error.code, 'bad_badge');
-  const invoices = await count('invoices');
-  const credits = await count('tuition_credits');
-
-  // Only for badges earned from a day on: Ada's 25th class was before it, so nothing is owed.
-  const saved = await set(OWNER, { badgeKey: 'classes_25', reward: 'LVLUP patch', on: true, fromDay: '2026-01-01' });
-  assert.deepEqual(saved.body.badges.find((row: any) => row.key === 'classes_25').reward, { reward: 'LVLUP patch', on: true, fromDay: '2026-01-01' });
-  assert.deepEqual(await owed(OWNER), []);
-  // For every student who ever earned it.
-  await set(OWNER, { badgeKey: 'classes_25', reward: 'LVLUP patch', on: true, fromDay: null });
-  await set(OWNER, { badgeKey: 'first_class', reward: 'A sticker', on: false });
-  const list = await owed(DESK);
-  assert.deepEqual(list.map((row: any) => [row.student, row.badge, row.reward, row.earnedOn]), [['Ada Testerson', 'Warming Up', 'LVLUP patch', '2025-06-23']]);
-  assert.deepEqual(await owed(VERONA_COACH), [], 'another school does not see it');
-  assert.deepEqual(await owed(DESK, '?locationId=verona'), []);
-
-  // The family sees what the badge comes with, and what the next one would.
-  let ada = (await call('/v1/me/achievements', parentA())).body.students.find((row: any) => row.firstName === 'Ada');
-  assert.deepEqual(ada.earned.find((row: any) => row.key === 'classes_25').reward, { words: 'LVLUP patch', handedOut: false });
-  assert.equal(ada.earned.find((row: any) => row.key === 'first_class').reward, null, 'a reward that is off is not shown');
-  await set(OWNER, { badgeKey: 'classes_50', reward: 'A water bottle', on: true });
-  ada = (await call('/v1/me/achievements', parentA())).body.students.find((row: any) => row.firstName === 'Ada');
-  assert.equal(ada.next.find((row: any) => row.key === 'classes_50').reward, 'A water bottle');
-
-  assert.equal((await call(`/v1/achievements/${list[0].id}/reward`, VERONA_COACH, { state: 'given' })).status, 404);
-  assert.equal((await call(`/v1/achievements/${list[0].id}/reward`, DESK, { state: 'free tuition' })).body.error.code, 'bad_state');
-  const given = await call(`/v1/achievements/${list[0].id}/reward`, DESK, { state: 'given' });
-  assert.deepEqual([given.status, given.body.charged, given.body.sent], [200, false, false]);
-  assert.deepEqual(await owed(DESK), []);
-  const done = await owed(DESK, '?show=given');
-  assert.deepEqual(done.map((row: any) => [row.student, row.reward, row.by]), [['Ada Testerson', 'LVLUP patch', 'desk@example.test']]);
-  assert.equal(await count(`audit_log where action = 'achievement_reward_given'`), 1);
-  ada = (await call('/v1/me/achievements', parentA())).body.students.find((row: any) => row.firstName === 'Ada');
-  assert.deepEqual(ada.earned.find((row: any) => row.key === 'classes_25').reward, { words: 'LVLUP patch', handedOut: true });
-  // Turning the reward off later does not change what was handed out.
-  await set(OWNER, { badgeKey: 'classes_25', reward: 'LVLUP patch', on: false });
-  assert.equal((await owed(DESK, '?show=given')).length, 1);
-  // Back on the list, then "not needed".
-  await set(OWNER, { badgeKey: 'classes_25', reward: 'LVLUP patch', on: true });
-  await call(`/v1/achievements/${list[0].id}/reward`, DESK, { state: 'owed' });
-  assert.equal((await owed(DESK)).length, 1);
-  await call(`/v1/achievements/${list[0].id}/reward`, DESK, { state: 'skipped' });
-  assert.deepEqual(await owed(DESK), []);
-  assert.equal(await count('invoices'), invoices, 'no bill');
-  assert.equal(await count('tuition_credits'), credits, 'no credit');
-  assert.equal(await count(`audit_log where action = 'achievement_reward_setting'`) > 0, true);
+test('badges are virtual only: the reward addresses are gone, no answer names a reward, and the columns of 312 stay untouched', async () => {
+  const earned = (await call('/v1/achievements/member/' + kids.Ada.id, DESK)).body.student.earned.find((row: any) => row.key === 'classes_25').id;
+  for (const [path, body] of [
+    ['/v1/achievements/rewards', undefined], ['/v1/achievements/rewards?show=given', undefined],
+    ['/v1/achievements/settings', { badgeKey: 'classes_25', reward: 'A patch', on: true }],
+    [`/v1/achievements/${earned}/reward`, { state: 'given' }],
+  ] as [string, unknown][]) {
+    const res = await call(path, OWNER, body);
+    assert.equal(res.status, 404, path);
+    assert.equal(res.body.error.code, 'not_found', path);
+  }
+  // A reward somebody wrote before this release is still in its table, and no page says it.
+  await pool.query(`insert into achievement_rewards (badge_key, reward, is_on) values ('classes_25', 'An old patch', true)`);
+  const top = await call('/v1/achievements', OWNER);
+  assert.equal(top.body.canAward, true);
+  assert.equal('canSetRewards' in top.body, false);
+  for (const res of [top, await call('/v1/achievements/member/' + kids.Ada.id, OWNER), await call('/v1/me/achievements', parentA())]) {
+    assert.equal(res.status, 200);
+    assert.doesNotMatch(JSON.stringify(res.body), /reward|An old patch/i);
+  }
+  assert.equal(await count(`member_achievements where reward_state is not null or reward_text is not null or reward_by is not null or reward_at is not null`), 0);
+  assert.equal(await count('achievement_rewards'), 1, 'the table of 312 is left as it was');
+  assert.equal(await count(`audit_log where action like 'achievement_reward%'`), 0);
+  await pool.query(`delete from achievement_rewards`);
 });
 
 test('the timer counts a few students at a time, oldest first, and never a Go Ninja student or one who left', async () => {
@@ -402,7 +373,7 @@ test('switched off again: every address is closed, and what was earned stays on 
   const had = await count('member_achievements');
   await turn(false);
   assert.equal((await call('/v1/me/achievements', parentA())).body.error.code, 'achievements_off');
-  assert.equal((await call('/v1/achievements/rewards', OWNER)).body.error.code, 'achievements_off');
+  assert.equal((await call('/v1/achievements', OWNER)).body.error.code, 'achievements_off');
   assert.equal((await runAchievements(pool)).off, true);
   assert.equal(await count('member_achievements'), had);
 });

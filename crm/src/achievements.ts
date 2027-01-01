@@ -3,14 +3,11 @@
  *
  *   GET  /v1/me/achievements                 the family's own students: badges earned, and what is next.
  *   POST /v1/me/achievements/seen            the family has seen its new badges.
- *   GET  /v1/achievements                    the badge list, each badge's reward, and what this login may do.
+ *   GET  /v1/achievements                    the badge list, and what this login may do.
  *   GET  /v1/achievements/students?q=        find a student by name, in this login's LVLUP schools.
  *   GET  /v1/achievements/member/:id         one student's badges.
  *   POST /v1/achievements/award              { memberId, badgeKey, note } an instructor gives a character badge.
  *   POST /v1/achievements/:id/remove         { reason } takes a character badge back.
- *   GET  /v1/achievements/rewards?show=owed|given&locationId=    rewards to hand out, or handed out.
- *   POST /v1/achievements/:id/reward         { state: 'given' | 'skipped' | 'owed' }
- *   POST /v1/achievements/settings           { badgeKey, reward, on, fromDay } owners only.
  *
  * All of it is behind the switch `achievements`. While it is off every address answers 404
  * `achievements_off`, the timer does nothing, and no table is read or written.
@@ -18,11 +15,14 @@
  * Counting a student's whole history is not done on every page. The numbers are kept in
  * member_achievement_stats. A page counts again only for a student whose numbers are older than
  * FRESH_MINUTES, and the 5-minute timer counts a few students each time so that everybody is
- * counted about once a day even when nobody opens a page (the reward list needs that).
+ * counted about once a day even when nobody opens a page.
  *
  * LVLUP only: a student at a Go Ninja location has no badges, and only classes and events at the four
  * LVLUP schools count. A family sees only its own students. There is no list across families for
- * families, nothing is sent to anybody, and a reward is words for the desk: never a discount or a charge.
+ * families, and nothing is sent to anybody.
+ *
+ * A badge is virtual only: it comes with nothing to hand out. The reward columns and the table
+ * achievement_rewards of migration 312 are still in the database and nothing here reads or writes them.
  */
 import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
 import { BADGES, GROUPS, badgeOf, decide, isAwarded, nextUp, type Facts, type Stats } from './achievement-badges.ts';
@@ -33,7 +33,6 @@ import { featureOn } from './feature-flags.ts';
 import { schoolName } from './payment-followup.ts';
 import type { Sql, SqlPool } from './query.ts';
 import { platformRoleOf } from './scope.ts';
-import { isOwnerActor } from './staff-access.ts';
 
 type DispatchResult = { status: number; body: unknown };
 type Row = Record<string, any>;
@@ -220,24 +219,14 @@ export async function runAchievements(pool: Sql, deps: { now?: Date; limit?: num
 // Reading
 // ---------------------------------------------------------------------------
 
-type Reward = { reward: string; on: boolean; fromDay: string | null };
-
-async function rewardsOf(db: Sql): Promise<Map<string, Reward>> {
-  const rows = (await db.query(`select badge_key, reward, is_on, from_day::text as from_day from achievement_rewards`)).rows;
-  return new Map(rows.map(row => [String(row.badge_key), { reward: String(row.reward || ''), on: row.is_on === true, fromDay: asDay(row.from_day) }]));
-}
-/** The reward that goes with a badge earned on this day, or null. */
-const rewardFor = (reward: Reward | undefined, earnedOn: string | null): string | null =>
-  reward && reward.on && reward.reward && (!earnedOn || !reward.fromDay || earnedOn >= reward.fromDay) ? reward.reward : null;
-
 const badgeList = () => BADGES.map(badge => ({ key: badge.key, group: badge.group, name: badge.name, how: badge.how, need: badge.need || null, given: isAwarded(badge) }));
 
 /** The badges and numbers of these students, as they are on file. */
-async function cards(db: Sql, memberIds: string[], rewards: Map<string, Reward>, forStaff: boolean) {
+async function cards(db: Sql, memberIds: string[], forStaff: boolean) {
   const out = new Map<string, { earned: Row[]; next: Row[]; numbers: Row | null }>();
   if (!memberIds.length) return out;
   const have = (await db.query(
-    `select id::text as id, member_id::text as member_id, badge_key, earned_on::text as earned_on, source, note, awarded_by, seen_at, reward_state
+    `select id::text as id, member_id::text as member_id, badge_key, earned_on::text as earned_on, source, note, awarded_by, seen_at
        from member_achievements where member_id = any($1::uuid[]) and removed_at is null order by earned_on desc, created_at desc`, [memberIds],
   )).rows;
   const stats = new Map((await db.query(`select member_id::text as id, stats from member_achievement_stats where member_id = any($1::uuid[])`, [memberIds])).rows.map(row => [String(row.id), row.stats as Partial<Stats>]));
@@ -245,15 +234,11 @@ async function cards(db: Sql, memberIds: string[], rewards: Map<string, Reward>,
     const mine = have.filter(row => row.member_id === id && badgeOf(row.badge_key));
     const numbers = stats.get(id) || null;
     out.set(id, {
-      earned: mine.map(row => {
-        const reward = row.reward_state === 'skipped' ? null : rewardFor(rewards.get(row.badge_key), row.earned_on);
-        return {
-          id: row.id, key: row.badge_key, earnedOn: row.earned_on, fresh: row.seen_at == null, note: row.note || null, given: row.source === 'awarded',
-          ...(forStaff && row.source === 'awarded' ? { by: row.awarded_by || null } : {}),
-          reward: reward || row.reward_state === 'given' ? { words: reward || '', handedOut: row.reward_state === 'given' } : null,
-        };
-      }),
-      next: nextUp(numbers, new Set(mine.map(row => String(row.badge_key)))).map(one => ({ ...one, reward: rewardFor(rewards.get(one.key), null) })),
+      earned: mine.map(row => ({
+        id: row.id, key: row.badge_key, earnedOn: row.earned_on, fresh: row.seen_at == null, note: row.note || null, given: row.source === 'awarded',
+        ...(forStaff && row.source === 'awarded' ? { by: row.awarded_by || null } : {}),
+      })),
+      next: nextUp(numbers, new Set(mine.map(row => String(row.badge_key)))),
       numbers: numbers ? { classes: numbers.classes || 0, streak: numbers.streak || 0, bestStreak: numbers.bestStreak || 0, years: numbers.years || 0 } : null,
     });
   }
@@ -292,7 +277,7 @@ async function familyPage(pool: SqlPool, actor: Actor, method: string, parts: st
   }
   if (method !== 'GET' || parts.length !== 3) throw HIDDEN();
   await freshen(pool, ids, now);
-  const all = await cards(pool, ids, await rewardsOf(pool), false);
+  const all = await cards(pool, ids, false);
   return {
     status: 200,
     body: {
@@ -324,13 +309,12 @@ const audit = (db: Sql, actor: Actor, action: string, member: Row, detail: Recor
 );
 
 async function overview(pool: SqlPool, actor: Actor): Promise<DispatchResult> {
-  const rewards = await rewardsOf(pool);
   return {
     status: 200,
     body: {
-      on: true, groups: GROUPS, canAward: canAward(actor), canSetRewards: isOwnerActor(actor),
+      on: true, groups: GROUPS, canAward: canAward(actor),
       schools: mySchools(actor).map(id => ({ id, name: schoolName(id) })),
-      badges: badgeList().map(badge => ({ ...badge, reward: rewards.get(badge.key) || { reward: '', on: false, fromDay: null } })),
+      badges: badgeList(),
     },
   };
 }
@@ -352,7 +336,7 @@ async function findStudents(pool: SqlPool, actor: Actor, search: URLSearchParams
 async function oneStudent(pool: SqlPool, actor: Actor, memberId: string, now: Date): Promise<DispatchResult> {
   const member = await staffStudent(pool, actor, memberId);
   await freshen(pool, [member.id], now, 1);
-  const card = (await cards(pool, [member.id], await rewardsOf(pool), true)).get(member.id)!;
+  const card = (await cards(pool, [member.id], true)).get(member.id)!;
   return { status: 200, body: { student: { id: member.id, name: nameOf(member), school: schoolName(member.location_id), status: member.status, ...card }, canAward: canAward(actor) } };
 }
 
@@ -376,7 +360,7 @@ async function award(pool: SqlPool, actor: Actor, body: Row, now: Date): Promise
 
 /** One saved badge, with its student, when the student is at one of this login's schools. */
 async function savedBadge(db: Sql, actor: Actor, id: string): Promise<{ row: Row; member: Row }> {
-  const row = (await db.query(`select id::text as id, member_id::text as member_id, badge_key, earned_on::text as earned_on, source, removed_at, reward_state from member_achievements where id = $1`, [id])).rows[0];
+  const row = (await db.query(`select id::text as id, member_id::text as member_id, badge_key, earned_on::text as earned_on, source, removed_at from member_achievements where id = $1`, [id])).rows[0];
   if (!row) throw HIDDEN();
   return { row, member: await staffStudent(db, actor, row.member_id) };
 }
@@ -395,73 +379,6 @@ async function remove(pool: SqlPool, actor: Actor, id: string, body: Row, now: D
   return { status: 200, body: { ok: true, removed: !!done } };
 }
 
-async function rewardList(pool: SqlPool, actor: Actor, search: URLSearchParams): Promise<DispatchResult> {
-  const given = search.get('show') === 'given';
-  const asked = String(search.get('locationId') || '');
-  const schools = mySchools(actor).filter(id => !asked || asked === 'all' || id === asked);
-  const rows = schools.length ? (await pool.query(
-    `select a.id::text as id, a.badge_key, a.earned_on::text as earned_on, a.reward_text, a.reward_by, a.reward_at,
-            m.id::text as member_id, m.first_name, m.last_name, m.preferred_name, m.location_id, r.reward
-       from member_achievements a
-       join members m on m.id = a.member_id
-       left join achievement_rewards r on r.badge_key = a.badge_key
-      where a.removed_at is null and m.location_id = any($1::text[])
-        and case when $2::boolean then a.reward_state = 'given'
-                 else a.reward_state is null and r.is_on and btrim(r.reward) <> '' and (r.from_day is null or a.earned_on >= r.from_day)
-                      and m.status::text in ('active', 'hold') end
-      order by case when $2::boolean then a.reward_at end desc nulls last, a.earned_on, m.first_name, a.id
-      limit 300`, [schools, given],
-  )).rows : [];
-  return {
-    status: 200,
-    body: {
-      show: given ? 'given' : 'owed',
-      rows: rows.filter(row => badgeOf(row.badge_key)).map(row => ({
-        id: row.id, studentId: row.member_id, student: nameOf(row), school: schoolName(row.location_id),
-        badgeKey: row.badge_key, badge: badgeOf(row.badge_key)!.name, earnedOn: row.earned_on,
-        reward: given ? row.reward_text || row.reward || '' : row.reward,
-        ...(given ? { by: row.reward_by || null, on: row.reward_at ? chicagoToday(new Date(row.reward_at)) : null } : {}),
-      })),
-    },
-  };
-}
-
-async function setReward(pool: SqlPool, actor: Actor, id: string, body: Row, now: Date): Promise<DispatchResult> {
-  const state = String(body.state || '');
-  if (!['given', 'skipped', 'owed'].includes(state)) throw new CrmError(400, 'bad_state', 'Choose given, not needed, or put it back on the list.');
-  const { row, member } = await savedBadge(pool, actor, id);
-  if (row.removed_at) throw new CrmError(409, 'removed', 'This badge was taken back.');
-  const reward = rewardFor((await rewardsOf(pool)).get(row.badge_key), row.earned_on);
-  if (state === 'given' && !reward) throw new CrmError(409, 'no_reward', 'This badge has no reward now. Nothing was saved.');
-  await pool.query(
-    `update member_achievements set reward_state = $2, reward_text = $3, reward_by = $4, reward_at = $5 where id = $1`,
-    state === 'owed' ? [id, null, null, null, null] : [id, state, state === 'given' ? reward : null, actor.email, now.toISOString()],
-  );
-  await audit(pool, actor, 'achievement_reward_' + state, member, { badge: row.badge_key, achievementId: id, reward: reward || null });
-  return { status: 200, body: { ok: true, state, charged: false, sent: false } };
-}
-
-async function saveSetting(pool: SqlPool, actor: Actor, body: Row): Promise<DispatchResult> {
-  if (!isOwnerActor(actor)) throw new CrmError(403, 'forbidden', 'Only an owner sets what a badge comes with.');
-  const badge = badgeOf(body.badgeKey);
-  if (!badge) throw new CrmError(400, 'bad_badge', 'No such badge.');
-  const reward = text(body.reward, 200);
-  const on = body.on === true;
-  if (on && !reward) throw new CrmError(400, 'reward_needed', 'Write what the student gets before turning it on.');
-  const fromDay = body.fromDay == null || body.fromDay === '' ? null : asDay(body.fromDay);
-  if (body.fromDay && !fromDay) throw new CrmError(400, 'bad_day', 'Pick a day, or leave it empty for every student who ever earned the badge.');
-  await pool.query(
-    `insert into achievement_rewards (badge_key, reward, is_on, from_day, updated_by) values ($1, $2, $3, $4::date, $5)
-     on conflict (badge_key) do update set reward = excluded.reward, is_on = excluded.is_on, from_day = excluded.from_day, updated_by = excluded.updated_by, updated_at = now()`,
-    [badge.key, reward, on, fromDay, actor.email],
-  );
-  await pool.query(
-    `insert into audit_log (actor_email, action, entity_type, detail) values ($1, 'achievement_reward_setting', 'achievement', $2::jsonb)`,
-    [actor.email, JSON.stringify({ badge: badge.key, reward, on, fromDay })],
-  );
-  return overview(pool, actor);
-}
-
 // ---------------------------------------------------------------------------
 // The door
 // ---------------------------------------------------------------------------
@@ -478,14 +395,11 @@ export async function handleAchievements(ctx: { method: string; parts: string[];
   if (method === 'GET') {
     if (parts.length === 2) return overview(pool, actor);
     if (id === 'students' && parts.length === 3) return findStudents(pool, actor, search);
-    if (id === 'rewards' && parts.length === 3) return rewardList(pool, actor, search);
     if (id === 'member' && parts.length === 4) return oneStudent(pool, actor, action, now);
     throw HIDDEN();
   }
   if (method !== 'POST') throw HIDDEN();
   if (id === 'award' && parts.length === 3) return award(pool, actor, body, now);
-  if (id === 'settings' && parts.length === 3) return saveSetting(pool, actor, body);
   if (isId(id) && action === 'remove' && parts.length === 4) return remove(pool, actor, id, body, now);
-  if (isId(id) && action === 'reward' && parts.length === 4) return setReward(pool, actor, id, body, now);
   throw HIDDEN();
 }
