@@ -48,7 +48,8 @@ var BADGE_ART = {
   helping_hand: ['rosette', 'rose', 'hand', ''],
   years_1: ['wreath', 'bronze', 'num', '1'],
   years_3: ['wreath', 'silver', 'num', '3'],
-  years_5: ['wreath', 'gold', 'num', '5']
+  years_5: ['wreath', 'gold', 'num', '5'],
+  years_10: ['wreath', 'royal', 'num', '10']
 };
 function badgeArtFrame(frame, rim, face) {
   var i;

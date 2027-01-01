@@ -70,6 +70,7 @@ export const BADGES: BadgeDef[] = [
   { key: 'years_1', group: 'loyalty', name: 'One Year Strong', how: 'Train with LVLUP for 1 year.', stat: 'years', need: 1 },
   { key: 'years_3', group: 'loyalty', name: 'Three Years Strong', how: 'Train with LVLUP for 3 years.', stat: 'years', need: 3 },
   { key: 'years_5', group: 'loyalty', name: 'Five Years Strong', how: 'Train with LVLUP for 5 years.', stat: 'years', need: 5 },
+  { key: 'years_10', group: 'loyalty', name: 'Decade Club', how: 'Train with LVLUP for 10 years.', stat: 'years', need: 10 },
 ];
 
 const BY_KEY = new Map(BADGES.map(badge => [badge.key, badge]));

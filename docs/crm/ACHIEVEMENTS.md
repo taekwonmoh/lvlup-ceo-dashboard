@@ -17,7 +17,7 @@ A badge is virtual only. It shows in the families' app and on the staff page, an
 | Families' page | lvlupma-website `members/crm-preview/portal-achievements.js`, pictures in `portal-badge-art.js` |
 | What the families' app may ask for | lvlupma-website `functions/_lib/crm-member-proxy.js` |
 
-## The 25 badges
+## The 26 badges
 
 - **Showing up:** first class, 25, 50, 100, 250, 500 classes.
 - **Consistency:** 4, 12 and 26 weeks in a row. A week is Monday to Sunday. One missed week does not break a run (`STREAK_GRACE_WEEKS`); two in a row do.
@@ -25,7 +25,7 @@ A badge is virtual only. It shows in the families' app and on the staff page, an
 - **Competitor:** 1 and 5 tournaments.
 - **Community:** 1 and 5 events, a camp, a family the student's family sent who joined.
 - **Character:** Respect, Leadership, Perseverance, Helping Hand. Given by a person, never counted.
-- **Loyalty:** 1, 3 and 5 years.
+- **Loyalty:** 1, 3, 5 and 10 years.
 
 Names, wording and numbers are in `BADGES` in `achievement-badges.ts`. A new badge also needs a picture in both art files.
 
