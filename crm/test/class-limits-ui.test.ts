@@ -25,7 +25,7 @@ const look = (over = {}) => ({
 });
 const settings = (loc: string) => ({
   locationId: loc,
-  sections: { memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1', ...(loc === 'goninjaW' ? { goNinja: true } : {}) } },
+  sections: { memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1', ...(loc === 'goninjaW' ? { goNinja: true } : {}) } },
   status: { charging: true, monthlyBilling: 'off', receiptsSending: true, connections: [] }, plans: [], can: { money: true, owner: true },
 });
 

@@ -116,7 +116,7 @@ The Worker’s daily job, in America/Chicago:
 
 Intervals are data, not code assumptions. The prepaid page is evidence that standard tuition is every 4 weeks (13 drafts a year) and Mini-Tigers is 12 drafts. Each plan row says which. A prepaid term is an invoice with `next_bill_on` pushed to the end of the term, not a fake $0 plan.
 
-Holds pause drafts. Cancellations keep drafting through 30 calendar days from the written request. Days already spent on hold do not count as notice. The $15 hold fee stays off until Mike approves a number, a basis (student or family), and a date. Detail, retry timing, refunds, and webhook verification: [BILLING.md](BILLING.md).
+Holds pause drafts. Flex and monthly cancellations need no notice. The membership stays active through the last day already paid, and no further bill is taken. The $15 hold fee stays off until Mike approves a number, a basis (student or family), and a date. Detail, retry timing, refunds, and webhook verification: [BILLING.md](BILLING.md).
 
 ## Auth model
 

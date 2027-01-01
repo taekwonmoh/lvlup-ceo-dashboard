@@ -26,7 +26,7 @@ const LIVE = `('active', 'past_due', 'hold', 'pending_cancel')`;
 const NAMES = `(select string_agg(btrim(concat_ws(' ', x.first_name, x.last_name)), ', ' order by x.first_name, x.id)
                   from membership_members xm join members x on x.id = xm.member_id where xm.membership_id = ms.id)`;
 const FIRST = `(select min(xm.member_id::text) from membership_members xm where xm.membership_id = ms.id)`;
-const DUE = `coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)`;
+const DUE = `(case when s.crm_date_owned and s.crm_next_bill_on is null then null else coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on) end)`;
 /** The tuition of the next bill, like scheduledCents in billing-plan.ts. */
 const PRICE = `(case when s.rate_2027_cents is not null and ${DUE} >= s.rate_effective_on then s.rate_2027_cents else s.amount_cents end * (10000 - coalesce(s.discount_bps, 0)) / 10000.0)`;
 /** How much higher than GymDesk a first bill can be before somebody should look. The 2027 increase is under it. */

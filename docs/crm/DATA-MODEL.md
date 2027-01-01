@@ -122,7 +122,7 @@ School tournaments in this table are LVLUP events. They are not the `tournaments
 
 `holds`: membership, `start_on`, `end_on`, reason (`injury`, `travel`, `financial`, `schedule`, `other`), status (`requested`, `approved`, `denied`, `active`, `ended`). Requested holds do not pause billing. Approved holds do, from `start_on` through `end_on`. A hold cannot start in the past (the form already rejects that).
 
-`cancellation_requests`: membership or, until the member is matched, the free-text name the current form stores. `received_on` (Chicago date), `earliest_completion_on` (`received_on` + 30 calendar days), reason, `status` (`requested`, `approved`, `completed`, `withdrawn`). Notice does not add days the membership already spent on hold. Completing a cancellation sets the membership to `cancelled` and clears `next_bill_on` as of `earliest_completion_on` or a later staff-chosen date, never an earlier one.
+`cancellation_requests`: membership or, until the member is matched, the free-text name the current form stores. `received_on` (Chicago date), `earliest_completion_on` (the last paid day for flex and monthly, with no notice days added), reason, `status` (`requested`, `approved`, `completed`, `withdrawn`). Completing a cancellation sets the membership to `cancelled` and clears `next_bill_on`.
 
 The current Firebase row is richer than staff use (agreement text, eligibility, a billing draft that is explicitly inactive). The CRM stores the agreement version and the timestamp. It does not store a computed tuition amount until the policy in [BILLING.md](BILLING.md) is approved. Until then `fee_cents` is null and no hold fee invoice is created.
 

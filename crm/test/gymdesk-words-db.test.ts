@@ -39,7 +39,7 @@ async function told(kid: Kid) {
     settings: settings.status.monthlyBilling,
   };
 }
-const cancel = async (kid: Kid) => (await w.call(w.login(), 'POST', '/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'Moved away' })).body.gymdeskCharges;
+const cancel = async (kid: Kid) => (await w.call(w.login(), 'POST', '/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'Moved away', canceledOn: TODAY })).body.gymdeskCharges;
 const NOTHING = { familyNotice: null, cardList: false, removal: false, profile: false, credits: [] };
 
 test('where the CRM bills, nobody is told that GymDesk still does, whatever dates GymDesk left behind', async () => {

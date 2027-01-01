@@ -98,7 +98,7 @@ Student keys in the wild:
 
 - Dashboard contract: `ceo/cancellationRequests` on `lvlup-members-app`. New rows omit `status` (the badge counts missing status as pending) and omit `cancelDate` (staff set that).
 - Audit copy: `holdCancelSubmissions`. Dedup: `holdCancelDedup` for 24 hours.
-- Notice: 30 calendar days from the Chicago date the request is received. Hold time does not count. Earliest completion is stored. Nothing is auto-completed.
+- Notice: flex and monthly memberships need none. The last day is the end of the period already paid. Earliest completion is stored. Nothing is auto-completed.
 - Hold fee: `proposedMonthlyAmountCents: 1500` is unpublished, disabled, and not written onto the member’s record. The billing draft (tuition prorated across the notice days, credit a hold fee already paid for those days, no double charge) is `active: false`.
 - Slack `#lvluphq` and Resend are best-effort.
 

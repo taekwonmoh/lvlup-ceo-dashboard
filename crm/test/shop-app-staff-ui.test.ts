@@ -22,7 +22,7 @@ const settingsOf = (school: string, payments: unknown) => ({
     info: { values: { name: 'Sample School' }, saved: true, version: 'i1' },
     booking: { values: { limitFutureBooking: false, daysInAdvance: 14, bookingCutoffMinutes: 120, allowBookAfterStart: false, allowMemberCancel: true, cancelNoticeMinutes: 1440, requireCardOnFile: true, blockWhenOverdue: true, familiesSeeWhoBooked: true }, saved: true, version: 'b1' },
     payments,
-    memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
+    memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
     checkin: { values: { minutesBefore: 30, minutesAfter: 15, distanceM: 150 }, saved: false, version: 'c1', distanceWorks: false },
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
   },

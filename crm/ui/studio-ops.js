@@ -970,7 +970,7 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['cancels', 'Cancels'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['cancels', 'Holds & cancellations'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     if (globalThis.CrmLivePages) views = views.filter(function (view) { return globalThis.CrmLivePages.ready('people', view[0]); });
     var current = views[0];
     var chips = views.map(function (view) {

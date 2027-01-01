@@ -1,4 +1,5 @@
 /** What each of the Worker's timers does. The times are in wrangler.jsonc. */
+import { runAchievements } from '../../src/achievements.ts';
 import { runAutoCheckins } from '../../src/auto-checkin.ts';
 import { sendDayBeforeReminders } from '../../src/class-reminder-emails.ts';
 import { continueBillingToday } from '../../src/daily-jobs.ts';
@@ -19,9 +20,9 @@ import type { CrmWorkerEnv } from './app.ts';
  * class messages whose time has come go out. Then jobs that each read their switch first and do
  * nothing while it is off: first-class follow-ups, newsletters whose time has come, messages to
  * private lesson instructors, emails about family accounts, and the class reminder for tomorrow that a
- * family asked for.
- * Then, only when today's billing paused for time, the rest of those charges continue.
- * The 5-minute timer never starts the day's billing.
+ * family asked for. Then, only when today's billing paused for time, the rest of those
+ * charges continue. The 5-minute timer never starts the day's billing. Last, a few
+ * students' badges are counted again (achievements.ts).
  */
 export const AUTO_CHECKIN_CRON = '*/5 * * * *';
 
@@ -74,6 +75,11 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('billing_continue', async () => {
       const run = await continueBillingToday(pool, env, deps);
       if (run) console[run.status === 'failed' ? 'error' : 'log'](JSON.stringify({ event: 'billing_continue', ...run }));
+    });
+    // Last, so it never holds up a message. Off: one read of its switch. On: it counts a few students' badges and sends nothing.
+    await alone('achievements', async () => {
+      const run = await runAchievements(pool, { now: deps.now });
+      if (run.added || run.failed) console[run.failed ? 'error' : 'log'](JSON.stringify({ event: 'achievements', ...run }));
     });
     return;
   }

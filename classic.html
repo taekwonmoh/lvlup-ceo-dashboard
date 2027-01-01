@@ -5387,7 +5387,7 @@ function crqUnavailableEligibility(){
 function crqAgreementRecord(name, email, acceptedAt){
   return {
     version: '2026-11-07-notice-clock',
-    text: 'I understand that LVLUP requires a 30-day notice for cancellation..  If a scheduled payment falls within the next 30 days from today, I authorize that final payment to be processed. For holds, it must be requested before the next scheduled payment. Cancellation requires 30 days\u2019 written notice beginning on the date LVLUP receives your written cancellation request, including during an active hold. Time already spent on hold does not count toward this notice period. Submitting this form sends a request only. It does not approve a hold or a cancellation.',
+    text: 'No contracts. No strings. Cancel anytime. A flex or monthly membership stays active through the last day already paid. There is no partial refund and no further bill after that. If you rejoin later, you join at the current rate. For holds, it must be requested before the next scheduled payment. Submitting this form sends a request only. It does not approve a hold or a cancellation.',
     acceptedAt: acceptedAt,
     signerName: name,
     signerEmail: email,
@@ -5821,7 +5821,7 @@ function renderCrqReview(r){
   } else {
     h += '<div data-crq-notice="missing">Notice dates are not on this record. Unknown — manual review.</div>';
   }
-  h += '<div style="color:#64748b;margin:4px 0 6px;">30 calendar days start on notice.receivedOn. Days already on hold are not notice credit. This screen does not recompute that date.</div>';
+  h += '<div style="color:#64748b;margin:4px 0 6px;">Flex and monthly memberships need no notice. The last day is the end of the period already paid. This screen does not recompute that date.</div>';
   h += row('Eligibility', '<span data-crq-eligibility-state="' + m.eligibility.state + '">' + esc(m.eligibility.label) + '</span>');
   const live = r && r.eligibility && r.eligibility.liveVerification === true;
   h += '<div data-crq-gymdesk="no-loader">Live account verification: ' + (live ? 'yes' : 'no') + '. No trusted Gymdesk or balance loader is connected. Unknown stays manual review and is never eligible.</div>';

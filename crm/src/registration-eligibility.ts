@@ -122,7 +122,8 @@ type ProfileFact = {
 const BILLABLE = new Set(['active', 'hold', 'pending_cancel', 'past_due', 'trial']);
 
 /** The CRM's date once the CRM has moved it. GymDesk's own date stops changing after that. */
-const DUE = `(case when s.crm_date_owned then coalesce(s.crm_next_bill_on, s.gymdesk_next_bill_on)
+const DUE = `(case when s.crm_date_owned and s.crm_next_bill_on is null then null
+              when s.crm_date_owned then s.crm_next_bill_on
               else coalesce(s.gymdesk_next_bill_on, s.crm_next_bill_on) end)`;
 
 /** Tuition this family paid here for that day or later: the daily run, a card, cash, or a check. */

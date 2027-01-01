@@ -113,7 +113,8 @@
       var h = '<div class="jn-card">';
       h += '<div class="jn-brand' + (/goninja/.test(school) ? ' ninja' : '') + '">' + (/goninja/.test(school) ? 'GO NINJA' : 'LVLUP') + '</div>';
       h += '<h1>Join ' + esc(SCHOOLS[school] || 'LVLUP') + '</h1>';
-      h += '<p class="jn-lede">You finished your trial — pick your membership to get started. No payment on this page.</p>';
+      h += '<p class="jn-lede"><strong>No contracts. No strings. Cancel anytime.</strong> You finished your trial — pick your membership to get started. No payment on this page.</p>';
+      h += '<p class="jn-note">Flex and monthly memberships stay active through the last day already paid. There is no partial refund, and no further bill after that. If you rejoin later, you join at the current rate. 2027 tuition includes all belt tests.</p>';
       if (cat.introCredit) h += '<p class="jn-offer">Enroll the same day as your intro class and get ' + esc(money(cat.introCredit.amountCents)) + ' off your tuition.</p>';
       if (state.error) h += '<div class="jn-error">' + esc(state.error) + '</div>';
 

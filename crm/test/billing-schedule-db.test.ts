@@ -133,17 +133,18 @@ test('cancelling on the Members list stops the charge the same day', async () =>
   assert.deepEqual(w.charges.map(charge => charge.profile), [shared.profile]);
 });
 
-test('a later cancel date bills until then, and the morning job ends it', async () => {
+test('a later cancel date keeps access through that day and takes no further bill', async () => {
   const kid = await w.kid({ dueOn: plus(5) });
   await w.startOn('waunakee', TODAY);
   const saved = await post('/v1/members/pipeline/cancel', { memberId: kid.member, reason: 'moving', canceledOn: plus(40) });
   assert.deepEqual([saved.scheduled, await student(kid), (await membership(kid)).status], [true, 'active', 'pending_cancel']);
+  assert.equal((await membership(kid)).next, null);
   await w.at(plus(5)).run();
-  assert.equal(w.charges.length, 1);
+  assert.equal(w.charges.length, 0);
   w.at(plus(40));
   const jobs = await runDailyJobs(w.pool as any, ENV as any, w.deps());
   assert.deepEqual(jobs.map(job => [job.job, job.status]), [['transfers', 'done'], ['cancellations', 'done'], ['holds', 'done'], ['family_referrals', 'done'], ['desk_bills', 'done'], ['billing', 'done'], ['payment_sweep', 'done'], ['shop_discounts', 'done'], ['event_orders', 'done'], ['party_orders', 'done'], ['camp_orders', 'done'], ['refund_sweep', 'done'], ['sale_receipts', 'done'], ['signup_emails', 'done'], ['returns_check', 'done'], ['removed_cards', 'done'], ['weekly_classes', 'done'], ['shop_stock', 'done']]);
-  assert.deepEqual([await student(kid), (await membership(kid)).status, (await schedule(kid)).status, w.charges.length], ['cancelled', 'cancelled', 'cancelled', 1]);
+  assert.deepEqual([await student(kid), (await membership(kid)).status, (await schedule(kid)).status, w.charges.length], ['cancelled', 'cancelled', 'cancelled', 0]);
   assert.equal((await w.one(`select actor_email from audit_log where action = 'cancel_executed'`)).actor_email, 'system:daily-jobs');
 });
 
@@ -325,7 +326,7 @@ test('a load does not undo a cancel, a plan change, or a sign-up made here', asy
   const [cancelled] = await lines('10000530');
   const [changed] = await lines('10000531');
   const member = await w.one('select member_id::text as id from membership_members where membership_id = $1', [cancelled.membership_id]);
-  await post('/v1/members/pipeline/cancel', { memberId: member.id, reason: 'moving' });
+  const left = await post('/v1/members/pipeline/cancel', { memberId: member.id, reason: 'moving' });
   const plan = await w.plan('eastmad', 'Leadership', 15000);
   await post(`/v1/memberships/${changed.membership_id}/transfer`, { toPlanId: plan, toLocationId: 'eastmad', amountCents: 15000 });
   const signup = await w.kid({ schedule: false });
@@ -333,7 +334,12 @@ test('a load does not undo a cancel, a plan change, or a sign-up made here', asy
   await load([{ id: '10000530' }, { id: '10000531' }, { id: '10000532' }]);
   assert.equal((await lines('10000532')).filter(row => row.status === 'active').length, 0, 'paid for the year, so no monthly bill');
   const stopped = await lines('10000530');
-  assert.equal(stopped.filter(row => row.status === 'active').length, 0, JSON.stringify(stopped));
+  if (left.scheduled) {
+    assert.equal((await w.one('select status::text as status from memberships where id = $1', [cancelled.membership_id])).status, 'pending_cancel');
+    assert.equal((await w.one(`select count(*)::int as n from scheduled_cancellations where membership_id = $1 and status = 'scheduled'`, [cancelled.membership_id])).n, 1);
+  } else {
+    assert.equal(stopped.filter(row => row.status === 'active').length, 0, JSON.stringify(stopped));
+  }
   const kept = (await lines('10000531')).filter(row => row.status === 'active');
   assert.deepEqual(kept.map(row => [row.id, row.amount_cents, row.plan_name]), [[changed.id, 15000, 'Leadership']]);
   assert.equal((await w.one(`select schedule_status as s from imported_billing_schedules where source = 'crm'`)).s, 'active');

@@ -49,7 +49,7 @@
       { key: 'appShopOrders', label: 'Families order Pro Shop gear in the app', kind: 'switch', help: 'Families at this school can order gear in the members app, pay with their default saved card, and pick it up here. Sales tax is added. There is no card fee. Off: the app shows the list only, as today. Turn it on, place one small order as a family, and refund it before you tell families.', ninjaSays: 'Go Ninja ordering in the app is not ready yet. This stays off.' },
     ],
     memberships: [
-      { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Counted from the written request. Cancellations already set keep their date. Requests still waiting use the new number.' },
+      { key: 'cancelNoticeDays', label: 'Days of notice to cancel a membership', kind: 'whole', help: 'Flex and monthly memberships need no notice. This stays at 0. A cancel lasts through the last day already paid, with no further bill.' },
       { key: 'holdMaxDays', label: 'Longest hold, in days', kind: 'limit', help: 'Leave blank for no limit. Holds already set stay.' },
       { key: 'holdsPerYear', label: 'Holds allowed in 12 months', kind: 'limit', help: 'Leave blank for no limit.' },
       { head: 'Holds families place online' },

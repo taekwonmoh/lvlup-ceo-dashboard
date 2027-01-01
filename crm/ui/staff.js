@@ -518,6 +518,7 @@
   }
   if (location.hash === '#referrals') ui.tab = 'referrals';
   if (location.hash === '#prices') ui.tab = 'prices';
+  if (location.hash === '#badges') ui.tab = 'badges';
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#family-requests') ui.tab = 'family-requests';
   if (location.hash === '#families-to-group') ui.tab = 'family-groups';
@@ -567,6 +568,8 @@
     ['memberships', 'Memberships', 'plans', 'Plans', 'people'],
     // Only while the switch price_sheet is on.
     ['prices', 'Price sheet', 'tag', 'Prices', 'people'],
+    // Only while the switch achievements is on.
+    ['badges', 'Badges', 'star', 'Badges', 'people'],
     ['events', 'Events', 'events', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'lessons', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
@@ -581,7 +584,7 @@
    * row is not drawn. `shift` and `pulse` are pages of the sample studio only. */
   var MENU_TOP = ['today', 'schedule', 'inbox', 'staff', 'shift'];
   var MENU_GROUPS = [
-    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'radar', 'waivers']],
+    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'badges', 'radar', 'waivers']],
     ['programs', 'Events', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
     ['money', 'Money', 'card', ['memberships', 'prices', 'pos', 'floor', 'money', 'doing']],
   ];
@@ -635,6 +638,7 @@
     if (id === 'family-groups') return !!window.CrmFamilyGroups && window.CrmFamilyGroups.on();
     if (id === 'referrals') return !!window.CrmReferrals && window.CrmReferrals.on();
     if (id === 'prices') return priceSheetOn();
+    if (id === 'badges') return badgesOn();
     if (shiftDesk() && shiftDesk().owns(id)) return shiftOn();
     return true;
   }
@@ -650,6 +654,7 @@
       return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Payments at ' + esc(uiLib.school(store.schoolScope).name) + ' are not on your login. Pick ' + esc(ui.moneySchools.map(function (row) { return uiLib.school(row).name; }).join(' or ')) + ' at the top. An owner can change this in Settings, Staff access.</div>';
     }
     if (id === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
+    if (id === 'badges') return '<h1>Badges</h1><p class="quiet" role="status">' + (window.CrmTools && window.CrmTools.known() ? 'Badges are not turned on.' : 'Loading.') + '</p>';
     if (id === 'prices') return '<h1>Price sheet</h1><p class="quiet" role="status">' + (window.CrmTools && window.CrmTools.known() ? 'The price sheet is not turned on.' : 'Loading.') + '</p>';
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
@@ -996,6 +1001,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // The hold and cancel lists are every school this login can see. A school pick filters them on the page.
+      if (ui.cancelsError) { ui.cancelQueueAsked = false; ui.cancelUpcomingAsked = false; ui.cancelsError = ''; }
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
@@ -1698,7 +1705,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmBadges', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) { clearParties(); if (shiftDesk()) shiftDesk().reset(); ui.actorRole = ''; }
@@ -1913,6 +1920,8 @@
 
   /* ---- The price sheet (ui/price-sheet.js), behind the switch `price_sheet`. While it is off it is in no menu. ---- */
   function priceSheetOn() { return liveDesk() && liveSignedIn() && !!window.CrmPriceSheet && window.CrmPriceSheet.on(); }
+  /* ---- Badges (ui/achievements.js), behind the switch `achievements`. While it is off it is in no menu. LVLUP only. ---- */
+  function badgesOn() { return liveDesk() && liveSignedIn() && !!window.CrmBadges && window.CrmBadges.on(); }
   function priceCtx() {
     return {
       esc: esc, api: uiLib.api, live: liveDesk() && liveSignedIn(),
@@ -2011,6 +2020,7 @@
     if (ui.tab === 'family-groups' && window.CrmFamilyGroups) return window.CrmFamilyGroups.page(familyGroupsCtx());
     if (ui.tab === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
     if (ui.tab === 'prices' && window.CrmPriceSheet) return window.CrmPriceSheet.page(priceCtx());
+    if (ui.tab === 'badges' && window.CrmBadges) return window.CrmBadges.page(priceCtx());
     return today();
   }
 
@@ -2174,7 +2184,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'badges' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -2225,6 +2235,7 @@
       if (shiftOn()) rows = rows.concat(shiftDesk().finds());
     }
     if (tabAllowed('family-groups')) rows.push({ kind: 'page', tab: 'family-groups', title: 'Families to group', hint: 'One family on separate accounts', words: 'household merge siblings duplicate', hash: '#families-to-group' });
+    if (tabAllowed('badges')) rows.push({ kind: 'page', tab: 'badges', title: 'Badges', hint: 'Give a character badge, and rewards to hand out', words: 'badge achievement award respect leadership perseverance helping reward patch', hash: '#badges' });
     if (tabAllowed('prices')) rows.push({ kind: 'page', tab: 'prices', title: 'Price sheet', hint: 'What memberships, upgrades and fees cost', words: 'price cost how much tuition upgrade fee discount', hash: '#prices' });
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
     if (partyMenu('railbtn')) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
@@ -2446,7 +2457,7 @@
     ui.tab = item.tab || 'today';
     ui.gnOpen = '';
     if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
-    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
+    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : item.hash === '#cancels' ? 'cancels' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
@@ -2902,7 +2913,7 @@
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
     if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
-    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
+    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + (view === 'desk' ? holdCancelTodayHtml() : '') + ops;
   }
 
   // Search check-in still pauses here when a required waiver is missing.
@@ -2957,7 +2968,7 @@
       leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : '') + holdCancelTodayHtml(), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, scheduleUrl: shiftOn() ? '' : window.CrmLivePages.scheduleUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -3855,20 +3866,79 @@
     return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
+  function cancelsLive() { return uiLib.dataMode() === 'live' && !!uiLib.token(); }
+
+  function cancelsInView(rows) {
+    return (rows || []).filter(function (row) { return inView(row.locationId); });
+  }
+
+  function loadCancelQueue() {
+    if (!cancelsLive() || ui.cancelQueueAsked) return;
+    ui.cancelQueueAsked = true;
+    ui.cancelsError = '';
+    uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.requests)) ui.cancelQueue = res.body.requests;
+      else if (res.ok) ui.cancelQueue = [];
+      else ui.cancelsError = 'Hold and cancel requests did not load.';
+      render();
+    });
+  }
+
+  function loadCancelUpcoming() {
+    if (!cancelsLive() || ui.cancelUpcomingAsked) return;
+    ui.cancelUpcomingAsked = true;
+    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
+      else if (res.ok) ui.cancelUpcoming = [];
+      else ui.cancelsError = 'The cancellation list did not load.';
+      render();
+    });
+  }
+
   function cancelsPage() {
     if (!window.CrmScheduledCancel) return '';
-    if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
-    if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
-      ui.cancelsLoaded = true;
-      uiLib.api('/v1/scheduled-cancellations').then(function (res) {
-        if (res.ok && res.body && res.body.cancellations) { ui.cancelUpcoming = res.body.cancellations; render(); }
-      });
-      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
-        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
-      });
+    if (cancelsLive()) {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = [];
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+      loadCancelUpcoming();
+    } else {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
+      if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
     }
-    return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+    var note = cancelsLive() && ui.cancelsError ? '<p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p>' : '';
+    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: cancelsInView(ui.cancelUpcoming), queue: cancelsInView(ui.cancelQueue) });
+  }
+
+  function holdCancelTodayHtml() {
+    if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
+    if (cancelsLive()) {
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+    }
+    var queue = cancelsInView(ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue()));
+    var html = window.CrmScheduledCancel.todayHtml({ esc: esc, queue: queue });
+    if (cancelsLive() && ui.cancelsError && !html) {
+      return '<section class="needs-you" aria-label="Holds and cancellations"><h2>Holds &amp; cancellations</h2><p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p></section>';
+    }
+    return html;
+  }
+
+  function withdrawCancelRequest(id) {
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST', body: {} }).then(function (res) {
+        if (res.ok) toast('ok', 'The cancel was taken back. The next bill is on again.');
+        else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That cancel was not taken back.');
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
+      });
+      return;
+    }
+    var row = (ui.cancelQueue || []).filter(function (item) { return item.id === id; })[0];
+    if (row) { row.status = 'withdrawn'; row.canUndo = false; }
+    toast('ok', 'Preview only. The cancel was taken back on this page.');
+    render();
   }
 
   function decideCancel(id, decision) {
@@ -3879,7 +3949,9 @@
         if (res.status === 503) toast('ok', 'The CRM path is off. The form still writes to Firebase. Nothing was saved here.');
         else if (res.ok) toast('ok', (decision === 'approved' ? 'Approved.' : 'Denied.') + ' Nothing was charged.');
         else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That decision was not saved.');
-        ui.cancelsLoaded = false;
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
       });
       return;
     }
@@ -6625,7 +6697,7 @@
       var items = (byDay[cell.iso] || []);
       var dots = items.slice(0, 4).map(function (row) {
         seenLoc[row.locationId || ''] = true;
-        return '<button type="button" class="ev-dot" data-act="event-edit" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+        return '<button type="button" class="ev-dot" data-act="' + (can('events') ? 'event-edit' : 'event-jump') + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
       }).join('');
       var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
       var today = cell.iso === store.today ? ' today' : '';
@@ -10116,7 +10188,7 @@
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
-      (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
+      (ui.pipeStep && ui.pipeStep.id === row.id && window.CrmPipeStep ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
   function pipelineView() {
@@ -11781,7 +11853,7 @@
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
     if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
-    if (liveDesk()) {
+    if (window.CrmPipeStep && (liveDesk() || tx === 'cancel')) {
       window.CrmPipeStep.open(ui, tx, id, store.today);
       ui.holdScroll = true;
       render();
@@ -12105,6 +12177,7 @@
     if (partyDesk() && partyDesk().handle(act, el, partyCtx())) return;
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (window.CrmPriceSheet && window.CrmPriceSheet.handle(act, el, priceCtx())) return;
+    if (window.CrmBadges && window.CrmBadges.handle(act, el, priceCtx())) return;
     if (window.CrmMyLessons && window.CrmMyLessons.handle(act, el, myLessonsCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
@@ -12836,7 +12909,7 @@
         today: '#today', radar: '#radar', referrals: '#referrals', 'family-requests': '#family-requests', 'family-groups': '#families-to-group', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
-        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices',
+        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices', badges: '#badges',
         afterschool: '#afterschool', camps: '#camps', nights: '#nights', academy: '#academy',
         'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours', staff: '#staff',
       };
@@ -12956,6 +13029,7 @@
       return;
     }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
+    if (act === 'cancel-withdraw') { withdrawCancelRequest(el.getAttribute('data-id')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
@@ -15138,7 +15212,7 @@
     // "#academy" is also an old Members view. A live page opens the Movement Academy page, as a first load
     // does, so Back from a class list comes back to the classes. The sample page has no sides and keeps the old view.
     if (openNinjaHash(hash)) { render(); return; }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#cancels' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
@@ -15165,6 +15239,7 @@
     if (hash === '#family-requests') { ui.tab = 'family-requests'; ui.moreOpen = false; if (window.CrmFamilyRequests) window.CrmFamilyRequests.pull(familyCtx()); render(); return; }
     if (hash === '#referrals') { ui.tab = 'referrals'; ui.moreOpen = false; if (window.CrmReferrals) window.CrmReferrals.pull(true); render(); return; }
     if (hash === '#prices') { ui.tab = 'prices'; ui.moreOpen = false; render(); return; }
+    if (hash === '#badges') { ui.tab = 'badges'; ui.moreOpen = false; render(); return; }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (shiftDesk() && shiftDesk().owns(hash.slice(1))) { ui.tab = hash.slice(1); ui.moreOpen = false; ui.drawer = ''; render(); return; }

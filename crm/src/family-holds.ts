@@ -200,7 +200,7 @@ async function loadGroup(db: Sql, memberId: string): Promise<Group> {
     anchorDay: row.anchor_day == null ? null : Number(row.anchor_day),
     schedules: schedules.filter(item => item.membership_id === row.id).map((item): Schedule => {
       const imported = asDay(item.gymdesk_next_bill_on);
-      const dueOn = dueDateOf({ crm_next_bill_on: asDay(item.crm_next_bill_on), gymdesk_next_bill_on: imported });
+      const dueOn = dueDateOf({ crm_next_bill_on: asDay(item.crm_next_bill_on), gymdesk_next_bill_on: imported, crm_date_owned: item.crm_date_owned === true });
       return {
         id: String(item.id), dueOn, cadence: item.billing_cadence ? String(item.billing_cadence) : null, owned: item.crm_date_owned === true,
         anchorDay: Number(row.anchor_day ?? dayOf(imported || dueOn || '2000-01-01')), paidThrough: asDay(item.paid_through_on),
@@ -494,7 +494,7 @@ async function showBillDate(tx: Sql, membershipId: string): Promise<void> {
   await refreshHoldDate(tx, membershipId);
   await tx.query(
     `update memberships ms set next_bill_on = greatest(s.due, ms.paid_through_on)
-       from (select min(coalesce(crm_next_bill_on, gymdesk_next_bill_on)) as due, bool_or(crm_date_owned) as ours from imported_billing_schedules where membership_id = $1 and schedule_status = 'active') s
+       from (select min(case when crm_date_owned and crm_next_bill_on is null then null else coalesce(crm_next_bill_on, gymdesk_next_bill_on) end) as due, bool_or(crm_date_owned) as ours from imported_billing_schedules where membership_id = $1 and schedule_status = 'active') s
       where ms.id = $1 and s.due is not null and s.ours`,
     [membershipId],
   );
@@ -628,7 +628,7 @@ async function undo(tx: Sql, id: string, by: string): Promise<void> {
     let untouched = true;
     for (const was of before.schedules) {
       const now = (await tx.query(
-        `update imported_billing_schedules set crm_date_owned = $3 where id = $1 and coalesce(crm_next_bill_on, gymdesk_next_bill_on) is not distinct from $2::date returning id`,
+        `update imported_billing_schedules set crm_date_owned = $3 where id = $1 and (case when crm_date_owned and crm_next_bill_on is null then null else coalesce(crm_next_bill_on, gymdesk_next_bill_on) end) is not distinct from $2::date returning id`,
         [was.id, was.dueOn, was.owned],
       )).rowCount;
       if (!now) untouched = false;
