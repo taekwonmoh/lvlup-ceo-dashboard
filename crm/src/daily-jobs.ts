@@ -18,7 +18,9 @@ import { featureOn } from './feature-flags.ts';
 import { runFamilyReferrals } from './family-referrals.ts';
 import { sendEarnedEmails } from './family-referral-email.ts';
 import { settleDeskBills } from './desk-settle.ts';
-import { runDailyRecurringBilling, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
+import { LOCATION_IDS } from './automations.ts';
+import { liveGatesOpen } from './billing-next-run.ts';
+import { pausedForLimits, runDailyRecurringBilling, schoolsStoppedToday, type DailyRunDeps, type RecurringBillingEnv } from './daily-recurring-billing.ts';
 import { chicagoToday } from './dates.ts';
 import type { ScheduleBuilderEnv } from './class-schedule.ts';
 import { extendClasses } from './extend-classes.ts';
@@ -199,4 +201,70 @@ export async function runDailyJobs(pool: SqlPool, env: RecurringBillingEnv & Wal
     }
   }
   return out;
+}
+
+const GOING_MS = 15 * 60_000;
+
+/**
+ * After a morning or owner run paused for time, the 5-minute timer charges the rest.
+ * Same claim as the morning billing step, so two timers never charge the same bill.
+ * Schools that already stopped today (declines, login, turned off) wait until tomorrow.
+ */
+export async function continueBillingToday(pool: SqlPool, env: RecurringBillingEnv, deps: DailyRunDeps = {}): Promise<JobResult | null> {
+  const now = deps.now || new Date();
+  const today = chicagoToday(now);
+  const config = await loadBillingConfig(pool);
+  if (!config.enabled || config.dryRun || !liveGatesOpen(env, config)) return null;
+
+  const runs = (await pool.query(
+    `select leftover_count, error_summary, started_at, finished_at, triggered_by, lines from recurring_billing_runs
+      where run_date = $1::date and mode = 'live' order by started_at`,
+    [today],
+  )).rows as Array<{ leftover_count: number; error_summary: string | null; started_at: string; finished_at: string | null; triggered_by: string; lines: unknown }>;
+  const last = runs[runs.length - 1];
+  if (!last) return null;
+  const age = now.getTime() - new Date(last.started_at).getTime();
+  const goingFor = last.triggered_by === 'manual' ? 45_000 : GOING_MS;
+  if (!last.finished_at && age <= goingFor) return { job: 'billing', status: 'running', detail: {} };
+  const done = new Set(runs.flatMap(run => (Array.isArray(run.lines) ? run.lines as Array<{ scheduleId?: string; status?: string }> : [])
+    .filter(line => line.status && line.status !== 'leftover' && line.status !== 'planned').map(line => String(line.scheduleId || ''))));
+  const pause = [...runs].reverse().find(run => run.finished_at && Number(run.leftover_count) > 0 && pausedForLimits(run.error_summary));
+  const still = pause ? (Array.isArray(pause.lines) ? pause.lines as Array<{ scheduleId?: string; status?: string; locationId?: string }> : [])
+    .filter(line => line.status === 'leftover' && !done.has(String(line.scheduleId || ''))) : [];
+  const paused = still.length > 0;
+  const died = !last.finished_at && age > goingFor;
+  if (!paused && !died) return null;
+
+  const skip = await schoolsStoppedToday(pool, today);
+  const locationIds = LOCATION_IDS.filter(id => !skip.includes(id));
+  if (!locationIds.length) return null;
+  if (paused && !still.some(line => !line.locationId || !skip.includes(String(line.locationId)))) return null;
+
+  if (paused || died) {
+    await pool.query(`update job_runs set status = 'partial' where job = 'billing' and run_on = $1::date and status = 'done'`, [today]);
+  }
+  const claim = await claimStep(pool, 'billing', today);
+  if (claim !== 'go') return { job: 'billing', status: claim === 'done' ? 'already_done' : 'running', detail: {} };
+
+  let result: JobResult;
+  try {
+    const run = await runDailyRecurringBilling(pool, env, { triggeredBy: 'cron', locationIds, skipLocationIds: skip }, deps);
+    const { id, mode, plannedCount, chargedCount, declinedCount, unconfirmedCount, skippedCount, missingProfileCount, errorCount, leftoverCount, errorSummary } = run;
+    result = {
+      job: 'billing',
+      status: leftoverCount > 0 || !!errorSummary ? 'partial' : 'done',
+      detail: { runId: id, mode, plannedCount, chargedCount, declinedCount, unconfirmedCount, skippedCount, missingProfileCount, errorCount, leftoverCount, errorSummary, continued: true },
+    };
+  } catch (err) {
+    result = { job: 'billing', status: 'failed', detail: { message: err instanceof Error ? err.message.slice(0, 300) : 'unknown' } };
+  }
+  try {
+    await pool.query(
+      `update job_runs set status = $3, finished_at = now(), detail = $4::jsonb where job = $1 and run_on = $2::date`,
+      ['billing', today, result.status, JSON.stringify(result.detail)],
+    );
+  } catch {
+    // The row stays "running" and the next run treats it as stale.
+  }
+  return result;
 }

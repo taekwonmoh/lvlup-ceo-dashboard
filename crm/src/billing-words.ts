@@ -168,7 +168,7 @@ const RUN_TEXT: Record<string, string> = {
   too_many_declines: 'Many payments in a row were declined at this school, so the run stopped there. Check the school\'s Authorize.net account before you charge anyone else.',
   records_not_found: 'Authorize.net could not use the saved payment methods for this school, so the run stopped there. This is about the account or the cards brought over from GymDesk, not the families. Check the account and check the saved cards.',
   gateway_not_answering: 'Authorize.net stopped answering for this school, so the run stopped there.',
-  out_of_time: 'The run ran out of time.',
+  out_of_time: 'The run paused so it stays inside the Worker\'s limits. The rest continue on the next timer.',
   turned_off: 'Automatic billing was turned off during this run, so the rest were not charged.',
   lvlup_account_stopped: 'The LVLUP card account that carries some Go Ninja payments was paused or stopped during this run, so those payments were not charged.',
   school_turned_off: 'A school was turned off during this run, so the rest of its bills were not charged.',
@@ -176,7 +176,7 @@ const RUN_TEXT: Record<string, string> = {
   price_changed: 'The price changed while the run was working on this bill. The next run looks at it again.',
   method_changed: 'The family changed their payment method while the run was working. The next run uses the new one.',
   split_changed: 'The split payment changed while the run was working on this bill. The next run looks at it again.',
-  plan_failed: 'One family could not be read, so its bills wait for the next run.',
+  plan_failed: 'One family could not be read, so its bills wait for the next pass.',
   not_finished: 'It ended before it was done, and nothing says why. Look at Past runs, and look here for charges with no clear answer.',
 };
 /** Billing was turned off during the run, so the next run does not take what it left either. */

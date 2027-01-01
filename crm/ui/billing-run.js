@@ -112,7 +112,8 @@
     if (!root.CrmOwnerNumbers) return '';
     var on = config.body.nextRun.on;
     var school = oneSchool(ctx);
-    return root.CrmOwnerNumbers.morningHtml(ctx, { config: config, runs: load(ctx, 'stops', 'runs?limit=30'), next: load(ctx, pickedDay && pickedDay !== on ? 'next' : 'preview', 'preview?on=' + on + (school ? '&location=' + school : '')) });
+    var shown = dayShown(config.body);
+    return root.CrmOwnerNumbers.morningHtml(ctx, { config: config, runs: load(ctx, 'stops', 'runs?limit=30'), next: load(ctx, shown !== on ? 'next' : 'preview', 'preview?on=' + on + (school ? '&location=' + school : '')) });
   }
 
   function families(lines) {
@@ -183,9 +184,16 @@
 
   function tile(label, value) { return '<div class="kpi"><span>' + label + '</span><strong>' + value + '</strong></div>'; }
 
+  function dayShown(view) {
+    if (pickedDay) return pickedDay;
+    var runs = cells.stops;
+    var left = runs && runs.state === 'ready' && runs.body.today && (runs.body.today.continuing || runs.body.today.leftoverCount);
+    return left ? today() : view.nextRun.on;
+  }
+
   function previewHtml(ctx, view) {
     var esc = ctx.esc;
-    var on = pickedDay || view.nextRun.on;
+    var on = dayShown(view);
     var school = oneSchool(ctx);
     var cell = load(ctx, 'preview', 'preview?on=' + on + (school ? '&location=' + school : ''));
     var head = '<h2>Who would be charged</h2><div class="card br-day"><label>Day<input id="br-day" type="date" min="' + today() + '" max="' + addDays(today(), 60) + '" value="' + esc(typed('br-day', on)) + '"></label>' +
@@ -508,7 +516,7 @@
     return [
       count(run.chargedCount, 'payment') + ' charged, ' + ctx.money(run.chargedCents),
       run.partPaidCount ? count(run.partPaidCount, 'split bill') + ' part paid' : '', run.declinedCount ? run.declinedCount + ' declined' : '', run.unconfirmedCount ? run.unconfirmedCount + ' with no clear answer' : '',
-      run.errorCount ? run.errorCount + ' not sent' : '', run.leftoverCount ? run.leftoverCount + (/turned_off/.test(run.errorSummary || '') ? ' not reached' : ' left for the next run') : '',
+      run.errorCount ? run.errorCount + ' not sent' : '', run.leftoverCount ? run.leftoverCount + (/turned_off/.test(run.errorSummary || '') ? ' not reached' : /out_of_time/.test(run.errorSummary || '') ? ' still to charge' : ' left for the next run') : '',
     ].filter(Boolean).join(' · ');
   }
 
@@ -516,16 +524,19 @@
   function runDone(ctx, run) {
     var stops = run.stops || [];
     var off = stops.filter(function (stop) { return stop.turnedOff; });
-    var left = !stops.length ? 'The ones left wait for the next run.'
+    var paused = /out_of_time/.test(run.errorSummary || '') || stops.some(function (stop) { return stop.continuing; });
+    var left = paused && !off.length ? 'The run is continuing. The ones still to charge go on the next timer.'
+      : !stops.length ? 'The ones left wait for the next run.'
       : !off.length ? 'The ones not reached wait for the next run, under Who would be charged.'
       : off.length === stops.length ? 'The ones not reached are' + NOT_UNTIL_ON
+      : paused ? 'Where billing was turned off, the ones not reached are' + NOT_UNTIL_ON + ' The others continue on the next timer.'
       : 'Where billing was turned off, the ones not reached are' + NOT_UNTIL_ON + ' The others wait for the next run, under Who would be charged.';
     // One that could not be saved is not on any list. It is due like before.
     var unsaved = (run.lines || []).filter(function (line) { return line.status === 'error' && line.reason === 'not_saved'; }).length;
     var failed = run.declinedCount + run.errorCount - unsaved;
     return [
       runResult(ctx, run) + '.',
-      stops.length ? 'The run stopped early. ' + stops.map(function (stop) { return stop.text; }).filter(function (text, at, all) { return all.indexOf(text) === at; }).join(' ') : '',
+      stops.length ? (stops.every(function (stop) { return stop.continuing; }) ? '' : 'The run stopped early. ') + stops.map(function (stop) { return stop.text; }).filter(function (text, at, all) { return all.indexOf(text) === at; }).join(' ') : '',
       failed ? (run.declinedCount === failed ? 'The declined ones are' : 'The ones that did not go through are') + ' under Needs attention.' : '',
       run.unconfirmedCount ? 'The ones with no clear answer are under Needs attention. They may have gone through. Look them up in Authorize.net first.' : '',
       run.leftoverCount ? left : '',
@@ -783,7 +794,8 @@
       body = '<p>Only say this when the student really has two plans. Each one is charged every month.</p>' + noteField(ctx, 'What are the two plans for?');
       go = 'Bill both plans';
     } else if (ask.kind === 'run') {
-      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. It can take a minute.</p>' +
+      body = '<p><strong>' + esc(schoolName(ctx, ask.id)) + ': ' + count(ask.count, 'payment') + ', ' + esc(ctx.money(ask.cents)) + '.</strong></p><p class="meta">Real cards are charged as soon as you press the button. This box stays open and shows how far the charges have got.</p>' +
+        (ask.progress ? '<p role="status">' + esc(ask.progress) + '</p>' : '') +
         stopButton(ctx);
       go = 'Charge ' + esc(ctx.money(ask.cents));
     } else if (ask.kind === 'finish') {
@@ -853,6 +865,32 @@
   }
   function loadNinja(ctx) { ask.look = null; lookUp(ctx, '', function (mine, body) { mine.look = body; }); }
 
+  function progressText(run) {
+    return (run.chargedCount || 0) + ' paid, ' + (run.declinedCount || 0) + ' declined' +
+      (run.leftoverCount ? ', ' + run.leftoverCount + ' still to charge' : '') +
+      (run.running || !run.finishedAt ? '. The charges are still going.' : '.');
+  }
+
+  function watchRun(ctx, mine, id) {
+    if (!mine || !id) return;
+    mine.progress = mine.progress || 'The charges have started.';
+    ctx.api('/v1/admin/billing/runs/' + encodeURIComponent(id)).then(function (res) {
+      if (ask !== mine) return;
+      if (res && res.ok && res.body) {
+        mine.progress = progressText(res.body);
+        if (res.body.running || !res.body.finishedAt) {
+          ctx.render();
+          setTimeout(function () { watchRun(ctx, mine, id); }, 1000);
+          return;
+        }
+        mine.done = runDone(ctx, res.body);
+        mine.progress = '';
+        reload();
+      } else mine.message = messageOf(res, 'The run could not be read. Look at Past runs.');
+      ctx.render();
+    });
+  }
+
   function send(ctx, path, method, body, after) {
     var mine = ask;
     busy = true;
@@ -894,7 +932,8 @@
     if (kind === 'run') {
       return send(ctx, 'run', 'POST', { dryRun: false, confirm: true, locationId: ask.id, expectedCount: ask.count, expectedCents: ask.cents }, function (res, mine) {
         reload();
-        if (res.ok) mine.done = runDone(ctx, res.body);
+        if (res.ok && res.body && (res.body.running || !res.body.finishedAt && res.body.id && res.status === 202)) watchRun(ctx, mine, res.body.id);
+        else if (res.ok) mine.done = runDone(ctx, res.body);
         else if (noAnswer(res)) mine.done = 'No answer came back. Some cards may have been charged. Look at Past runs before you do anything else.';
         else if (codeOf(res) === 'preview_changed') mine.done = messageOf(res, 'The list changed. Nothing was charged.');
         else mine.message = messageOf(res, 'That did not work.');

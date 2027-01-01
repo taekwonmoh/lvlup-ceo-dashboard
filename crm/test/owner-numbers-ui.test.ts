@@ -149,11 +149,11 @@ test('How we are doing: an older server is told apart from a mistake, and a logi
 
 const NOW = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
 const NEXT = new Date(Date.parse(NOW + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
-const billing = (over: { runs?: unknown[]; stopped?: unknown[]; startOn?: string; lines?: unknown[]; preview?: unknown[]; runFails?: () => boolean } = {}): Special => (path, _body, method, query) => {
+const billing = (over: { runs?: unknown[]; stopped?: unknown[]; startOn?: string; lines?: unknown[]; preview?: unknown[]; runFails?: () => boolean; today?: unknown } = {}): Special => (path, _body, method, query) => {
   if (method !== 'GET' || !path.startsWith('/v1/admin/billing/')) return undefined;
   if (path.endsWith('/config')) return ok({ config: { enabled: true, dryRun: false, retryDays: [3] }, chargingOn: true, nextRun: { on: NEXT, at: NEXT + 'T12:00:00.000Z' }, canAct: true, canChangeAll: true,
     schools: [{ locationId: 'waunakee', on: true, paused: false, startOn: over.startOn || NOW }, { locationId: 'verona', on: true, paused: false, startOn: over.startOn || NOW }] });
-  if (path.endsWith('/runs')) return ok({ runs: over.runs || [], stopped: over.stopped || [] });
+  if (path.endsWith('/runs')) return ok({ runs: over.runs || [], stopped: over.stopped || [], today: over.today ?? null });
   if (path.includes('/runs/')) return over.runFails?.() ? { ok: false, status: 500, body: { error: { code: 'x', message: 'Broken.' } } } : ok({ lines: over.lines || [] });
   if (path.endsWith('/preview')) return ok({ on: query.get('on'), asOf: NOW, gymdeskPaymentsThrough: {}, lines: over.preview || [], totals: { chargeCount: 18, tuitionCents: 1, feeCents: 0, totalCents: 287000, readyCount: 18, readyCents: 287000, skippedCount: 0, decisionCount: 0 } });
   if (path.endsWith('/attention')) return ok({ items: [], waiting: [] });
@@ -164,7 +164,7 @@ const RUN = { id: 'r9', runDate: NOW, mode: 'live', triggeredBy: 'cron', finishe
 test('the morning card says what the last morning run recorded, and what tomorrow brings', async () => {
   const practice = [{ ...RUN, id: 'r10', triggeredBy: 'manual', chargedCount: 1, chargedCents: 5 }, { ...RUN, id: 'r11', mode: 'dry_run', chargedCount: 99 }, RUN];
   const page = await open('#today', billing({ runs: practice }));
-  assert.match(page.text(), /This morning: 21 paid, \$3,120\.00 \. 2 declined\. See who paid See payments to fix/);
+  assert.match(page.text(), /This morning: 21 paid, \$3,120\.00 \. 2 declined\. Finished at .+ See who paid See payments to fix/);
   assert.match(page.text(), /Tomorrow: 18 payments, \$2,870\.00 \. Show who/);
   const run = await open('#billing-run', billing({ runs: practice }));
   assert.match(run.text(), /This morning: 21 paid, \$3,120\.00/);
@@ -224,6 +224,21 @@ test('with no run yet the card gives the first day, and a run that stopped comes
   assert.equal((html.match(/stopped early/g) || []).length, 1, 'said once');
   const today = await open('#today', billing({ runs: [RUN], stopped }));
   assert.match(today.text(), /The morning run on [A-Z][a-z]+ \d+ stopped early at Waunakee\. Many were declined\. 3 payments were not reached\. They wait for the next run\./);
+});
+
+test('a morning that paused for time says it is continuing, and a finished morning says when it finished', async () => {
+  const going = await open('#today', billing({
+    runs: [{ ...RUN, leftoverCount: 7, finishedAt: NOW + 'T12:10:00Z' }],
+    today: { runDate: NOW, continuing: true, going: false, leftoverCount: 7, chargedCount: 21, chargedCents: 312000, declinedCount: 2, errorCount: 0, unconfirmedCount: 0, finishedAt: null, runIds: ['r9'], schools: { waunakee: { chargedCount: 21, chargedCents: 312000, declinedCount: 2, errorCount: 0, unconfirmedCount: 0, leftoverCount: 7 } } },
+  }));
+  assert.match(going.text(), /This morning: 21 paid, \$3,120\.00 \. 2 declined\. 7 are still to charge\. The run is continuing/);
+  assert.doesNotMatch(going.text(), /wait for the next run|stopped early/);
+  const done = await open('#today', billing({
+    runs: [RUN],
+    today: { runDate: NOW, continuing: false, going: false, leftoverCount: 0, chargedCount: 28, chargedCents: 400000, declinedCount: 2, errorCount: 0, unconfirmedCount: 0, finishedAt: NOW + 'T12:18:00Z', runIds: ['r9'], schools: {} },
+  }));
+  assert.match(done.text(), /This morning: 28 paid, \$4,000\.00 \. 2 declined\./);
+  assert.match(done.text(), /Finished at /);
 });
 
 const contact = { name: 'Pat Payer', phone: '555-555-0101', email: 'pat@example.test', noTexts: false };

@@ -25,6 +25,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-26",
   "compatibility_flags": ["nodejs_compat"],
+  // */5 cron default CPU is 30s. Continuation of billing waits on Authorize.net, but planning
+  // a large day can use more. 5 minutes is the paid maximum for a timer under 1 hour.
+  "limits": { "cpu_ms": 300000 },
 
   // Initial prod deploy keeps workers_dev true and NO route — the Worker answers at
   // lvlup-crm-api-prod.<subdomain>.workers.dev. Attaching the custom domain is a
@@ -47,7 +50,8 @@
   // The daily jobs (billing is one of them) start at 6:00 AM in Wisconsin all year: 11:00 UTC in
   // summer, 12:00 UTC in winter. src/daily-timer.ts lets only the right one work. Keep both.
   // The one every 5 minutes checks students in and sends the free class messages. src/timers.ts keeps
-  // it away from billing. An older Worker does not: it bills at every timer, so take this one away
+  // it from starting the day's billing. If the morning run paused for time, this timer continues
+  // the leftovers. An older Worker does not: it bills at every timer, so take this one away
   // before you ever go back to one.
   "triggers": {
     "crons": ["0 11 * * *", "0 12 * * *", "*/5 * * * *"]

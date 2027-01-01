@@ -4,6 +4,9 @@
   "compatibility_date": "2026-11-26",
   // pg uses Node's net stack. Required for Hyperdrive's connectionString.
   "compatibility_flags": ["nodejs_compat"],
+  // */5 cron default CPU is 30s. Continuation of billing waits on Authorize.net, but planning
+  // a large day can use more. 5 minutes is the paid maximum for a timer under 1 hour.
+  "limits": { "cpu_ms": 300000 },
   // Sandbox testing only. Do not add a routes or custom domain block.
   "workers_dev": true,
   "preview_urls": false,
@@ -18,7 +21,9 @@
   // charges and does not call Authorize.net. No new text binding is added.
   // Every 5 minutes checks in students with a reservation once their class has started. It does
   // nothing until an owner turns it on at a school. The same timer sends the free class messages an
-  // owner turned on. src/timers.ts keeps both apart from the daily jobs, where billing is.
+  // owner turned on. src/timers.ts keeps both apart from the daily jobs, where billing starts.
+  // If that morning run paused for time, this timer continues the leftovers until none are left.
+  // No new text binding is added.
   "triggers": {
     "crons": ["0 11 * * *", "0 12 * * *", "*/5 * * * *"]
   },

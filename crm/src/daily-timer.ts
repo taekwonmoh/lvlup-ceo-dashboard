@@ -6,6 +6,7 @@
  *   - 5 AM: too early. Nothing runs, the other timer comes in an hour.
  *   - 7 AM: nothing runs, except on a day whose billing never started. That happens when a release
  *     carried this code without the 11:00 timer, or replaced the timers just before 6 AM.
+ *     Leftovers from a run that paused for time continue on the 5-minute timer, not here.
  * job_runs keeps each step to once a day, so two timers on one morning never do a step twice.
  */
 import { chicagoHour, RUN_HOUR } from './billing-next-run.ts';
