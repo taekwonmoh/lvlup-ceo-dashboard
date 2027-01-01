@@ -178,8 +178,6 @@ export type RunContext = {
   on: string;
   now: Date;
   config: RecurringConfig;
-  /** Receipts and decline notices started by this run, finished before the run is saved. */
-  later?: Promise<unknown>[];
 };
 
 export function runLine(line: PlanLine, status: LineStatus, extra: Partial<RunLine> = {}): RunLine {
@@ -664,8 +662,7 @@ async function tellFamily(ctx: RunContext, itemId: string, send: (followUp: Foll
       // Nothing to undo.
     }
   })();
-  if (ctx.later) ctx.later.push(work);
-  else await work;
+  await work;
 }
 
 const notSent = (err: unknown) => console.error(JSON.stringify({ event: 'late_tuition_emails_failed', message: err instanceof Error ? err.message.slice(0, 200) : 'unknown' }));
@@ -817,12 +814,9 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
   let off = false;
   /** A school stays at one charge at a time until a charge there succeeds, so a bad account stops after the same three or eight answers as before. */
   const healthy = new Set<string>();
-  const switches = new Map<string, { on: boolean; schoolOn: boolean; carrierOn: boolean }>();
-  /** `carrier`: the LVLUP account that takes a Go Ninja bill. */
+  /** `carrier`: the LVLUP account that takes a Go Ninja bill. Read again before every charge. */
   const stillOn = async (school: string, carrier: string | null = null): Promise<boolean> => {
-    const key = `${school}|${carrier || ''}`;
-    const now = switches.get(key) || await switchesNow(ctx.pool, school, carrier);
-    switches.set(key, now);
+    const now = await switchesNow(ctx.pool, school, carrier);
     if (now.on && now.schoolOn && now.carrierOn) return true;
     if (now.on && now.schoolOn) {
       notes.push(`lvlup_account_stopped:${school}`);
@@ -916,12 +910,26 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
         await saveProgress(ctx.pool, ctx.runId, lines);
         return;
       }
-      switches.clear();
-      const account = schoolFamilies[at].lines[0]?.merchantLocationId || '';
-      const row = inRow.get(account);
-      const streak = (row?.declined || 0) + (row?.record || 0) + (row?.unclear || 0);
-      const width = healthy.has(account) && streak === 0 && !stopped.has(account) ? concurrency : 1;
-      const batch = schoolFamilies.slice(at, at + width);
+      const chargeAccount = (family: { lines: PlanLine[] }) => {
+        const line = family.lines.find(one => work(one)) || family.lines[0];
+        return line?.method?.merchantLocationId || line?.merchantLocationId || '';
+      };
+      // The first charge on an account runs alone, so a pause or a bad answer stops the next one.
+      // After that account has a success, later families on it may charge together.
+      const batch: typeof schoolFamilies = [];
+      for (const family of schoolFamilies.slice(at)) {
+        const paying = chargeAccount(family);
+        const payingRow = inRow.get(paying);
+        const payingStreak = (payingRow?.declined || 0) + (payingRow?.record || 0) + (payingRow?.unclear || 0);
+        const open = healthy.has(paying) && payingStreak === 0 && !stopped.has(paying);
+        if (!batch.length) {
+          batch.push(family);
+          if (!open) break;
+          continue;
+        }
+        if (!open || batch.length >= concurrency) break;
+        batch.push(family);
+      }
       at += batch.length;
       const ready = batch.filter(family => family.lines.some(line => work(line) || (!!line.needsCard && !line.blockedBy)));
       for (const family of batch) {
@@ -949,7 +957,6 @@ export async function executePlan(ctx: RunContext, plan: BillingPlan, locationId
     bySchool.set(school, [...(bySchool.get(school) || []), family]);
   }
   await Promise.all([...bySchool.values()].map(runSchool));
-  if (ctx.later?.length) await Promise.all(ctx.later);
   return { lines, notes };
 }
 
@@ -1017,7 +1024,7 @@ export async function runDailyRecurringBilling(pool: SqlPool, env: RecurringBill
       if (config.declineNotices && same.length) await sendLateDeclines(pool, followUp, now, on, same.map(line => line.itemId!)).catch(notSent);
       await sendLateReceipts(pool, followUp, on, true).catch(notSent);
     }
-    if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config, later: [] }, plan, locationIds));
+    if (live) ({ lines, notes } = await executePlan({ pool, env, deps, runId, on, now, config }, plan, locationIds));
     else lines = plan.lines.map(line => runLine(line, plannedStatus(line), line.blockedBy ? { reason: line.reason || line.blockedBy } : {}));
     const totals = await finishRun(pool, runId, lines, notes);
     if (live) {
