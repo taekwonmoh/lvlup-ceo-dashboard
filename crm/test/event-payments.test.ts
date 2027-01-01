@@ -881,11 +881,15 @@ let took = 0;
 const takeBack = async (status: 'returnedItem' | 'chargeback', cents: number) => {
   const paid = (await ledger()).find(row => row.entry_type === 'payment')!;
   const batchId = `back-${++took}`;
-  gateway.batches.push({ batchId, login: 'login-waunakee', settledAt: new Date().toISOString() });
+  // Date the return on today in Chicago. A batch from yesterday falls in the previous month on the 1st,
+  // and this month's event revenue would keep the payment while the return sat in last month.
+  const settledAt = `${TODAY}T18:00:00.000Z`;
+  gateway.batches.push({ batchId, login: 'login-waunakee', settledAt });
   gateway.transactions.set(`88000${took}`, { status, amount: (cents / 100).toFixed(2), login: 'login-waunakee', refTransId: paid.gateway_trans_id, batchId });
   await pool.query(`update payment_controls set check_returns = true`);
-  const found = await checkReturnsForSchools(pool as any, ENV as any);
+  const found = await checkReturnsForSchools(pool as any, ENV as any, { now: new Date(`${TODAY}T23:00:00.000Z`) });
   assert.equal(found.schools.find(school => school.merchantLocationId === 'waunakee')!.returned, 1);
+  assert.equal((await pool.query(`select to_char(paid_on, 'YYYY-MM-DD') as day from manual_payments where entry_type in ('return', 'chargeback') order by recorded_at desc limit 1`)).rows[0].day, TODAY);
 };
 const seenBy = async (who: string, event: { id: string }) => (await ask(who, 'GET', `/v1/events/${event.id}/roster`)).body;
 const familyPayment = async () => (await ask(parent, 'GET', '/v1/family/reservations')).body.upcoming.events[0].paid.payment;

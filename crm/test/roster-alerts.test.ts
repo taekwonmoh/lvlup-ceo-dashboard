@@ -72,9 +72,16 @@ test('handler returns only members needing attention; admin sees all; never char
 });
 
 test('staff see only their school', async () => {
+  // Pin the day. Cy's birthday is January 1, and an unpinned "today" would flag Verona on that date.
   const res = await handleRosterAlerts({ actor: actor('staff', ['verona']), search: new URLSearchParams({ date: '2026-06-15' }), pool: pool(ROWS) });
   const b = res.body as { members: unknown[] };
-  assert.equal(b.members.length, 0); // only Cy in verona, and Cy has no alerts
+  assert.equal(b.members.length, 0); // only Cy in verona, and Cy has no alerts on this day
+});
+
+test('a January 1 birthday is flagged on that day, and only at that school', async () => {
+  const res = await handleRosterAlerts({ actor: actor('staff', ['verona']), search: new URLSearchParams({ date: '2027-01-01' }), pool: pool(ROWS) });
+  const b = res.body as { members: Array<{ memberId: string; alerts: Array<{ kind: string }> }> };
+  assert.deepEqual(b.members.map(m => [m.memberId, m.alerts.map(a => a.kind)]), [['m3', ['birthday']]]);
 });
 
 test('floor-desk roster surfaces alert badges', async () => {
