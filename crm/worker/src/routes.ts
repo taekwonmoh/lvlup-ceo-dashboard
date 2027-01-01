@@ -1300,6 +1300,7 @@ export async function dispatchCrm(input: {
         env,
         clientIp: input.clientIp,
         today: chicagoToday(),
+        followUp: followUpDepsFromEnv(env, pool as unknown as Queryable),
       });
     }
     // Free first classes, called by lvlupma.com. The school's own switch decides, and no answer

@@ -17,7 +17,7 @@ const body = () => ({
     info: { values: { name: '1 "Main" <St>' }, saved: true, version: 'i1' },
     booking: structuredClone(booking),
     payments: { values: { shopTaxMilli: 5500, passFee: true, cardBps: 290, cardFixedCents: 0, bankBps: 80, bankFixedCents: 0 }, saved: false, version: 'p1', limits: {}, ownerOnly: [], example: { tuitionCents: 10000, cardFeeCents: 290, bankFeeCents: 80 } },
-    memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
+    memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
     checkin: { values: { minutesBefore: 30, minutesAfter: 15, distanceM: 150 }, saved: false, version: 'c1', distanceWorks: false },
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
   } as Record<string, any>,

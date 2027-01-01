@@ -996,6 +996,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // The hold and cancel lists are every school this login can see. A school pick filters them on the page.
+      if (ui.cancelsError) { ui.cancelQueueAsked = false; ui.cancelUpcomingAsked = false; ui.cancelsError = ''; }
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
@@ -2446,7 +2448,7 @@
     ui.tab = item.tab || 'today';
     ui.gnOpen = '';
     if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
-    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
+    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : item.hash === '#cancels' ? 'cancels' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
@@ -2902,7 +2904,7 @@
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
     if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
-    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
+    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + (view === 'desk' ? holdCancelTodayHtml() : '') + ops;
   }
 
   // Search check-in still pauses here when a required waiver is missing.
@@ -2957,7 +2959,7 @@
       leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : '') + holdCancelTodayHtml(), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, scheduleUrl: shiftOn() ? '' : window.CrmLivePages.scheduleUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -3855,20 +3857,79 @@
     return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
+  function cancelsLive() { return uiLib.dataMode() === 'live' && !!uiLib.token(); }
+
+  function cancelsInView(rows) {
+    return (rows || []).filter(function (row) { return inView(row.locationId); });
+  }
+
+  function loadCancelQueue() {
+    if (!cancelsLive() || ui.cancelQueueAsked) return;
+    ui.cancelQueueAsked = true;
+    ui.cancelsError = '';
+    uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.requests)) ui.cancelQueue = res.body.requests;
+      else if (res.ok) ui.cancelQueue = [];
+      else ui.cancelsError = 'Hold and cancel requests did not load.';
+      render();
+    });
+  }
+
+  function loadCancelUpcoming() {
+    if (!cancelsLive() || ui.cancelUpcomingAsked) return;
+    ui.cancelUpcomingAsked = true;
+    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
+      else if (res.ok) ui.cancelUpcoming = [];
+      else ui.cancelsError = 'The cancellation list did not load.';
+      render();
+    });
+  }
+
   function cancelsPage() {
     if (!window.CrmScheduledCancel) return '';
-    if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
-    if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
-      ui.cancelsLoaded = true;
-      uiLib.api('/v1/scheduled-cancellations').then(function (res) {
-        if (res.ok && res.body && res.body.cancellations) { ui.cancelUpcoming = res.body.cancellations; render(); }
-      });
-      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
-        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
-      });
+    if (cancelsLive()) {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = [];
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+      loadCancelUpcoming();
+    } else {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
+      if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
     }
-    return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+    var note = cancelsLive() && ui.cancelsError ? '<p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p>' : '';
+    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: cancelsInView(ui.cancelUpcoming), queue: cancelsInView(ui.cancelQueue) });
+  }
+
+  function holdCancelTodayHtml() {
+    if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
+    if (cancelsLive()) {
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+    }
+    var queue = cancelsInView(ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue()));
+    var html = window.CrmScheduledCancel.todayHtml({ esc: esc, queue: queue });
+    if (cancelsLive() && ui.cancelsError && !html) {
+      return '<section class="needs-you" aria-label="Holds and cancellations"><h2>Holds &amp; cancellations</h2><p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p></section>';
+    }
+    return html;
+  }
+
+  function withdrawCancelRequest(id) {
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST', body: {} }).then(function (res) {
+        if (res.ok) toast('ok', 'The cancel was taken back. The next bill is on again.');
+        else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That cancel was not taken back.');
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
+      });
+      return;
+    }
+    var row = (ui.cancelQueue || []).filter(function (item) { return item.id === id; })[0];
+    if (row) { row.status = 'withdrawn'; row.canUndo = false; }
+    toast('ok', 'Preview only. The cancel was taken back on this page.');
+    render();
   }
 
   function decideCancel(id, decision) {
@@ -3879,7 +3940,9 @@
         if (res.status === 503) toast('ok', 'The CRM path is off. The form still writes to Firebase. Nothing was saved here.');
         else if (res.ok) toast('ok', (decision === 'approved' ? 'Approved.' : 'Denied.') + ' Nothing was charged.');
         else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That decision was not saved.');
-        ui.cancelsLoaded = false;
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
       });
       return;
     }
@@ -6625,7 +6688,7 @@
       var items = (byDay[cell.iso] || []);
       var dots = items.slice(0, 4).map(function (row) {
         seenLoc[row.locationId || ''] = true;
-        return '<button type="button" class="ev-dot" data-act="event-edit" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+        return '<button type="button" class="ev-dot" data-act="' + (can('events') ? 'event-edit' : 'event-jump') + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
       }).join('');
       var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
       var today = cell.iso === store.today ? ' today' : '';
@@ -10116,7 +10179,7 @@
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
-      (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
+      (ui.pipeStep && ui.pipeStep.id === row.id && window.CrmPipeStep ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
   function pipelineView() {
@@ -11781,7 +11844,7 @@
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
     if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
-    if (liveDesk()) {
+    if (window.CrmPipeStep && (liveDesk() || tx === 'cancel')) {
       window.CrmPipeStep.open(ui, tx, id, store.today);
       ui.holdScroll = true;
       render();
@@ -12956,6 +13019,7 @@
       return;
     }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
+    if (act === 'cancel-withdraw') { withdrawCancelRequest(el.getAttribute('data-id')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
@@ -15138,7 +15202,7 @@
     // "#academy" is also an old Members view. A live page opens the Movement Academy page, as a first load
     // does, so Back from a class list comes back to the classes. The sample page has no sides and keeps the old view.
     if (openNinjaHash(hash)) { render(); return; }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#cancels' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);

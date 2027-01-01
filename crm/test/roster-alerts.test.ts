@@ -72,7 +72,7 @@ test('handler returns only members needing attention; admin sees all; never char
 });
 
 test('staff see only their school', async () => {
-  const res = await handleRosterAlerts({ actor: actor('staff', ['verona']), search: new URLSearchParams(), pool: pool(ROWS) });
+  const res = await handleRosterAlerts({ actor: actor('staff', ['verona']), search: new URLSearchParams({ date: '2026-06-15' }), pool: pool(ROWS) });
   const b = res.body as { members: unknown[] };
   assert.equal(b.members.length, 0); // only Cy in verona, and Cy has no alerts
 });

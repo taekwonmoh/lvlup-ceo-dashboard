@@ -881,7 +881,7 @@ let took = 0;
 const takeBack = async (status: 'returnedItem' | 'chargeback', cents: number) => {
   const paid = (await ledger()).find(row => row.entry_type === 'payment')!;
   const batchId = `back-${++took}`;
-  gateway.batches.push({ batchId, login: 'login-waunakee', settledAt: new Date(Date.now() - 86400000).toISOString() });
+  gateway.batches.push({ batchId, login: 'login-waunakee', settledAt: new Date().toISOString() });
   gateway.transactions.set(`88000${took}`, { status, amount: (cents / 100).toFixed(2), login: 'login-waunakee', refTransId: paid.gateway_trans_id, batchId });
   await pool.query(`update payment_controls set check_returns = true`);
   const found = await checkReturnsForSchools(pool as any, ENV as any);

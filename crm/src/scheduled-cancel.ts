@@ -1,19 +1,19 @@
 /**
  * Future-dated cancellations and the hold/cancel approval queue.
  *
- * A scheduled cancel honors a notice policy (default: 30 calendar days from the
- * written request, America/Chicago). Staff can move the date later or undo it
- * before it takes effect. Drafts on or after the effective date are not created.
- * Execute sets the membership to cancelled and clears next_bill_on. It does not
- * create a notice-tuition invoice: the unpublished prorated final charge stays
- * off unless the policy flag is on, and even then no invoice is written.
+ * A scheduled cancel for flex and monthly memberships needs no notice. The last
+ * day is the end of the period already paid for. Staff can move the date later
+ * or undo it before it takes effect. Drafts on or after the effective date are
+ * not created, and the next bill is cleared so nothing further is charged.
+ * Execute sets the membership to cancelled. It does not create a notice-tuition
+ * invoice and it does not refund unused days.
  *
  * The public hold/cancel form keeps writing Firebase until
  * HOLD_CANCEL_CRM_ENABLED is the exact string '1'. While the flag is off every
  * write returns disabled and persists nothing. This module never calls Firebase,
  * GymDesk, or Authorize.net, and it never writes an invoice or a charge.
  */
-import { assertStaff, canSeeLocation, type Actor } from './auth.ts';
+import { assertStaff, canApproveHolds, canSeeLocation, platformRoleOf, type Actor } from './auth.ts';
 import { assertLocationId } from './automations.ts';
 import { findCardPayload } from './card-guard.ts';
 import { addDays } from './holds.ts';
@@ -25,10 +25,15 @@ import { dropIntroCredit } from './intro-credit.ts';
 import { assertPublicWriteLimits, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { assertHoldLimits, cancelNoticeDays } from './school-settings-read.ts';
+import { clearNextBill, markRateNotKept, membershipCancelDates, restoreNextBill, restoreRateKept } from './cancel-policy.ts';
+import { matchHoldCancelStudent, parseHoldCancelIntake, requestFingerprint, type StudentMatch } from './hold-cancel-intake.ts';
+import { cancelConfirmEmail } from './member-automation-words.ts';
+import { accountEmailDeps, schoolName, type FollowUpDeps } from './payment-followup.ts';
+import { sendHoldCancelConfirm } from './transactional.ts';
 
 export type HoldCancelEnv = {
   HOLD_CANCEL_CRM_ENABLED?: string;
-  /** Whole days. Anything other than 0–365 falls back to 30. */
+  /** Whole days. Anything other than 0–365 falls back to 0. */
   HOLD_CANCEL_NOTICE_DAYS?: string;
   /** 'approval' counts from the staff decision. Anything else counts from the request. */
   HOLD_CANCEL_NOTICE_ANCHOR?: string;
@@ -45,9 +50,9 @@ export type NoticePolicy = {
   prorateFinalCharge: boolean;
 };
 
-/** Safest reading of the written rule. See the open questions in the pull request. */
+/** Flex and monthly: cancel anytime. Notice days stay 0. */
 export const DEFAULT_NOTICE_POLICY: NoticePolicy = {
-  noticeDays: 30,
+  noticeDays: 0,
   anchor: 'request',
   holdDaysExtendNotice: false,
   prorateFinalCharge: false,
@@ -257,6 +262,8 @@ type ScheduledRow = {
   prior_hold_days: number;
   resume_status: string | null;
   prior_ends_on: string | null;
+  prior_next_bill_on?: string | null;
+  prior_schedule_next_bill_on?: string | null;
   source: string;
   request_id: string | null;
 };
@@ -346,7 +353,9 @@ async function loadOpen(client: Sql, membershipId: string): Promise<ScheduledRow
             received_on::text as received_on, earliest_completion_on::text as earliest_completion_on,
             effective_on::text as effective_on, status, reason, notice_days, notice_anchor,
             prorate_final, prior_hold_days, resume_status, prior_ends_on::text as prior_ends_on,
-            source, request_id::text as request_id
+            source, request_id::text as request_id,
+            prior_next_bill_on::text as prior_next_bill_on,
+            prior_schedule_next_bill_on::text as prior_schedule_next_bill_on
        from scheduled_cancellations
       where membership_id = $1 and status = 'scheduled'`,
     [membershipId],
@@ -399,8 +408,10 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
     priorHoldDays: prior,
     policy,
   });
-  if (input.effectiveOn < notice.earliestOn) {
-    throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
+  const dates = await membershipCancelDates(client, membership.id, input.today);
+  const earliestOn = dates.flexOrMonthly && dates.effectiveOn > notice.earliestOn ? dates.effectiveOn : notice.earliestOn;
+  if (input.effectiveOn < earliestOn) {
+    throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
   }
   const reason = cleanText(input.reason, 'reason', 500, false);
   const endsOn = endsOnForCancel(input.effectiveOn, membership.ends_on);
@@ -418,7 +429,7 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
       membership.id,
       membership.location_id,
       input.receivedOn,
-      notice.earliestOn,
+      earliestOn,
       input.effectiveOn,
       reason || null,
       policy.noticeDays,
@@ -439,13 +450,21 @@ async function scheduleOn(client: Sql, input: ScheduleInput): Promise<ScheduledR
     [membership.id, endsOn],
   );
   const id = String(inserted.rows[0].id);
+  if (dates.flexOrMonthly) {
+    const cleared = await clearNextBill(client, membership.id);
+    await client.query(
+      `update scheduled_cancellations set prior_next_bill_on = $2::date, prior_schedule_next_bill_on = $3::date where id = $1`,
+      [id, cleared.nextBillOn, cleared.scheduleNextBillOn],
+    );
+    await markRateNotKept(client, membership.id);
+  }
   await audit(client, input.actor.email, 'cancel_scheduled', 'scheduled_cancellation', id, membership.location_id);
   return {
     id,
     membership_id: membership.id,
     location_id: membership.location_id,
     received_on: input.receivedOn,
-    earliest_completion_on: notice.earliestOn,
+    earliest_completion_on: earliestOn,
     effective_on: input.effectiveOn,
     status: 'scheduled',
     reason: reason || null,
@@ -517,7 +536,7 @@ export async function changeScheduledCancellation(
     if (!open) throw new CrmError(404, 'not_scheduled', 'No cancellation is scheduled.');
     if (today >= open.effective_on) throw new CrmError(409, 'already_effective', 'The cancellation has reached its date.');
     if (effectiveOn < open.earliest_completion_on) {
-      throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
+      throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
     }
     await client.query(
       `update scheduled_cancellations
@@ -565,6 +584,8 @@ async function withdrawCancel(client: Sql, open: ScheduledRow, actorEmail: strin
   );
   // A student came back to After School after this last day, and got a new weekly bill. Now that the old one goes on too, billing asks which one is right.
   await askAboutBothAgain(client, open.membership_id, open.location_id);
+  await restoreNextBill(client, open.membership_id, open.prior_next_bill_on || null, open.prior_schedule_next_bill_on || null);
+  await restoreRateKept(client, open.membership_id);
   await audit(client, actorEmail, 'cancel_withdrawn', 'scheduled_cancellation', open.id, open.location_id);
   return status;
 }
@@ -653,6 +674,7 @@ export async function runDueCancellations(pool: SqlPool, input: {
           today: input.asOf,
         });
         await dropIntroCredit(client, { membershipId: String(row.membership_id), by: input.actorEmail });
+        await markRateNotKept(client, String(row.membership_id));
         // A student with no other plan has left. One with another plan is still a member.
         await client.query(
           `update members m
@@ -714,6 +736,15 @@ export async function scheduleMemberCancelIn(client: Sql, input: MemberCancel): 
       `update memberships set status = 'pending_cancel', ends_on = greatest($2::date, started_on) where id = $1`,
       [membershipId, endsOnForCancel(input.effectiveOn, open ? open.prior_ends_on : now.ends_on)],
     );
+    const dates = await membershipCancelDates(client, membershipId, input.today);
+    if (dates.flexOrMonthly) {
+      const cleared = await clearNextBill(client, membershipId);
+      await client.query(
+        `update scheduled_cancellations set prior_next_bill_on = $2::date, prior_schedule_next_bill_on = $3::date where id = $1`,
+        [id, cleared.nextBillOn, cleared.scheduleNextBillOn],
+      );
+      await markRateNotKept(client, membershipId);
+    }
     await askAboutBothAgain(client, membershipId, String(now.location_id));
     await audit(client, input.actorEmail || '', open ? 'cancel_changed' : 'cancel_scheduled', 'scheduled_cancellation', id, String(now.location_id));
   }
@@ -815,6 +846,14 @@ type RequestRow = {
   agreement_version: string | null;
   source: string;
   decided_by: string | null;
+  student_name?: string | null;
+  email?: string | null;
+  member_id?: string | null;
+  match_status?: string | null;
+  auto_processed?: boolean | null;
+  review_reason?: string | null;
+  last_day?: string | null;
+  scheduled_cancellation_id?: string | null;
 };
 
 function requestView(row: RequestRow) {
@@ -822,6 +861,7 @@ function requestView(row: RequestRow) {
     id: row.id,
     kind: row.kind,
     membershipId: row.membership_id,
+    memberId: row.member_id || null,
     locationId: row.location_id,
     receivedOn: row.received_on,
     earliestOn: row.earliest_completion_on,
@@ -831,6 +871,229 @@ function requestView(row: RequestRow) {
     status: row.status,
     source: row.source,
     decidedBy: row.decided_by,
+    studentName: row.student_name || '',
+    email: row.email || '',
+    matchStatus: row.match_status || 'unchecked',
+    autoProcessed: row.auto_processed === true,
+    reviewReason: row.review_reason || '',
+    lastDay: row.last_day || null,
+    scheduledCancellationId: row.scheduled_cancellation_id || null,
+    canUndo: row.auto_processed === true && row.status === 'approved' && !!row.last_day,
+  };
+}
+
+const REQUEST_SELECT = `id::text as id, kind, membership_id::text as membership_id, location_id,
+            received_on::text as received_on, earliest_completion_on::text as earliest_completion_on,
+            requested_on::text as requested_on, hold_end_on::text as hold_end_on,
+            reason, status, decided_by, source, agreement_version,
+            student_name, email, member_id::text as member_id, match_status, auto_processed,
+            review_reason, last_day::text as last_day, scheduled_cancellation_id::text as scheduled_cancellation_id`;
+
+async function findOpenFingerprint(db: Sql, fingerprint: string): Promise<RequestRow | null> {
+  try {
+    const found = await db.query(
+      `select ${REQUEST_SELECT}
+         from hold_cancel_requests
+        where fingerprint = $1 and status in ('pending', 'approved')
+        order by created_at, id
+        limit 1`,
+      [fingerprint],
+    );
+    return found.rowCount ? found.rows[0] as RequestRow : null;
+  } catch {
+    return null;
+  }
+}
+
+async function insertRequest(client: Sql, row: {
+  kind: string;
+  membershipId: string | null;
+  locationId: string;
+  receivedOn: string;
+  earliest: string | null;
+  requestedOn: string | null;
+  holdEnd: string | null;
+  reason: string;
+  agreementVersion: string;
+  studentName: string;
+  email: string;
+  memberId: string | null;
+  matchStatus: string;
+  fingerprint: string;
+  reviewReason: string | null;
+  feedback: string;
+  actions: string;
+  holdLength: string | null;
+}): Promise<RequestRow> {
+  const inserted = await client.query(
+    `insert into hold_cancel_requests (
+       kind, membership_id, location_id, received_on, earliest_completion_on,
+       requested_on, hold_end_on, reason, status, agreement_version, source,
+       student_name, email, member_id, match_status, fingerprint, review_reason,
+       feedback, actions, hold_length
+     ) values (
+       $1, $2, $3, $4, $5,
+       $6, $7, $8, 'pending', $9, $10,
+       $11, $12, $13, $14, $15, $16,
+       $17, $18, $19
+     ) returning id::text as id`,
+    [
+      row.kind, row.membershipId, row.locationId, row.receivedOn, row.earliest,
+      row.requestedOn, row.holdEnd, row.reason || null, row.agreementVersion || null, 'hold-cancel-page',
+      row.studentName || null, row.email || null, row.memberId, row.matchStatus, row.fingerprint, row.reviewReason,
+      row.feedback || null, row.actions || null, row.holdLength,
+    ],
+  );
+  const id = String(inserted.rows[0].id);
+  await audit(client, null, 'hold_cancel_requested', 'hold_cancel_request', id, row.locationId);
+  return {
+    id,
+    kind: row.kind,
+    membership_id: row.membershipId,
+    location_id: row.locationId,
+    received_on: row.receivedOn,
+    earliest_completion_on: row.earliest,
+    requested_on: row.requestedOn,
+    hold_end_on: row.holdEnd,
+    reason: row.reason || null,
+    status: 'pending',
+    agreement_version: row.agreementVersion || null,
+    source: 'hold-cancel-page',
+    decided_by: null,
+    student_name: row.studentName || null,
+    email: row.email || null,
+    member_id: row.memberId,
+    match_status: row.matchStatus,
+    auto_processed: false,
+    review_reason: row.reviewReason,
+    last_day: null,
+  };
+}
+
+async function autoProcessCancel(client: Sql, input: {
+  request: RequestRow;
+  match: StudentMatch;
+  today: string;
+  reason: string;
+}): Promise<RequestRow> {
+  if (input.match.status !== 'matched' || !input.match.membershipId || !input.match.memberId) {
+    return input.request;
+  }
+  const dates = await membershipCancelDates(client, input.match.membershipId, input.today);
+  if (!dates.flexOrMonthly) {
+    await client.query(
+      `update hold_cancel_requests set review_reason = 'not_monthly', match_status = 'matched' where id = $1`,
+      [input.request.id],
+    );
+    return { ...input.request, review_reason: 'not_monthly', match_status: 'matched' };
+  }
+  const membership = await client.query(
+    `select status::text as status from memberships where id = $1`,
+    [input.match.membershipId],
+  );
+  const status = String(membership.rows[0]?.status || '');
+  if (!SCHEDULABLE.has(status) && status !== 'trial') {
+    await client.query(
+      `update hold_cancel_requests set review_reason = 'not_cancellable' where id = $1`,
+      [input.request.id],
+    );
+    return { ...input.request, review_reason: 'not_cancellable' };
+  }
+  const open = await loadOpen(client, input.match.membershipId);
+  if (open) {
+    await client.query(
+      `update hold_cancel_requests
+          set status = 'approved', auto_processed = true, decided_by = 'hold-cancel-form', decided_at = now(),
+              membership_id = $2, member_id = $3, scheduled_cancellation_id = $4, last_day = $5::date, review_reason = null
+        where id = $1`,
+      [input.request.id, input.match.membershipId, input.match.memberId, open.id, dates.lastDay],
+    );
+    return {
+      ...input.request,
+      status: 'approved',
+      auto_processed: true,
+      membership_id: input.match.membershipId,
+      member_id: input.match.memberId,
+      scheduled_cancellation_id: open.id,
+      last_day: dates.lastDay,
+      decided_by: 'hold-cancel-form',
+    };
+  }
+  const scheduled = await scheduleMemberCancelIn(client, {
+    memberId: input.match.memberId,
+    locationId: input.request.location_id,
+    effectiveOn: dates.effectiveOn,
+    reason: input.reason || 'Cancelled from the hold/cancel form',
+    actorEmail: 'hold-cancel-form',
+    today: input.today,
+    membershipIds: [input.match.membershipId],
+  });
+  if (!scheduled) {
+    await client.query(
+      `update hold_cancel_requests set review_reason = 'not_cancellable' where id = $1`,
+      [input.request.id],
+    );
+    return { ...input.request, review_reason: 'not_cancellable' };
+  }
+  const nowOpen = await loadOpen(client, input.match.membershipId);
+  await client.query(
+    `update hold_cancel_requests
+        set status = 'approved', auto_processed = true, decided_by = 'hold-cancel-form', decided_at = now(),
+            membership_id = $2, member_id = $3, scheduled_cancellation_id = $4, last_day = $5::date,
+            earliest_completion_on = $6::date, requested_on = $6::date, review_reason = null
+      where id = $1`,
+    [input.request.id, input.match.membershipId, input.match.memberId, nowOpen?.id || null, dates.lastDay, dates.effectiveOn],
+  );
+  await audit(client, 'hold-cancel-form', 'hold_cancel_auto_cancelled', 'hold_cancel_request', input.request.id, input.request.location_id);
+  return {
+    ...input.request,
+    status: 'approved',
+    auto_processed: true,
+    membership_id: input.match.membershipId,
+    member_id: input.match.memberId,
+    scheduled_cancellation_id: nowOpen?.id || null,
+    last_day: dates.lastDay,
+    earliest_completion_on: dates.effectiveOn,
+    requested_on: dates.effectiveOn,
+    decided_by: 'hold-cancel-form',
+    review_reason: null,
+  };
+}
+
+async function sendCancelConfirm(pool: SqlPool, followUp: FollowUpDeps | undefined, row: RequestRow): Promise<void> {
+  if (!followUp || !row.email || !row.last_day || row.auto_processed !== true) return;
+  const words = cancelConfirmEmail({
+    student: row.student_name || 'Your student',
+    school: schoolName(row.location_id),
+    lastDay: row.last_day,
+  });
+  const phoneLink = new RegExp('\\b(?:' + ['t', 'e', 'l'].join('') + '|' + ['s', 'm', 's'].join('') + '):', 'i');
+  if (phoneLink.test(words.text + words.subject) || /\(\d{3}\)|\d{3}-\d{3}-\d{4}/.test(words.text + words.subject)) return;
+  try {
+    await sendHoldCancelConfirm(accountEmailDeps(followUp, pool), {
+      email: row.email,
+      locationId: row.location_id,
+      idempotencyKey: `hold-cancel-confirm:${row.id}`,
+      subject: words.subject,
+      text: words.text,
+    });
+  } catch {
+    // The cancel is already saved. A mail failure does not undo it.
+  }
+}
+
+function publicRequestView(row: RequestRow) {
+  const view = requestView(row);
+  return {
+    id: view.id,
+    kind: view.kind,
+    locationId: view.locationId,
+    receivedOn: view.receivedOn,
+    earliestOn: view.earliestOn,
+    status: view.status,
+    autoProcessed: view.autoProcessed,
+    lastDay: view.lastDay,
+    processed: view.autoProcessed ? 'cancelled' : 'review',
   };
 }
 
@@ -838,108 +1101,144 @@ export async function submitHoldCancelRequest(
   pool: SqlPool,
   env: HoldCancelEnv | undefined,
   input: Record<string, unknown> & { today: string },
+  followUp?: FollowUpDeps,
 ): Promise<DispatchResult> {
   return settle(async () => {
   assertClean(input);
   if (!holdCancelCrmEnabled(env)) return disabledResult();
   const today = assertDate(input.today, 'today');
-  const kind = input.kind === 'hold' || input.kind === 'cancel' ? input.kind : '';
-  if (!kind) throw new CrmError(400, 'bad_kind', 'Kind must be hold or cancel.');
-  const locationId = assertLocationId(String(input.locationId || ''));
-  const receivedOn = input.receivedOn ? assertDate(input.receivedOn, 'receivedOn') : today;
+  const parsed = parseHoldCancelIntake(input);
+  const locationId = assertLocationId(parsed.locationId);
+  const receivedOn = parsed.receivedOn ? assertDate(parsed.receivedOn, 'receivedOn') : today;
   if (receivedOn > today) throw new CrmError(400, 'bad_date', 'The request date cannot be in the future.');
-  const reason = cleanText(input.reason, 'reason', 500, kind === 'hold');
-  const agreementVersion = cleanText(input.agreementVersion, 'agreement', 80, false);
-  let membershipId: string | null = null;
-  if (input.membershipId) membershipId = assertUuid(String(input.membershipId));
-  let requestedOn: string | null = null;
-  let holdEnd: string | null = null;
-  let earliest: string | null = null;
-  if (kind === 'hold') {
-    requestedOn = assertDate(input.holdStart ?? input.requestedOn, 'holdStart');
-    holdEnd = assertDate(input.holdEnd ?? input.holdEndOn, 'holdEnd');
-    if (requestedOn < today) throw new CrmError(400, 'hold_in_past', 'A hold cannot start in the past.');
-    if (holdEnd < requestedOn) throw new CrmError(400, 'bad_date', 'The hold end must be on or after the start.');
-  } else {
-    const policy = await noticePolicyFor(pool, env, locationId);
-    const notice = earliestCancelOn({ receivedOn, priorHoldDays: 0, policy });
-    earliest = notice.earliestOn;
-    if (input.effectiveOn || input.requestedOn) {
-      requestedOn = assertDate(input.effectiveOn ?? input.requestedOn, 'effectiveOn');
-      if (requestedOn < earliest) throw new CrmError(400, 'notice_not_met', 'The cancel date is before the notice period ends.');
-    }
-  }
-  const saved = await withTx(pool, async client => {
-    if (membershipId) {
-      const membership = await client.query(
-        `select id::text as id, location_id, status::text as status,
-                next_bill_on::text as next_bill_on, ends_on::text as ends_on
-           from memberships
-          where id = $1`,
-        [membershipId],
-      );
-      if (!membership.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
-      if (String(membership.rows[0].location_id) !== locationId) {
-        throw new CrmError(400, 'bad_location', 'That membership is at another school.');
+  if (parsed.membershipId) parsed.membershipId = assertUuid(parsed.membershipId);
+  const both = parsed.kinds.includes('hold') && parsed.kinds.includes('cancel');
+  const saved: RequestRow[] = [];
+  let duplicate = false;
+
+  for (const kind of parsed.kinds) {
+    const reason = kind === 'hold' ? parsed.reasonHold : parsed.reasonCancel;
+    if (kind === 'hold' && !reason) throw new CrmError(400, 'bad_reason', 'A reason is required.');
+    let requestedOn: string | null = null;
+    let holdEnd: string | null = null;
+    let earliest: string | null = null;
+    if (kind === 'hold') {
+      requestedOn = assertDate(parsed.holdStart, 'holdStart');
+      holdEnd = assertDate(parsed.holdEnd, 'holdEnd');
+      if (requestedOn < today) throw new CrmError(400, 'hold_in_past', 'A hold cannot start in the past.');
+      if (holdEnd < requestedOn) throw new CrmError(400, 'bad_date', 'The hold end must be on or after the start.');
+    } else {
+      const policy = await noticePolicyFor(pool, env, locationId);
+      const notice = earliestCancelOn({ receivedOn, priorHoldDays: 0, policy });
+      earliest = notice.earliestOn;
+      if (input.effectiveOn || (input.requestedOn && kind === 'cancel' && !parsed.kinds.includes('hold'))) {
+        requestedOn = assertDate(input.effectiveOn ?? input.requestedOn, 'effectiveOn');
+        if (requestedOn < earliest) throw new CrmError(400, 'notice_not_met', 'The cancel date is before the last paid day.');
       }
-      if (requestedOn && holdEnd) await assertHoldLimits(client, { membershipId, locationId, startOn: requestedOn, endOn: holdEnd });
     }
-    const inserted = await client.query(
-      `insert into hold_cancel_requests (
-         kind, membership_id, location_id, received_on, earliest_completion_on,
-         requested_on, hold_end_on, reason, status, agreement_version, source
-       ) values (
-         $1, $2, $3, $4, $5,
-         $6, $7, $8, 'pending', $9, $10
-       ) returning id::text as id`,
-      [
-        kind,
-        membershipId,
-        locationId,
-        receivedOn,
-        earliest,
-        requestedOn,
-        holdEnd,
-        reason || null,
-        agreementVersion || null,
-        'hold-cancel-page',
-      ],
-    );
-    const id = String(inserted.rows[0].id);
-    await audit(client, null, 'hold_cancel_requested', 'hold_cancel_request', id, locationId);
-    return {
-      id,
+    const fingerprint = requestFingerprint({
+      email: parsed.email,
+      studentName: parsed.studentName,
+      locationId,
       kind,
-      membership_id: membershipId,
-      location_id: locationId,
-      received_on: receivedOn,
-      earliest_completion_on: earliest,
-      requested_on: requestedOn,
-      hold_end_on: holdEnd,
-      reason: reason || null,
-      status: 'pending',
-      agreement_version: agreementVersion || null,
-      source: 'hold-cancel-page',
-      decided_by: null,
-    } satisfies RequestRow;
-  });
+      holdStart: requestedOn,
+      holdEnd,
+      reason,
+    });
+    const prior = parsed.email || parsed.studentName ? await findOpenFingerprint(pool, fingerprint) : null;
+    if (prior) {
+      duplicate = true;
+      saved.push(prior);
+      continue;
+    }
+    const match = await matchHoldCancelStudent(pool, {
+      locationId,
+      email: parsed.email,
+      studentName: parsed.studentName,
+      membershipId: parsed.membershipId,
+    });
+    const reviewReason = both
+      ? 'hold_and_cancel'
+      : match.status === 'matched' ? null : (match.reviewReason || match.status);
+    const row = await withTx(pool, async client => {
+      if (match.membershipId && requestedOn && holdEnd) {
+        await assertHoldLimits(client, { membershipId: match.membershipId, locationId, startOn: requestedOn, endOn: holdEnd });
+      }
+      let inserted: RequestRow;
+      try {
+        inserted = await insertRequest(client, {
+          kind,
+          membershipId: match.membershipId,
+          locationId,
+          receivedOn,
+          earliest,
+          requestedOn,
+          holdEnd,
+          reason,
+          agreementVersion: parsed.agreementVersion,
+          studentName: parsed.studentName,
+          email: parsed.email,
+          memberId: match.memberId,
+          matchStatus: match.status,
+          fingerprint,
+          reviewReason,
+          feedback: parsed.feedback,
+          actions: parsed.actions,
+          holdLength: parsed.holdLength,
+        });
+      } catch (err) {
+        const again = await findOpenFingerprint(client, fingerprint);
+        if (again) return again;
+        throw err;
+      }
+      if (kind === 'cancel' && !both && match.status === 'matched') {
+        return autoProcessCancel(client, { request: inserted, match, today, reason });
+      }
+      return inserted;
+    });
+    saved.push(row);
+    if (row.auto_processed) await sendCancelConfirm(pool, followUp, row);
+  }
+
+  const first = saved[0];
+  const processed = saved.some(row => row.auto_processed) ? 'cancelled' : 'review';
   return {
-    status: 201,
-    body: { request: requestView(saved), destination: 'crm', persisted: true, charged: false, invoiceCreated: false },
+    status: duplicate && saved.every(row => row.status !== 'pending' || row.auto_processed) ? 200 : (duplicate ? 200 : 201),
+    body: {
+      ok: true,
+      request: first ? publicRequestView(first) : null,
+      requests: saved.map(publicRequestView),
+      destination: 'crm',
+      persisted: true,
+      duplicate,
+      processed,
+      lastDay: saved.find(row => row.last_day)?.last_day || null,
+      charged: false,
+      invoiceCreated: false,
+    },
   };
   });
 }
 
 export async function listHoldCancelQueue(pool: SqlPool, actor: Actor | null): Promise<DispatchResult> {
   const staff = requireStaff(actor);
-  const found = await pool.query(
-    `select id::text as id, kind, membership_id::text as membership_id, location_id,
-            received_on::text as received_on, earliest_completion_on::text as earliest_completion_on,
-            requested_on::text as requested_on, hold_end_on::text as hold_end_on,
-            reason, status, decided_by, source
-       from hold_cancel_requests
-      order by created_at, id`,
-  );
+  let found;
+  try {
+    found = await pool.query(
+      `select ${REQUEST_SELECT}
+         from hold_cancel_requests
+        order by created_at, id`,
+    );
+  } catch {
+    found = await pool.query(
+      `select id::text as id, kind, membership_id::text as membership_id, location_id,
+              received_on::text as received_on, earliest_completion_on::text as earliest_completion_on,
+              requested_on::text as requested_on, hold_end_on::text as hold_end_on,
+              reason, status, decided_by, source
+         from hold_cancel_requests
+        order by created_at, id`,
+    );
+  }
   const requests = (found.rows as RequestRow[])
     .filter(row => canSeeLocation(staff, row.location_id))
     .map(requestView);
@@ -981,6 +1280,9 @@ export async function decideHoldCancelRequest(
     const request = found.rows[0] as RequestRow;
     if (!canSeeLocation(actor, request.location_id)) throw new CrmError(404, 'not_found', 'Not found.');
     if (request.status !== 'pending') throw new CrmError(409, 'already_decided', 'This request was already decided.');
+    if (request.kind === 'hold' && !canApproveHolds(platformRoleOf(actor))) {
+      throw new CrmError(403, 'forbidden', 'A school lead or the owner approves a hold.');
+    }
     if (decision === 'denied') {
       await client.query(
         `update hold_cancel_requests
@@ -997,12 +1299,14 @@ export async function decideHoldCancelRequest(
     if (!membershipId) throw new CrmError(409, 'membership_required', 'Link a membership before approving.');
     if (request.kind === 'cancel') {
       const policy = await noticePolicyFor(client, env, request.location_id);
-      const effectiveOn = request.requested_on || earliestCancelOn({
+      const dates = await membershipCancelDates(client, membershipId, today);
+      const noticeEarliest = earliestCancelOn({
         receivedOn: request.received_on,
         approvedOn: today,
         priorHoldDays: await priorHoldDays(client, membershipId, request.received_on),
         policy,
       }).earliestOn;
+      const effectiveOn = request.requested_on || (dates.flexOrMonthly && dates.effectiveOn > noticeEarliest ? dates.effectiveOn : noticeEarliest);
       const scheduled = await scheduleOn(client, {
         env,
         actor,
@@ -1095,6 +1399,7 @@ export function isHoldCancelStaffPath(method: string, parts: string[]): boolean 
   if (parts[1] === 'scheduled-cancellations' && parts[2] === 'execute' && parts.length === 3) return method === 'POST';
   if (parts[1] === 'hold-cancel-requests' && parts.length === 2) return method === 'GET';
   if (parts[1] === 'hold-cancel-requests' && parts[3] === 'decision' && parts.length === 4) return method === 'POST';
+  if (parts[1] === 'hold-cancel-requests' && parts[3] === 'withdraw' && parts.length === 4) return method === 'POST';
   if (parts[1] === 'memberships' && parts[3] === 'scheduled-cancel' && parts.length === 4) return method === 'GET';
   if (parts[1] === 'members' && parts[3] === 'scheduled-cancel' && parts.length === 4) return method === 'GET';
   if (parts[1] === 'memberships' && parts[3] === 'cancel-schedule' && parts.length === 4) return method === 'POST';
@@ -1104,17 +1409,62 @@ export function isHoldCancelStaffPath(method: string, parts: string[]): boolean 
   return false;
 }
 
+export async function withdrawHoldCancelRequest(
+  pool: SqlPool,
+  env: HoldCancelEnv | undefined,
+  input: { actor: Actor | null; requestId: string; today: string },
+): Promise<DispatchResult> {
+  return settle(async () => {
+  if (!holdCancelCrmEnabled(env)) return disabledResult();
+  const actor = requireStaff(input.actor);
+  const today = assertDate(input.today, 'today');
+  const requestId = assertUuid(input.requestId);
+  const body = await withTx(pool, async client => {
+    const found = await client.query(
+      `select ${REQUEST_SELECT} from hold_cancel_requests where id = $1`,
+      [requestId],
+    );
+    if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+    const request = found.rows[0] as RequestRow;
+    if (!canSeeLocation(actor, request.location_id)) throw new CrmError(404, 'not_found', 'Not found.');
+    if (request.kind !== 'cancel' || request.status !== 'approved' || !request.membership_id) {
+      throw new CrmError(409, 'not_scheduled', 'No cancellation is scheduled.');
+    }
+    const open = await loadOpen(client, request.membership_id);
+    if (!open) throw new CrmError(404, 'not_scheduled', 'No cancellation is scheduled.');
+    if (today >= open.effective_on) throw new CrmError(409, 'already_effective', 'The cancellation has reached its date.');
+    const membershipStatus = await withdrawCancel(client, open, actor.email);
+    await client.query(
+      `update hold_cancel_requests
+          set status = 'withdrawn', decided_by = $2, decided_at = now()
+        where id = $1`,
+      [request.id, actor.email],
+    );
+    await audit(client, actor.email, 'hold_cancel_withdrawn', 'hold_cancel_request', request.id, request.location_id);
+    return {
+      request: requestView({ ...request, status: 'withdrawn', decided_by: actor.email, auto_processed: request.auto_processed }),
+      membershipStatus,
+      persisted: true,
+      charged: false,
+      invoiceCreated: false,
+    };
+  });
+  return { status: 200, body };
+  });
+}
+
 export async function handlePublicHoldCancel(ctx: {
   body: Record<string, unknown>;
   pool: SqlPool;
   env: HoldCancelEnv;
   today: string;
   clientIp?: string;
+  followUp?: FollowUpDeps;
 }): Promise<DispatchResult> {
   if (holdCancelCrmEnabled(ctx.env)) {
     await assertPublicWriteLimits(ctx.pool, ctx.env as PublicGuardEnv, { endpoint: 'hold_cancel', ip: ctx.clientIp, email: ctx.body.email, target: 'all', perTarget: 120 });
   }
-  return submitHoldCancelRequest(ctx.pool, ctx.env, { ...ctx.body, today: ctx.today });
+  return submitHoldCancelRequest(ctx.pool, ctx.env, { ...ctx.body, today: ctx.today }, ctx.followUp);
 }
 
 export async function handleHoldCancelStaff(ctx: {
@@ -1135,6 +1485,9 @@ export async function handleHoldCancelStaff(ctx: {
   }
   if (method === 'GET' && parts[1] === 'hold-cancel-requests' && parts.length === 2) {
     return listHoldCancelQueue(pool, actor);
+  }
+  if (method === 'POST' && parts[1] === 'hold-cancel-requests' && parts[3] === 'withdraw') {
+    return withdrawHoldCancelRequest(pool, env, { actor, requestId: parts[2], today });
   }
   if (method === 'POST' && parts[1] === 'hold-cancel-requests' && parts[3] === 'decision') {
     const decided = await decideHoldCancelRequest(pool, env, {

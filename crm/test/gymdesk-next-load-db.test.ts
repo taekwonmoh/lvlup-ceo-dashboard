@@ -243,7 +243,7 @@ const OLD: Row = { id: KID, plan: 'Standard' };
 const RENAMED: Row = { id: KID, plan: 'Standard 2027', amount: '110.00' };
 const memberId = async () => String((await w.one(`select id::text as id from members where firebase_student_key = $1`, [`gymdesk_${KID}`])).id);
 const status = async () => (await w.one(`select status::text as status from members where firebase_student_key = $1`, [`gymdesk_${KID}`])).status;
-const cancel = async () => { const res = await api('POST', '/v1/members/pipeline/cancel', { memberId: await memberId(), reason: 'Moved away' }); assert.equal(res.status, 'cancelled'); };
+const cancel = async () => { const res = await api('POST', '/v1/members/pipeline/cancel', { memberId: await memberId(), reason: 'Moved away', canceledOn: chicagoToday() }); assert.equal(res.status, 'cancelled'); };
 const waiting = async () => (await api('GET', '/v1/admin/billing/attention')).canceledButListed;
 const failed = async () => (await api('GET', '/v1/billing/failed-payments')).payments.filter((row: any) => String(row.id).startsWith('canceled:'));
 /** A canceled student is stopped here, whatever the load says. */

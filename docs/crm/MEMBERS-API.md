@@ -20,7 +20,7 @@ Guardian tokens see only their `familyIds`. A member token sees only their own m
 | Events tab | `GET /v1/family/events` optional `?memberId=` | Upcoming published events for that member’s home school, plus `allSchools` events of the same brand. Hidden-from-students, unpublished, past, birthday-party, and private-lesson rows stay off the list. Each row keeps `id`, `slug`, `title`, `name`, `brand`, `locationId`, `allSchools`, `eventType`, `date`, `endDate`, `time`, `endTime`, `blurb`, prices, and capacity, and also returns `photoUrl`, `description`, `endsOn`, and `publicUrl` (`https://lvlupma.com/events/{slug}` or the Go Ninja host). The `events` table has no separate registration-link column. Open `GET /v1/family/events/{eventId}/roster` for the privacy-safe attendee list. |
 | Price on a clinic, tournament prep, or event | `POST /v1/quotes` | Body below. Show `dueCents` next to `listPriceCents` before the parent confirms. |
 | Confirm a booking with a code | `POST /v1/sessions/{sessionId}/bookings` with the code, then `POST /v1/promo-redemptions` | Redemption is stored against the booking. `chargeId` stays null until a real charge exists. This backbone does not charge. A past-due family or a family with no usable card at that school returns 409 `past_due` or `no_payment_method`. See [REGISTRATION-ELIGIBILITY.md](REGISTRATION-ELIGIBILITY.md). |
-| Hold or cancel | `POST /v1/public/hold-cancel` when `HOLD_CANCEL_CRM_ENABLED` is on. Until then the page keeps `POST /api/hold-cancel` and Firebase. | Request only. Notice is 30 days from the Chicago receipt date. Staff approve or deny on `POST /v1/hold-cancel-requests/{id}/decision`. An approved cancel is scheduled; an approved hold pauses drafts on the requested dates. The hold fee and the prorated final charge stay off. |
+| Hold or cancel | `POST /v1/public/hold-cancel` when `HOLD_CANCEL_CRM_ENABLED` is on. Until then the page keeps `POST /api/hold-cancel` and Firebase. | The CRM is the system of record. Match is school + email + student name. A matched flex or monthly cancel is scheduled through the paid-through day and the next bill is cleared. Other cancels and every hold stay in staff review. Holds are approved or declined on `POST /v1/hold-cancel-requests/{id}/decision`. Staff undo a form cancel on `POST /v1/hold-cancel-requests/{id}/withdraw` while the paid period is open. The hold fee and any refund stay off. |
 | Payment methods | `GET /v1/me/payment-methods`, `GET /v1/me/payment-methods/accept-config?school=`, `POST /v1/me/payment-methods`, `POST /v1/me/payment-methods/{id}/default`, `PATCH /v1/me/payment-methods/{id}`, `POST /v1/me/payment-methods/{id}/remove` | Guardians only. A new card is an Accept.js opaque token plus `schoolId` and the typed `expMonth` and `expYear`, vaulted in that school's merchant account. Brand, last four and expiry date come back, never a card number. Removing keeps the row and stops every charge path from using it. The last method on autopay cannot be removed (409 `autopay_needs_method`). `needsDate` in the answer to a new card is the id of a card already on file that still has an old date: open Edit on it and show `message`. Nothing here charges. |
 | View as family | `POST /v1/desk/view-as` `{memberId}` (staff), `POST /v1/view-as/end` | Returns a members-site link that works for 15 minutes. The token reads as that parent and is refused every write. |
 | Payment history | `GET /v1/invoices?membershipId` | Guardians see their own invoices. Shadow drafts are staff-only. |
@@ -53,6 +53,50 @@ Show the discounted price on the booking step before confirm. If the quote fails
 - `/v1/tasks` and `/v1/staff-schedule` are staff-only. The public site does not read the task sheet or the staff scheduler.
 - `/v1/charges/preview` is finance staff. It returns the Authorize.net body and `submitted: false`.
 - `/v1/imports/gymdesk` is the fixture importer for staff.
+
+## What lvlupma.com/hold-cancel must send
+
+The companion website PR should keep posting the form to its own `/api/hold-cancel` until that function is switched. When it switches, the Pages Function (not the browser) posts to the CRM Worker:
+
+`POST /v1/public/hold-cancel`
+
+No staff token. `HOLD_CANCEL_CRM_ENABLED` must be `1` on that Worker. The CRM rate-limits by IP and by email.
+
+```json
+{
+  "name": "Alex Sample",
+  "email": "parent@example.com",
+  "location": "Waunakee",
+  "rank": "Beginner",
+  "actions": ["Cancellation"],
+  "actionOther": "",
+  "reasonHold": "",
+  "reasonHoldDetail": "",
+  "holdStart": "",
+  "reasonCancel": "Moving away",
+  "reasonCancelDetail": "",
+  "acknowledged": true,
+  "agreementVersion": "2026-11-07-notice-clock",
+  "feedback": ""
+}
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `name` | yes | Student name. Used with school and email to match. |
+| `email` | yes | Family email. |
+| `location` | yes | `Waunakee`, `Verona`, `East Madison`, or `DeForest`. CRM ids `waunakee`, `verona`, `eastmad`, `deforest` are also accepted. |
+| `actions` | yes | One or more of `1 Cycle Hold`, `1 Month Hold`, `Cancellation`. |
+| `reasonHold` | for a hold | Hold reason. |
+| `holdStart` | for a hold | `YYYY-MM-DD`, today or later. |
+| `reasonCancel` | for a cancel | Cancel reason. |
+| `acknowledged` | yes | Must be true. |
+| `agreementVersion` | no | Stored on the request. |
+| `feedback`, `rank`, `reasonHoldDetail`, `reasonCancelDetail`, `actionOther` | no | Stored or folded into the reason. |
+
+Do not send a phone number, a card number, or a membership id from the public form. The CRM looks the student up. The answer is `{ ok, persisted, duplicate, processed, lastDay }` where `processed` is `cancelled` or `review`. It does not return another family's ids.
+
+A CRM-shaped body still works: `kind` (`hold` or `cancel`), `locationId`, `reason`, and for a hold `holdStart` plus optional `holdEnd`.
 
 ## Auth the website already has
 

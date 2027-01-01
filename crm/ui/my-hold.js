@@ -32,17 +32,20 @@
         memberId: ctx.who.id, firstName: ctx.who.first, name: ctx.who.first + ' ' + (ctx.who.last || ''), schoolId: 'sample', canHold: true, why: null, message: null,
         earliestStartOn: addDays(today, 7), latestStartOn: addDays(today, 365), together: [], holds: [],
       }],
-      schools: [{ id: 'sample', name: 'Sample school', familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 }, email: 'school@example.test', cancelNoticeDays: 30 }],
+      schools: [{ id: 'sample', name: 'Sample school', familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 }, email: 'school@example.test', cancelNoticeDays: 0, cancelLastDay: addDays(today, 14) }],
     };
   }
 
   function emailCard(ctx, school, many) {
     var esc = ctx.esc;
-    var notice = school.cancelNoticeDays > 0 ? '<p class="meta">We need ' + esc(school.cancelNoticeDays) + ' days’ notice, counted from your email. Payments due in that time are still collected.</p>' : '';
+    var last = school.cancelLastDay || '';
+    var notice = '<p class="meta">You can cancel anytime. Your membership stays active through ' + esc(last ? day(last) : 'the last day you already paid for') + '. If you rejoin later, you\'ll join at the current rate.</p>';
     return '<div class="card"><h3>Cancel a membership' + (many ? ' at ' + esc(school.name) : '') + '</h3>' +
+      '<p><strong>No contracts. No strings. Cancel anytime.</strong></p>' +
       (school.email
         ? '<p>To cancel your membership, email us at:</p><div class="fam-hold-email"><strong class="fam-hold-address">' + esc(school.email) + '</strong><button type="button" class="textbtn" data-act="mh-copy" data-id="' + esc(school.id) + '">Copy</button></div>'
-        : '<p>To cancel your membership, email us. Ask the front desk for the email address.</p>') + notice + '</div>';
+        : '<p>To cancel your membership, email us. Ask the front desk for the email address.</p>') + notice +
+      '<p class="meta">There is no partial refund. No further bill is taken after that day. 2027 tuition includes all belt tests.</p></div>';
   }
 
   function holdRow(ctx, student, hold) {

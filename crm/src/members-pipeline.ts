@@ -38,6 +38,7 @@ import { familyHoldsNowSql } from './family-hold-now.ts';
 import { gymdeskStillCharges } from './billing-price.ts';
 import { chicagoToday } from './dates.ts';
 import { endMembership, ownMemberships, restartMembership } from './billing-schedule.ts';
+import { cancelNote, markRateNotKept, membershipCancelDates } from './cancel-policy.ts';
 import { syncPipelineHold } from './membership-lifecycle.ts';
 import { keepMemberships, scheduleMemberCancel } from './scheduled-cancel.ts';
 import { CrmError } from './errors.ts';
@@ -782,8 +783,21 @@ export async function cancelMember(
   const reason = String(body.reason ?? '').trim();
   if (!reason) throw new CrmError(400, 'bad_reason', 'A cancel reason is required.');
   if (reason.length > 500) throw new CrmError(400, 'bad_reason', 'The cancel reason is too long.');
+  const todayForDefault = chicagoToday();
+  let defaultLastDay = todayForDefault;
+  let cancelNoteText = cancelNote(todayForDefault);
+  try {
+    const own = await ownMemberships(pool, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel']);
+    if (own[0]) {
+      const dates = await membershipCancelDates(pool, own[0], todayForDefault);
+      if (dates.flexOrMonthly) defaultLastDay = dates.lastDay;
+      cancelNoteText = cancelNote(defaultLastDay);
+    }
+  } catch {
+    // The pipeline mock has no membership dates. The live desk always does.
+  }
   const canceledOn = body.canceledOn == null && body.canceled_on == null
-    ? chicagoToday()
+    ? defaultLastDay
     : assertDate(body.canceledOn ?? body.canceled_on, 'canceledOn');
 
   if (current === 'cancelled') {
@@ -803,7 +817,7 @@ export async function cancelMember(
     if (!scheduled) throw new CrmError(409, 'no_membership', 'This member has no membership to end later. Cancel them on the day they leave.');
     return {
       status: 200,
-      body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, idempotent: false, charged: false },
+      body: { memberId: String(row.id), status: current, scheduled: true, cancelReason: reason, canceledOn, lastDay: canceledOn, note: cancelNote(canceledOn), idempotent: false, charged: false },
     };
   }
   // Asked first: afterwards there is no plan left to ask about.
@@ -812,6 +826,7 @@ export async function cancelMember(
     for (const membershipId of await ownMemberships(client, String(row.id), ['trial', 'active', 'hold', 'past_due', 'pending_cancel'])) {
       await endMembership(client, { membershipId, endsOn: canceledOn, today });
       await dropIntroCredit(client, { membershipId, by: staff.email });
+      await markRateNotKept(client, membershipId);
     }
     await client.query(
       `update members
@@ -830,7 +845,7 @@ export async function cancelMember(
   return {
     status: 200,
     body: {
-      memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, idempotent: false, charged: false,
+      memberId: String(row.id), status: 'cancelled', cancelReason: reason, canceledOn, lastDay: canceledOn, note: cancelNoteText, idempotent: false, charged: false,
       sharedMembershipIds: shared.rows.map(item => String(item.id)),
       gymdeskCharges,
     },

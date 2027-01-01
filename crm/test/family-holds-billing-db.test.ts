@@ -613,10 +613,12 @@ test('a planned cancellation keeps its last day when the hold is taken back, and
   await world.pool.query(`update memberships set paid_through_on = '2027-12-31', ends_on = '2027-12-31' where id = $1`, [kid.membership]);
   const done = await place(kid, '2027-06-01', { length: 'cycle' });
   assert.equal((await member(kid)).ends, '2028-03-10');
-  await scheduleCancellation(world.pool as any, ENV as any, { actor: admin, membershipId: kid.membership, effectiveOn: '2027-04-30', today: '2027-01-02' } as any);
-  assert.equal((await member(kid)).ends, '2027-04-29');
-  assert.equal((await ask(kid, `${done.body.hold.id}/withdraw`, {})).status, 200);
-  assert.equal((await member(kid)).ends, '2027-04-29');
+  const scheduled = await scheduleCancellation(world.pool as any, ENV as any, { actor: admin, membershipId: kid.membership, effectiveOn: '2028-03-11', today: '2027-01-02' } as any);
+  assert.equal(scheduled.status, 201, JSON.stringify(scheduled.body));
+  assert.equal((await member(kid)).ends, '2028-03-10');
+  const withdrawn = await ask(kid, `${done.body.hold.id}/withdraw`, {});
+  assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
+  assert.equal((await member(kid)).ends, '2028-03-10');
   await undoScheduledCancellation(world.pool as any, ENV as any, { actor: admin, membershipId: kid.membership, today: '2027-01-03' } as any);
   assert.equal((await member(kid)).ends, '2027-12-31');
 });

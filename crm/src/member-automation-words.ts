@@ -62,7 +62,7 @@ const verb = (p: Reader, one: string, more: string) => (p.many ? more : one);
 /** "$1,310.40", and "$224" when there are no cents. */
 export const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const book = (p: Reader) => p.week === 1 ? 'one class for this week' : p.week === 2 ? 'two classes for this week, any two you choose' : 'your classes for this week';
-const HOLD = `Good to know: each student can request one membership hold per calendar year, for 1 cycle or 1 month, up to 10 weeks. Please ask at least 7 days before it starts. Cancellation requires 30 days' written notice. You can request a hold or cancellation from your member page at ${MEMBER_PAGE}, or use the form directly: ${SITE}/hold-cancel`;
+const HOLD = `Good to know: each student can request one membership hold per calendar year, for 1 cycle or 1 month, up to 10 weeks. Please ask at least 7 days before it starts. No contracts. No strings. Cancel anytime. A flex or monthly membership stays active through the last day already paid. If you rejoin later, you join at the current rate. You can request a hold or cancellation from your member page at ${MEMBER_PAGE}, or use the form directly: ${SITE}/hold-cancel`;
 const WEAR = 'What to wear: a white ATA or black LVLUP uniform with belt. On Fridays and Saturdays, and from May through September, an LVLUP T-shirt with uniform pants and belt works too. Belt tests and in-school tournaments require the full uniform. If your uniform isn\'t ready yet, reply and we\'ll let you know what to wear.';
 /** Fitboxing has no belts, no bow, and no mat talk, also when somebody else pays and reads it. */
 const boxing = (p: Reader) => p.track === 'fitboxing';
@@ -407,6 +407,36 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
 
 /** Days the owner already approved for the gear group. Send days moved later; the hash stays. */
 const GEAR_MARK_DAY: Record<string, number> = { gear1: 1, gear2: 11, gear3: 21 };
+
+/** Confirmation after a flex or monthly cancel from the public form. No phone number and no tel link. */
+export function cancelConfirmEmail(input: {
+  parent?: string;
+  student: string;
+  school: string;
+  lastDay: string;
+}): { subject: string; text: string } {
+  const pretty = new Date(input.lastDay + 'T12:00:00Z').toLocaleDateString('en-US', {
+    timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric',
+  });
+  const student = input.student.trim() || 'Your student';
+  const school = input.school.trim() || 'LVLUP';
+  return {
+    subject: `${student}'s membership is cancelled`,
+    text: [
+      input.parent && input.parent.trim() ? `Hi ${input.parent.trim()},` : 'Hi,',
+      '',
+      `${student}'s membership at ${school} is cancelled.`,
+      '',
+      `The membership stays active through ${pretty}. There is no further bill, and unused days are not refunded.`,
+      '',
+      "If you rejoin later, you'll join at the current rate.",
+      '',
+      'Questions? Reply to this email or ask at the front desk.',
+      '',
+      school,
+    ].join('\n'),
+  };
+}
 
 /** Changes when any word of a group changes. A group sends only while the owner has read these exact words. */
 export function wordsMark(group: Group): string {

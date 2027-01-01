@@ -15,6 +15,7 @@ import { inclusiveDays } from './hold-proration.ts';
 import type { Sql } from './query.ts';
 import { loadSplits, movedDates } from './split-terms.ts';
 import { moveChosenCredit } from './tuition-credits.ts';
+import { applyCurrentRateOnRejoin } from './cancel-policy.ts';
 
 /** Move a schedule to a new bill date, and mark the date as the CRM's so an import leaves it alone. */
 export async function setBillDate(client: Sql, input: {
@@ -253,7 +254,7 @@ const pickedByHand = (moves: HoldMove[], now: string | null) => moves.length > 0
 /** The day staff moved the next payment to after a hold had moved it, or null. */
 export async function dayPickedByStaff(client: Sql, membershipId: string): Promise<string | null> {
   const rows = (await client.query(
-    `/* hold-billing */ select coalesce(crm_next_bill_on, gymdesk_next_bill_on)::text as due from imported_billing_schedules where membership_id = $1 and schedule_status = 'active'`, [membershipId],
+    `/* hold-billing */ select (case when crm_date_owned and crm_next_bill_on is null then null else coalesce(crm_next_bill_on, gymdesk_next_bill_on) end)::text as due from imported_billing_schedules where membership_id = $1 and schedule_status = 'active'`, [membershipId],
   )).rows;
   const now = rows.length === 1 ? asDay(rows[0].due) : null;
   return now && pickedByHand(await holdMoves(client, membershipId), now) ? now : null;
@@ -382,14 +383,14 @@ export async function refreshHoldDate(client: Sql, membershipId: string): Promis
   await moveFamilyHoldDates(client, membershipId);
   const schedules = (await client.query(
     `select s.id::text as id, s.crm_next_bill_on::text as crm_next_bill_on, s.gymdesk_next_bill_on::text as gymdesk_next_bill_on,
-            s.crm_billed_through_on::text as billed_through_on, s.billing_cadence, ms.anchor_day
+            s.crm_date_owned, s.crm_billed_through_on::text as billed_through_on, s.billing_cadence, ms.anchor_day
        from imported_billing_schedules s join memberships ms on ms.id = s.membership_id
       where s.membership_id = $1 and s.schedule_status = 'active' for update of s`,
     [membershipId],
   )).rows;
   if (!schedules.length) return;
   const moved = await holdMoves(client, membershipId);
-  const dateOf = (row: Record<string, any>) => dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on) });
+  const dateOf = (row: Record<string, any>) => dueDateOf({ crm_next_bill_on: asDay(row.crm_next_bill_on), gymdesk_next_bill_on: asDay(row.gymdesk_next_bill_on), crm_date_owned: row.crm_date_owned === true });
   const back = schedules.length === 1 && pickedByHand(moved, dateOf(schedules[0])) ? null : moved[0]?.from ?? null;
   const shifted = moved.some(row => row.shift);
   if (back) await client.query(`update holds set skipped_from = null, moved_to = null where membership_id = $1 and skipped_from >= start_on and skipped_from >= $2::date`, [membershipId, back]);
@@ -648,6 +649,7 @@ export async function restartMembership(client: Sql, input: { membershipId: stri
     [input.membershipId],
   )).rows[0];
   if (!row) return null;
+  await applyCurrentRateOnRejoin(client, input.membershipId);
   await askAboutBothAgain(client, input.membershipId, String(row.location_id));
   const schedule = (await client.query(
     `select id::text as id, billing_cadence, gymdesk_next_bill_on::text as gymdesk_next_bill_on

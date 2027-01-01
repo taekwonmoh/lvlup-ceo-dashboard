@@ -425,14 +425,13 @@ test('cancellation notice is the same number for staff, for families, and on app
     } as any);
     return res.body as any;
   };
-  assert.equal((await read('waunakee')).sections.memberships.values.cancelNoticeDays, 30);
-  assert.equal((await on('2027-01-20')).status >= 400, true);
+  assert.equal((await read('waunakee')).sections.memberships.values.cancelNoticeDays, 0);
   await saved('waunakee', 'memberships', { cancelNoticeDays: 10 });
-  assert.equal((await on('2027-01-10')).status >= 400, true);
-  assert.equal((await on('2027-01-20')).status < 300, true);
-  assert.equal(((await scheduledCancelForMembership(db, OWNER, home.membership, env)).body as any).noticeDays, 10);
+  assert.equal((await read('waunakee')).sections.memberships.values.cancelNoticeDays, 0);
+  assert.equal((await on('2027-02-01')).status < 300, true);
+  assert.equal(((await scheduledCancelForMembership(db, OWNER, home.membership, env)).body as any).noticeDays, 0);
   const request = await submit();
-  assert.match(JSON.stringify(request), /2027-01-1[01]/);
+  assert.match(JSON.stringify(request), /"earliestOn":"2027-01-01"/);
 });
 
 test('hold limits stop a hold that is too long or one too many', async () => {

@@ -239,7 +239,7 @@ async function inForce(db: Sql, env: Env, locationId: string, section: SettingsS
   if (section === 'memberships') {
     const saved = await savedSettings(db, locationId, 'memberships');
     return {
-      values: { cancelNoticeDays: noticePolicyFromEnv(env).noticeDays, holdMaxDays: null, holdsPerYear: null, ...FAMILY_HOLD_DEFAULTS, ...saved, ...(isGoNinja(locationId) ? FAMILIES_OFF : {}) },
+      values: { holdMaxDays: null, holdsPerYear: null, ...FAMILY_HOLD_DEFAULTS, ...saved, cancelNoticeDays: 0, ...(isGoNinja(locationId) ? FAMILIES_OFF : {}) },
       saved: !!saved,
     };
   }

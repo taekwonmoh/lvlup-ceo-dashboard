@@ -50,7 +50,7 @@ test('a parent places a hold for their own child, and it stops class but not the
   assert.deepEqual([student.canHold, student.earliestStartOn, student.latestStartOn, student.holds], [true, day(7), day(365), []]);
   assert.deepEqual(before.body.schools, [{
     id: 'waunakee', name: before.body.schools[0].name, familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 },
-    email: 'waunakee@example.test', cancelNoticeDays: 30,
+    email: 'waunakee@example.test', cancelNoticeDays: 0,
   }]);
 
   const input = { memberId: kid.member, startOn: START, length: 'month' };
@@ -117,7 +117,7 @@ test('only a parent of the household or the adult member: never another family, 
     const [student] = page.body.students;
     assert.deepEqual([page.status, student.canHold, student.why, student.holds], [200, false, 'age_unknown', []]);
     assert.match(student.message, /We do not have your date of birth.*Email us at waunakee@example\.test and we can add it/);
-    assert.deepEqual([page.body.schools[0].email, page.body.schools[0].cancelNoticeDays], ['waunakee@example.test', 30]);
+    assert.deepEqual([page.body.schools[0].email, page.body.schools[0].cancelNoticeDays], ['waunakee@example.test', 0]);
     for (const path of ['/v1/me/holds/preview', `/v1/me/holds/${kid.member}/withdraw`]) assert.deepEqual(code(await ask(self, 'POST', path, input)), [403, want]);
   }
   await world.pool.query(`update members set birth_date = $2::date where id = $1`, [kid.member, addMonths(today, -18 * 12)]);

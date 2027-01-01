@@ -18,10 +18,9 @@ export async function savedSettings(db: Sql, locationId: string, section: SavedS
   return saved && typeof saved === 'object' ? saved as Record<string, unknown> : null;
 }
 
-/** Days of written notice before a cancellation, or the fallback when the school never saved one. */
-export async function cancelNoticeDays(db: Sql, locationId: string, fallback: number): Promise<number> {
-  const days = (await savedSettings(db, locationId, 'memberships'))?.cancelNoticeDays;
-  return typeof days === 'number' ? days : fallback;
+/** Flex and monthly memberships need no notice. A saved school number is left on file and is not used. */
+export async function cancelNoticeDays(_db: Sql, _locationId: string, _fallback: number): Promise<number> {
+  return 0;
 }
 
 /** Holds families place themselves. Off until the school turns it on. */
