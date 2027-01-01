@@ -5783,7 +5783,7 @@
       '<p>' + esc(row.blurb || '') + '</p>' +
       (window.CrmEventsLive.link(row).url ? '<p class="meta share-link">' + esc(row.publicUrl) + '</p>' : '') + priceNoteFor(row) + window.CrmEventsLive.linkNote(row, esc) +
       (rankLines ? '<div class="stack">' + rankLines + '</div>' : '') +
-      '<div class="event-actions"><button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' +
+      '<div class="event-actions">' + (can('events') ? '<button type="button" class="big" data-act="event-edit" data-id="' + esc(row.id) + '">Edit</button>' : '') +
       window.CrmEventsLive.copyButton(row, esc) +
       '<button type="button" class="big" data-act="event-jump" data-id="' + esc(row.id) + '">Event details</button></div></article>';
   }
@@ -6688,7 +6688,9 @@
       var items = (byDay[cell.iso] || []);
       var dots = items.slice(0, 4).map(function (row) {
         seenLoc[row.locationId || ''] = true;
-        return '<button type="button" class="ev-dot" data-act="' + (can('events') ? 'event-edit' : 'event-jump') + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+        // Viewing an event stays open. Editing needs the events switch, the same as the list.
+        var act = can('events') ? 'event-edit' : 'event-jump';
+        return '<button type="button" class="ev-dot" data-act="' + act + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
       }).join('');
       var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
       var today = cell.iso === store.today ? ' today' : '';
@@ -13195,8 +13197,8 @@
     if (act === 'pl-save') { savePrivateLessonInstructor(); return; }
     if (act === 'pl-way') { readPrivateLessonForm(); render(); return; }
     if (act === 'pl-alerts-switch') { switchLessonAlerts(); return; }
-    if (act === 'event-new') { ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
-    if (act === 'event-edit') { ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
+    if (act === 'event-new') { if (!can('events')) return; ui.tab = 'events'; ui.eventFocus = ''; openEventEditor('new'); return; }
+    if (act === 'event-edit') { if (!can('events')) return; ui.tab = 'events'; openEventEditor(el.getAttribute('data-id')); return; }
     if (act === 'event-cancel') { ui.eventEditor = ''; ui.eventFocus = ''; render(); return; }
     if (act === 'event-filter') { ui.eventFilter = el.getAttribute('data-filter') || 'all'; render(); return; }
     if (act === 'event-cal-prev') { shiftEventMonth(-1); render(); return; }

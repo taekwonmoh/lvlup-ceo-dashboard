@@ -270,7 +270,8 @@ test('Find works from a parent name or phone number, and never sends the number 
   const byPhone = await names('(608) 555-0101');
   assert.deepEqual(byPhone.map((row: any) => row.name), ['Ana Alder', 'Ben Alder']);
   assert.deepEqual([byPhone[0].parent, byPhone[0].status], ['Pat Alder', 'active']);
-  assert.equal(JSON.stringify(byPhone).includes('555'), false);
+  assert.equal(JSON.stringify(byPhone).includes('555-0101') || JSON.stringify(byPhone).includes('6085550101'), false);
+  assert.equal(byPhone.some((row: any) => 'phone' in row || 'email' in row), false);
   // Three digits would list half the school.
   assert.deepEqual(await names('608'), []);
   // The other family's students are at this school and at one this login cannot see.

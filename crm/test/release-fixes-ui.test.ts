@@ -79,6 +79,11 @@ test('a login without the switches does not see the shop, billing, new events, o
   }
   const events = await desk('#events', me({}, OFF, 'coach'));
   assert.match(events.text(), /Winter Camp/);
+  // The fixture camp is in January. Walk the calendar to that month so the check
+  // still sees the day buttons when today is not January.
+  for (let i = 0; i < 18 && !events.html().includes('title="Winter Camp'); i++) await events.click('event-cal-next');
+  for (let i = 0; i < 36 && !events.html().includes('title="Winter Camp'); i++) await events.click('event-cal-prev');
+  assert.match(events.html(), /title="Winter Camp/);
   assert.doesNotMatch(events.html(), /data-act="(event-new|event-edit|event-publish)"/);
   assert.match((await desk('#pos', me({}, OFF, 'coach'))).text(), /Your login cannot use the shop/);
   assert.match((await desk('#billing', me({}, OFF, 'coach'))).text(), /Your login cannot use billing/);
