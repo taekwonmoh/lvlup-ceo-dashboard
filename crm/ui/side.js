@@ -13,7 +13,8 @@
    * where: r = rail, b = phone bar, m = More, f = Find. need: a list in `sides` that may not be empty. */
   var MENU = [
     { id: 'today', group: 'Desk', title: 'Today', icon: 'home', tab: 'today', hash: '#today', where: 'rbf', hint: 'Who comes today, and what needs a look' },
-    { id: 'clock', group: 'Desk', title: 'Clock in or out', short: 'Clock', icon: 'clock', where: 'rm' },
+    // One row for the time clock and the staff schedule. It opens the Staff page (staffPage in staff.js).
+    { id: 'clock', group: 'Desk', title: 'Staff', icon: 'clock', where: 'rm' },
     { id: 'parties', group: 'Programs', title: 'Parties', icon: 'cake', act: 'party-list', hash: '#parties', where: 'rbf', hint: 'Birthday parties and their times' },
     { id: 'afterschool', group: 'Programs', title: 'After School', icon: 'kids', tab: 'afterschool', hash: '#afterschool', where: 'rbf', need: 'afterSchool', hint: 'Check in, and picked up by whom' },
     { id: 'camps', group: 'Programs', title: 'Camps', icon: 'tent', tab: 'camps', hash: '#camps', where: 'rmf', need: 'camps', hint: 'Camp weeks and no-school days, with the number of spots' },
@@ -325,7 +326,7 @@
     var group = '';
     return list.map(function (row) {
       var head = row.group === group ? '' : '<p class="rail-label">' + (group = row.group) + '</p>';
-      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide).replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
+      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide);
       var on = row.id === page;
       if (where === 'more') return head + '<button type="button" class="big' + (on ? ' primary' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '>' + row.title + badge(ctx, row) + '</button>';
       var mark = badge(ctx, row);

@@ -62,20 +62,9 @@
     // Before the records are here, by the CRM role. A manager who is in operations sees Hours once they are.
     return id === 'hours' ? lead() && ctx.role !== 'school_lead' : lead();
   }
-  var SHORT = { 'my-schedule': 'My shifts', 'time-off': 'Time off', 'staff-schedule': 'Staff', hours: 'Hours' };
   function tabs() { return ['my-schedule', 'time-off', 'staff-schedule', 'hours'].filter(allowed); }
-  /** The rows under MY SHIFT, in one place for every menu. `cls` is railbtn or big. `short` is the narrow menu
-   * of an iPad held upright: an icon and one or two words. */
-  function menu(cls, at, short) {
-    if (!on()) return '';
-    var small = cls === 'railbtn';
-    function words(name, text) { return small ? '<span class="nav-ico">' + icon(name) + '</span><span>' + text + '</span>' : text; }
-    return (short ? '' : '<p class="rail-label">My shift</p>') +
-      '<a class="' + cls + '" href="' + CLOCK + '" target="_blank" rel="noopener">' + words('clock', short ? 'Clock' : 'Clock in or out') + '</a>' +
-      tabs().map(function (id) {
-        return '<button type="button" class="' + cls + (at === id ? (small ? ' on' : ' primary') : '') + '" data-act="tab" data-tab="' + id + '"' + (at === id ? ' aria-current="page"' : '') + '>' + words(ICONS[id], short ? SHORT[id] : TITLES[id]) + '</button>';
-      }).join('');
-  }
+  /** The pages this login may open, for Find and for the Staff page of the CRM (staffWays in staff.js), which is the
+   * one row these pages have in every menu. */
   function finds() {
     var hints = { 'my-schedule': ['Your shifts, and the team', 'work shift cover trade swap'], 'time-off': ['Ask for days off, and your days left', 'pto vacation holiday sick'], 'staff-schedule': ['Who works when, at each school', 'shifts homebase post publish'], hours: ['Time sheets and payroll hours', 'payroll timesheet punches clock'] };
     return tabs().map(function (id) { return { kind: 'page', tab: id, title: TITLES[id], hint: hints[id][0], words: hints[id][1], hash: '#' + id }; });
@@ -270,11 +259,11 @@
   S.listen(function () { draw(); });
 
   root.CrmShiftDesk = {
-    TITLES: TITLES, CLOCK: CLOCK,
+    TITLES: TITLES, ICONS: ICONS, CLOCK: CLOCK,
     /** What the CRM knows: { on, esc, icon, toast, role, guessed, email, name, allowed, side, scope }. Before each draw. */
     use: function (next) { ctx = next; },
     add: function (id, one) { if (id) pages[id] = one; Object.assign(acts, one.acts); Object.assign(sets, one.sets); },
-    on: on, owns: function (id) { return Object.prototype.hasOwnProperty.call(TITLES, id); }, allowed: allowed, menu: menu, finds: finds,
+    on: on, owns: function (id) { return Object.prototype.hasOwnProperty.call(TITLES, id); }, allowed: allowed, finds: finds,
     html: html, draw: draw, close: close, handle: handle, onInput: onInput, onChange: onChange, keep: keep, restore: restore,
     unsaved: function () { return typed || S.saving() > 0; },
     reset: function () { S.reset(); s = Object.assign(s, fresh()); tab = ''; asking = null; typed = false; if (page) page.innerHTML = ''; if (layer) layer.innerHTML = ''; },

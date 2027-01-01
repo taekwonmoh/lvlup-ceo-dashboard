@@ -548,6 +548,7 @@
   if (liveDesk() && window.CrmPartyDesk && (location.hash === '#parties' || window.CrmPartyDesk.pending())) { ui.tab = 'today'; ui.partyScreen = 'list'; }
   else openNinjaHash(location.hash);
   if (shiftDesk() && shiftDesk().owns(location.hash.slice(1))) ui.tab = location.hash.slice(1);
+  if (liveDesk() && location.hash === '#staff') ui.tab = 'staff';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
   if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
@@ -574,11 +575,23 @@
     ['money', 'Billing', 'billing', 'Billing', 'shop'],
   ].filter(function (tab) { return pageReady('tab', tab[0]) && (tab[0] !== 'memberships' || membershipsDesk()); });
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
-  var RAIL_GROUPS = [
-    ['desk', 'Desk'],
-    ['people', 'People'],
-    ['shop', 'Shop & billing'],
+  /* ---- The menu: a few rows that are always there, and three groups that open ----
+   * One table for the side menu of a computer, both menus of an iPad, and More on a phone. A row is a tab of TABS,
+   * or one of the other ids that menuItem() knows. A row this login may not open is left out, and a group with no
+   * row is not drawn. `shift` and `pulse` are pages of the sample studio only. */
+  var MENU_TOP = ['today', 'schedule', 'inbox', 'staff', 'shift'];
+  var MENU_GROUPS = [
+    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'radar', 'waivers']],
+    ['programs', 'Events', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
+    ['money', 'Money', 'card', ['memberships', 'prices', 'pos', 'floor', 'money', 'doing']],
   ];
+  /** Which groups this browser left open. Kept on the device, so it is the same after a reload. */
+  var MENU_KEY = 'lvlupStaffMenuGroups';
+  var menuSaved = (function () {
+    try { var row = JSON.parse(localStorage.getItem(MENU_KEY) || '{}'); return row && typeof row === 'object' && !Array.isArray(row) ? row : {}; } catch (err) { return {}; }
+  })();
+  /** The page the menu is on: its rows, its group, and whether somebody closed that group while on it. */
+  var menuNow = { at: '', group: '', shut: false };
 
   function save() { uiLib.save(store); }
   function toast(tone, text) {
@@ -745,12 +758,35 @@
     return !ui.railCollapsed;
   }
 
-  /** Payroll reads the hours from the dashboard time clock, so the live desk sends staff there. */
-  function clockLink(cls, short) {
-    if (!liveDesk()) return '';
-    if (shiftOn()) return shiftDesk().menu(cls, ui.tab, short);
-    return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>' +
-      '<a class="' + cls + '" href="' + esc(window.CrmLivePages.scheduleUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>' + (short ? 'Staff' : 'Staff schedule') + '</span></a>';
+  /* ---- Staff: one row in every menu for the time clock and the staff schedule ----
+   * Payroll reads the hours from the dashboard time clock, so the clock still opens there, in its own tab. While
+   * the CRM's own shift pages are off, the schedule opens the scheduler of the classic dashboard. While they are
+   * on (ui/shift-desk.js), My schedule, Time off, Staff schedule and Hours are the tabs of this page. */
+  function staffWays() {
+    var on = shiftOn();
+    var ways = [{ id: 'clock', title: 'Clock in or out', hint: 'Opens the time clock in a new tab.', icon: 'clock', href: on ? shiftDesk().CLOCK : window.CrmLivePages.clockUrl }];
+    if (!on) return ways.concat([{ id: 'schedule', title: 'Staff schedule', hint: 'Who works when. Opens the staff scheduler in a new tab.', icon: 'calendar', href: window.CrmLivePages.scheduleUrl }]);
+    return ways.concat(shiftDesk().finds().map(function (row) { return { id: row.tab, title: row.title, hint: row.hint + '.', icon: shiftDesk().ICONS[row.tab], tab: row.tab }; }));
+  }
+  /** The row of the menus. `cls` is railbtn or big. `short` is the narrow menu of an iPad: an icon and one word. */
+  function staffRow(cls, short) {
+    var one = menuItem('staff');
+    return one ? menuRowHtml(one, cls === 'big' ? 'big' : short ? 'short' : 'full') : '';
+  }
+  /** The tabs above a shift page, so the clock and the other shift pages are one press away. */
+  function staffTabs() {
+    return '<nav class="staff-ways-tabs" aria-label="Staff">' + staffWays().map(function (way) {
+      if (way.href) return '<a class="chip" href="' + esc(way.href) + '" target="_blank" rel="noopener">' + esc(way.title) + '</a>';
+      var on = ui.tab === way.tab;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + way.tab + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(way.title) + '</button>';
+    }).join('') + '</nav>';
+  }
+  function staffPage() {
+    return '<h1>Staff</h1><p class="lede">The time clock and the staff schedule.</p><div class="staff-ways">' + staffWays().map(function (way) {
+      var words = '<span class="staff-way-ico">' + uiLib.icon(way.icon) + '</span><span class="staff-way-words"><strong>' + esc(way.title) + '</strong><span>' + esc(way.hint) + '</span></span>';
+      return way.href ? '<a class="staff-way" href="' + esc(way.href) + '" target="_blank" rel="noopener">' + words + '</a>'
+        : '<button type="button" class="staff-way" data-act="tab" data-tab="' + way.tab + '">' + words + '</button>';
+    }).join('') + '</div>';
   }
 
   /** Find's row for the scheduler of the classic dashboard, while the CRM's own shift pages are off. */
@@ -758,57 +794,111 @@
     return liveDesk() && !shiftOn() ? [{ kind: 'staffsched', title: 'Staff schedule', hint: 'Opens the staff scheduler', words: 'shifts work hours time off' }] : [];
   }
 
+  /** One row of the menu, or null when this login does not have it. `more`: only in More on a phone, as before. */
+  function menuItem(id) {
+    if (id === 'staff') {
+      if (!liveDesk()) return null;
+      return { id: id, title: 'Staff', short: 'Staff', icon: 'clock', attrs: ' data-act="tab" data-tab="staff"', on: ui.tab === 'staff' || (!!shiftDesk() && shiftDesk().owns(ui.tab)) };
+    }
+    if (id === 'leads') {
+      askPipelineCount();
+      return { id: id, title: 'Leads', short: 'Leads', icon: 'leads', attrs: ' data-act="member-stage" data-stage="leads"', count: pipelineCounts().leads,
+        on: ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads' };
+    }
+    if (id === 'legacy') {
+      if (!pageReady('people', 'legacy')) return null;
+      return { id: id, more: true, title: 'Legacy roster', short: 'Legacy', icon: 'star', attrs: ' data-act="people-view" data-view="legacy"', on: ui.tab === 'people' && ui.peopleView === 'legacy' };
+    }
+    if (id === 'waivers') return { id: id, more: true, title: liveDesk() ? 'Waivers' : 'Waiver rules', short: 'Waivers', icon: 'check', attrs: ' data-act="tab" data-tab="waivers"', on: ui.tab === 'waivers' };
+    if (id === 'parties') {
+      if (!partyMenu('railbtn')) return null;
+      return { id: id, title: 'Go Ninja Parties', short: 'Parties', icon: 'cake', attrs: ' data-act="party-list"', on: !!ui.partyScreen && ui.tab === 'today' };
+    }
+    if (id === 'doing') {
+      if (!seesDoing()) return null;
+      return { id: id, title: 'How we are doing', short: 'Numbers', icon: 'chart', attrs: ' data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing"', on: ui.tab === 'money' && moneyViewNow() === 'doing' };
+    }
+    var tab = myTabs().filter(function (row) { return row[0] === id; })[0];
+    if (!tab) return null;
+    var title = id === 'schedule' ? 'Class schedule' : id === 'events' ? 'LVLUP Events' : tab[1];
+    var short = tab[3];
+    if (id === 'floor') {
+      var floorHash = String(location.hash || '');
+      if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) { title = 'Card rescue'; short = 'Rescue'; }
+      else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) { title = 'Payments to fix'; short = 'To fix'; }
+    }
+    return {
+      id: id, title: title, short: short, icon: tab[2], attrs: ' data-act="tab" data-tab="' + id + '"',
+      on: ui.tab === id && !(ui.partyScreen && id === 'today' && partyMenu('railbtn')),
+      count: id === 'family-requests' ? window.CrmFamilyRequests.count() : id === 'inbox' && center() ? center().badge(ui) : 0,
+    };
+  }
+  /** `mode`: full is a wide side-menu row, short the narrow strip of an iPad, big a row of More on a phone.
+   * A wide row keeps its icon clear and has the count on the right. The narrow strip has the count on the icon. */
+  function menuRowHtml(item, mode, inGroup) {
+    var count = countBadge(item.count);
+    var here = item.on ? ' aria-current="page"' : '';
+    if (mode === 'big') return '<button type="button" class="big' + (inGroup ? ' menu-in' : '') + (item.on ? ' primary' : '') + '"' + item.attrs + here + '>' + esc(item.title) + count + '</button>';
+    var onIcon = mode === 'short';
+    return '<button type="button" class="railbtn' + (inGroup ? ' rail-in' : '') + (item.on ? ' on' : '') + '"' + item.attrs + here + '>' +
+      '<span class="nav-ico">' + uiLib.icon(item.icon) + (onIcon ? count : '') + '</span><span>' + esc(onIcon ? item.short : item.title) + '</span>' + (onIcon ? '' : count) + '</button>';
+  }
+  function menuRows(ids, mode) {
+    return ids.map(menuItem).filter(function (item) { return item && (mode === 'big' || !item.more); });
+  }
+  /** Before the menus are drawn: a new page opens its own group again, also one that was closed on the last page. */
+  function menuSettle() {
+    var at = '';
+    var group = '';
+    MENU_GROUPS.forEach(function (row) {
+      menuRows(row[3], 'big').forEach(function (item) { if (item.on) { at += item.id + ' '; group = group || row[0]; } });
+    });
+    if (at !== menuNow.at) menuNow = { at: at, group: group, shut: false };
+  }
+  function menuGroupOpen(id) { return id === menuNow.group ? !menuNow.shut : menuSaved[id] === true; }
+  function menuGroupToggle(id) {
+    var open = menuGroupOpen(id);
+    if (id === menuNow.group) menuNow.shut = open;
+    menuSaved[id] = !open;
+    try { localStorage.setItem(MENU_KEY, JSON.stringify(menuSaved)); } catch (err) { /* private mode */ }
+  }
+  /** A group: its heading, and its rows while it is open. Closed, the heading carries the sum of the counts inside. */
+  function menuGroupHtml(row, mode) {
+    var items = menuRows(row[3], mode);
+    if (!items.length) return '';
+    var open = menuGroupOpen(row[0]);
+    var sum = countBadge(open ? 0 : items.reduce(function (n, item) { return n + (Number(item.count) || 0); }, 0));
+    var holds = !open && items.some(function (item) { return item.on; });
+    var where = mode === 'big' ? 'more' : 'rail';
+    var id = 'menu-' + where + '-' + row[0];
+    var attrs = ' id="' + id + '" data-act="menu-group" data-group="' + row[0] + '" aria-expanded="' + open + '"' + (open ? ' aria-controls="' + id + '-rows"' : '');
+    var arrow = '<svg class="ico menu-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+    var onIcon = mode === 'short';
+    var head = mode === 'big'
+      ? '<button type="button" class="big menu-group' + (holds ? ' has-on' : '') + '"' + attrs + '><span>' + esc(row[1]) + '</span>' + sum + arrow + '</button>'
+      : '<button type="button" class="railbtn rail-group' + (holds ? ' has-on' : '') + '"' + attrs + '><span class="nav-ico">' + uiLib.icon(row[2]) + (onIcon ? sum : '') + '</span><span>' + esc(row[1]) + '</span>' + (onIcon ? '' : sum) + arrow + '</button>';
+    if (!open) return head;
+    return head + '<div class="' + (mode === 'big' ? 'menu-rows' : 'rail-rows') + '" id="' + id + '-rows" role="group" aria-label="' + esc(row[1]) + '">' +
+      items.map(function (item) { return menuRowHtml(item, mode, true); }).join('') + '</div>';
+  }
+  /** The whole menu. `skip`: rows that are already somewhere else on the screen (the bar at the bottom of a phone). */
+  function menuHtml(mode, skip) {
+    menuSettle();
+    return menuRows(MENU_TOP, mode).filter(function (item) { return !skip || skip.indexOf(item.id) < 0; }).map(function (item) { return menuRowHtml(item, mode); }).join('') +
+      MENU_GROUPS.map(function (row) { return menuGroupHtml(row, mode); }).join('');
+  }
+
   function railNav() {
     var own = sideMenu('rail');
     if (own != null) return own;
-    return RAIL_GROUPS.map(function (group) {
-      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
-      return '<p class="rail-label">' + esc(group[1]) + '</p>' +
-        tabs.map(function (tab) {
-          var btn = tabButton(tab, 'full', true);
-          if (tab[0] === 'people') btn += leadsRailButton();
-          if (tab[0] === 'events') btn += partyMenu('railbtn');
-          if (tab[0] === 'money') btn += doingRailButton();
-          return btn;
-        }).join('') + (group[0] === 'desk' ? clockLink('railbtn') : '');
-    }).join('');
+    return menuHtml('full');
   }
 
+  /** An iPad held upright has a narrow strip of icons until it is opened wide. The rows and groups are the same. */
   function ipadRailNav() {
     var own = sideMenu('ipad');
     if (own != null) return own;
-    var primary = [
-      ['today', 'Today', 'home'],
-      ['schedule', 'Schedule', 'schedule'],
-      ['people', 'Members', 'users'],
-      ['leads', 'Leads', 'leads'],
-      ['radar', 'Retention Radar', 'radar'],
-      ['family-requests', 'Family requests', 'requests'],
-      ['family-groups', 'Family groups', 'families'],
-      ['referrals', 'Referrals', 'referrals'],
-      ['memberships', 'Memberships', 'plans'],
-      ['prices', 'Price sheet', 'tag'],
-      ['events', 'Events', 'events'],
-      ['private-lessons', 'Private Lessons', 'lessons'],
-      ['inbox', 'Messages', 'message'],
-      ['pos', 'Pro Shop', 'bag']
-    ];
-    var html = primary.map(function (item) {
-      if (item[0] === 'leads') {
-        var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-        var leadsBadge = countBadge(pipelineCounts().leads);
-        var leadsOnIcon = !railIsExpanded();
-        return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
-          '<span class="nav-ico">' + uiLib.icon(item[2]) + (leadsOnIcon ? leadsBadge : '') + '</span><span>Leads</span>' + (leadsOnIcon ? '' : leadsBadge) + '</button>';
-      }
-      var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
-      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short', true) : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
-    }).join('');
-    if (!railIsExpanded()) return html + (shiftOn() ? shiftDesk().menu('railbtn', ui.tab, true) : '');
-    var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'radar', 'referrals', 'family-requests', 'family-groups', 'memberships', 'prices', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
-    }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
-    return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
+    return menuHtml(railIsExpanded() ? 'full' : 'short');
   }
 
   function railToggle() {
@@ -953,7 +1043,7 @@
       '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer || ui.leadOpen, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
       '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
-    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel'] : []).map(function (sel) {
+    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel', '.rail', '.more-sheet .panel'] : []).map(function (sel) {
       var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
       return [sel, panel ? panel.scrollTop : -1];
     });
@@ -1501,6 +1591,8 @@
       growthCells: growthCells(),
       inView: inView,
       sideSchools: sideNow() === 'both' ? null : previewSchools().map(function (row) { return row.id; }).filter(function (id) { return window.CrmSide.holds(id); }),
+      beltFrame: beltFrame,
+      degreeBars: degreeBarsHtml,
     };
   }
 
@@ -1660,7 +1752,7 @@
     var sides = ui.center && ui.center.sides;
     return {
       ui: ui, esc: esc, icon: uiLib.icon, can: can, allowed: tabAllowed, ready: function (id) { return pageReady('tab', id); }, wide: railIsExpanded(),
-      settingsOn: canOpenSettings(), partiesOn: !!partyDesk() && partyDesk().mine(partyCtx()), clock: clockLink, badge: countBadge, classic: classicDashLink().replace('class="classic-dash"', 'class="big"'),
+      settingsOn: canOpenSettings(), partiesOn: !!partyDesk() && partyDesk().mine(partyCtx()), clock: staffRow, badge: countBadge, classic: classicDashLink().replace('class="classic-dash"', 'class="big"'),
       unread: center() ? center().badge(ui) : 0, unreadOf: function (side) { return sides ? Number(sides[side]) || 0 : 0; },
       render: function () { ui.holdScroll = true; render(); },
     };
@@ -1893,7 +1985,8 @@
     if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
     if (!tabAllowed(ui.tab)) return noAccessHtml(ui.tab);
-    if (shiftDesk() && shiftDesk().owns(ui.tab)) return shiftDesk().html(ui.tab);
+    if (shiftDesk() && shiftDesk().owns(ui.tab)) return staffTabs() + shiftDesk().html(ui.tab);
+    if (ui.tab === 'staff' && liveDesk()) return staffPage();
     if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
@@ -2081,7 +2174,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || (shiftDesk() && shiftDesk().owns(ui.tab));
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -2090,22 +2183,10 @@
   function moreSheet() {
     if (!ui.moreOpen) return '';
     if (sideNow() === 'goninja') return window.CrmSide.moreHtml(sideCtx());
-    var body = RAIL_GROUPS.map(function (group) {
-      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
-      if (!tabs.length) return '';
-      return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
-        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
-      }).join('');
-    }).join('');
-    var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
+    // Today and the class schedule are in the bar at the bottom. Every other row and group is here, as in the side menu.
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' +
-      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') + clockLink('big') +
-      '<p class="rail-label">Members</p>' +
-      '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
-      (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
-      partyMenu('big') + body +
-      (seesDoing() ? '<button type="button" class="big" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing">How we are doing</button>' : '') +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button>' +
+      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') +
+      menuHtml('big', ['today', 'schedule']) +
       (liveDesk() && canOpenSettings() ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'settings' ? ' primary' : '') + '" data-act="people-view" data-view="settings">Settings</button>' : '') +
       (liveDesk() ? classicDashLink().replace('class="classic-dash"', 'class="big"') : '') + '</div></div>';
   }
@@ -3184,29 +3265,11 @@
     return '<span class="face">' + esc(String((row && row.first) || '?').slice(0, 1)) + '</span>';
   }
   /** Photo frames follow the belt. A black belt is black, never gold. */
-  function blackBeltRank(row) {
-    var rank = String((row && row.beltRank) || '').toLowerCase();
-    var name = String((row && (row.belt || row.rank || row.rankName)) || '').toLowerCase();
-    var key = String((row && (row.rankKey || row.rankId || row.canonicalRankId)) || '').toLowerCase();
-    var text = (rank + ' ' + name).replace(/[_/]+/g, ' ');
-    if (rank === 'black') return true;
-    if (/(^|[.\s_-])bb\d/.test(key) || key === 'black' || key === 'red_black' || key === 'black_black' || key.indexOf('red_black') >= 0) return true;
-    // Color belts with a black stripe are not black belts.
-    if ((/\bblack stripe\b/.test(text) || /\bblack solid\b/.test(text)) && !/\bblack belt\b/.test(text) && key !== 'black_black') return false;
-    if (/\bred\s+black\b/.test(text) || /\bblack belt\b/.test(text) || /\bdegree black\b/.test(text)) return true;
-    if (name === 'black' || rank === 'black belt') return true;
-    if (/\b\d+(st|nd|rd|th)\s+dan\b/.test(text)) return true;
-    return false;
-  }
-  function beltFrame(row) {
-    if (!row || row.role === 'parent') return 'belt-parent';
-    var name = String(row.belt || row.rank || row.rankName || '').toLowerCase();
-    if (blackBeltRank(row)) return 'belt-black';
-    if (name.indexOf('yellow') >= 0) return 'belt-yellow';
-    if (name.indexOf('white') >= 0 || name === 'new') return 'belt-white';
-    if (name.indexOf('green') >= 0) return 'belt-green';
-    if (/\bgold\b/.test(name)) return 'belt-rank-gold';
-    return 'belt-gold';
+  function beltFrames() { return window.CrmBeltFrame; }
+  function beltFrame(row) { return beltFrames() ? beltFrames().beltFrame(row) : 'belt-gold'; }
+  function degreeBarsHtml(row) { return beltFrames() ? beltFrames().degreeBarsHtml(row) : ''; }
+  function avatarHtml(row) {
+    return '<span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + degreeBarsHtml(row) + '</span>';
   }
 
   function photoRows() {
@@ -3297,15 +3360,6 @@
     if (num <= 0) return '';
     var label = num > 99 ? '99+' : String(num);
     return '<span class="nav-badge">' + label + '</span>';
-  }
-  function leadsRailButton() {
-    var on = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (on ? ' aria-current="page"' : '') + '><span>Leads</span>' + countBadge(pipelineCounts().leads) + '</button>';
-  }
-  function doingRailButton() {
-    if (!seesDoing()) return '';
-    var on = ui.tab === 'money' && moneyViewNow() === 'doing';
-    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing"' + (on ? ' aria-current="page"' : '') + '><span>How we are doing</span></button>';
   }
   function askPipelineCount() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineLive || ui.pipelineCountAsked || sideAsks()) return;
@@ -3445,7 +3499,7 @@
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
-        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
+        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '">' + avatarHtml(row) + '<span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : nobodyHere())) + '</div>';
   }
 
@@ -5203,13 +5257,13 @@
   function memberTopCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
-      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, openMember: openMember,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, degreeBars: degreeBarsHtml, openMember: openMember,
       openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
     };
   }
   function memberTopWho(who, desk) {
     var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
-    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, beltRank: who.beltRank, rankKey: who.rankKey });
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, rankName: (desk && desk.profile && desk.profile.rank) || who.rankName, beltRank: who.beltRank, rankKey: who.rankKey });
   }
 
   /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
@@ -5263,7 +5317,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar ' + beltFrame(who) + '">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="who-head">' + avatarHtml(who) + '<div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -5300,7 +5354,7 @@
     var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     var down = ui.memberDeskError && !desk;
     var top = window.CrmMemberTop && who.role !== 'parent' && !ninja ? window.CrmMemberTop : null;
-    var oldHead = '<div class="who-head"><span class="avatar ' + beltFrame(shown) + '">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+    var oldHead = '<div class="who-head">' + avatarHtml(shown) + '<div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
       '<div class="profile-bar">' + (who.school && !ninja ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
@@ -6598,7 +6652,7 @@
       var items = (byDay[cell.iso] || []);
       var dots = items.slice(0, 4).map(function (row) {
         seenLoc[row.locationId || ''] = true;
-        return '<button type="button" class="ev-dot" data-act="event-edit" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+        return '<button type="button" class="ev-dot" data-act="' + (can('events') ? 'event-edit' : 'event-jump') + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
       }).join('');
       var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
       var today = cell.iso === store.today ? ' today' : '';
@@ -12811,7 +12865,7 @@
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices',
         afterschool: '#afterschool', camps: '#camps', nights: '#nights', academy: '#academy',
-        'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours',
+        'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours', staff: '#staff',
       };
       if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
@@ -13186,6 +13240,14 @@
     if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
     if (act === 'more') { ui.moreOpen = !ui.moreOpen; render(); return; }
+    if (act === 'menu-group') {
+      menuGroupToggle(el.getAttribute('data-group'));
+      // The same heading keeps the cursor, and the menu stays where it was scrolled to.
+      if (window.CrmSide && el.id) window.CrmSide.focusOn(el.id, true);
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'rail-toggle') {
       if (isIpadPortrait()) ui.railExpanded = !ui.railExpanded;
       else if (isIpadLandscape()) ui.railCollapsed = !ui.railCollapsed;
@@ -15134,6 +15196,7 @@
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (shiftDesk() && shiftDesk().owns(hash.slice(1))) { ui.tab = hash.slice(1); ui.moreOpen = false; ui.drawer = ''; render(); return; }
+    if (liveDesk() && hash === '#staff') { ui.tab = 'staff'; ui.moreOpen = false; ui.drawer = ''; render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system' || hash === '#newsletters') {

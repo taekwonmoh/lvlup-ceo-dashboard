@@ -993,8 +993,10 @@
     var face = row.avatarUrl
       ? '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">'
       : '<span class="face">' + esc(String(row.first || '?').slice(0, 1)) + '</span>';
+    var frame = ctx.beltFrame ? ctx.beltFrame(row) : '';
+    var bars = ctx.degreeBars ? ctx.degreeBars(row) : '';
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
-      '<span class="avatar">' + face + '</span>' +
+      '<span class="avatar' + (frame ? ' ' + frame : '') + '">' + face + bars + '</span>' +
       '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' + (extra || '') +
       (deskLive() && ctx.ui && ctx.ui.access && ctx.ui.access.messaging !== true ? ''
         : (deskLive() ? '<button type="button" class="iconbtn" data-act="compose-member" data-channel="text" data-id="' + id + '" aria-label="Text ' + name + '">'

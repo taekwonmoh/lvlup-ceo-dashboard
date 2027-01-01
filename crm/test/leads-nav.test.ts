@@ -17,8 +17,10 @@ test('Members exposes Leads in the rail, the More menu, and a three-way switch',
   assert.match(js, /data-stage="leads"/);
   assert.match(js, /btn\('trials', 'Trials'/);
   assert.match(js, /btn\('members', 'Members'/);
-  assert.match(js, /railbtn rail-sub/);
-  assert.match(js, /data-act="member-stage" data-stage="leads">Leads/);
+  // Leads is a row of the People group, right after Members, in the side menu and in More.
+  assert.match(js, /\['people', 'People', 'users', \['people', 'leads', /);
+  assert.match(js, /title: 'Leads', short: 'Leads', icon: 'leads', attrs: ' data-act="member-stage" data-stage="leads"'/);
+  assert.match(js, /menuHtml\('big', \['today', 'schedule'\]\)/);
   assert.match(js, /nav-badge/);
   assert.match(js, /Members pipeline/);
 });
@@ -32,7 +34,8 @@ test('nav count badges sit on the icon in the phone bar, and on the right of a w
   assert.match(css, /\.rail \.railbtn > \.nav-badge \{[^}]*margin-left:\s*auto/s);
   assert.match(css, /\.rail \.railbtn:not\(\.rail-sub\) > \.nav-badge \{ margin-right: 8px; \}/);
   assert.doesNotMatch(css, /\.navbtn \.nav-badge \{[^}]*right:\s*6px/);
-  assert.match(js, /data-stage="leads"[\s\S]*?<span class="nav-ico">' \+ uiLib\.icon\(item\[2\]\) \+ \(leadsOnIcon \? leadsBadge : ''\)/);
+  assert.match(js, /data-stage="leads"[\s\S]*?<span class="nav-ico">' \+ uiLib\.icon\(item\.icon\) \+ \(onIcon \? count : ''\)/);
+  assert.match(js, /\(onIcon \? '' : count\) \+ '<\/button>'/);
 });
 
 test('#leads opens the pipeline on the leads bucket', () => {
