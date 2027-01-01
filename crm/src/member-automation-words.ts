@@ -408,6 +408,36 @@ export function samplesOf(def: MessageDef, school: FirstClassSchool, facts: { pr
 /** Days the owner already approved for the gear group. Send days moved later; the hash stays. */
 const GEAR_MARK_DAY: Record<string, number> = { gear1: 1, gear2: 11, gear3: 21 };
 
+/** Confirmation after a flex or monthly cancel from the public form. No phone number and no tel link. */
+export function cancelConfirmEmail(input: {
+  parent?: string;
+  student: string;
+  school: string;
+  lastDay: string;
+}): { subject: string; text: string } {
+  const pretty = new Date(input.lastDay + 'T12:00:00Z').toLocaleDateString('en-US', {
+    timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric',
+  });
+  const student = input.student.trim() || 'Your student';
+  const school = input.school.trim() || 'LVLUP';
+  return {
+    subject: `${student}'s membership is cancelled`,
+    text: [
+      input.parent && input.parent.trim() ? `Hi ${input.parent.trim()},` : 'Hi,',
+      '',
+      `${student}'s membership at ${school} is cancelled.`,
+      '',
+      `The membership stays active through ${pretty}. There is no further bill, and unused days are not refunded.`,
+      '',
+      "If you rejoin later, you'll join at the current rate.",
+      '',
+      'Questions? Reply to this email or ask at the front desk.',
+      '',
+      school,
+    ].join('\n'),
+  };
+}
+
 /** Changes when any word of a group changes. A group sends only while the owner has read these exact words. */
 export function wordsMark(group: Group): string {
   const all = MESSAGES.filter(row => row.group === group).flatMap(row => {

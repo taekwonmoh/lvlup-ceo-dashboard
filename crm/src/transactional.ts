@@ -91,7 +91,7 @@ export type Recipient = {
 };
 
 /** Which message this is. `transactional_messages` has the same list. */
-export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school' | 'upgrade_welcome';
+export type TransactionalKind = 'receipt' | 'payment_failed' | 'waiver_request' | 'camp_confirmation' | 'referral_reward' | 'after_school' | 'upgrade_welcome' | 'hold_cancel_confirm';
 
 /**
  * The outcome of one transactional send attempt. Always returned, never thrown.
@@ -729,7 +729,7 @@ const alertKind = (kind: TransactionalKind) => kind as Parameters<typeof reportT
 
 /** The queue's own list is checked by the database, and it has no name for the referral email or the upgrade welcome. */
 function outboundKindFor(kind: TransactionalKind): OutboundKind {
-  return kind === 'referral_reward' || kind === 'upgrade_welcome' ? 'automation' : kind;
+  return kind === 'referral_reward' || kind === 'upgrade_welcome' || kind === 'hold_cancel_confirm' ? 'automation' : kind;
 }
 
 /** Put one message on the wire through the outbound queue, catch any throw. */
@@ -978,6 +978,17 @@ export async function sendUpgradeWelcome(
   return deliver(deps, {
     kind: 'upgrade_welcome', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
     recipient: { email: args.emails[0] ?? null, emails: args.emails }, rendered: { email: { subject: args.subject, text: args.text }, 'sms': null }, channels: ['email'],
+  });
+}
+
+/** Confirmation that a flex or monthly membership was cancelled from the public form. Only by email. */
+export async function sendHoldCancelConfirm(
+  deps: TransactionalDeps,
+  args: { email: string; locationId: string; idempotencyKey: string; subject: string; text: string },
+): Promise<TransactionalOutcome> {
+  return deliver(deps, {
+    kind: 'hold_cancel_confirm', brand: 'lvlup', locationId: args.locationId, invoiceNumber: null, idempotencyKey: args.idempotencyKey,
+    recipient: { email: args.email }, rendered: { email: { subject: args.subject, text: args.text }, sms: null }, channels: ['email'],
   });
 }
 

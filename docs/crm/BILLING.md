@@ -161,7 +161,7 @@ Staff, or an approved request, can set a future cancel date. The schedule can be
 
 Flex and monthly memberships need no notice. `HOLD_CANCEL_NOTICE_DAYS` defaults to 0. Days already spent on hold are recorded and do not add a notice clock. Prepaid and other non-monthly plans keep the date staff already set.
 
-The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. The CRM path stores the request for staff to approve or deny. Approving a cancel creates the schedule above. Approving a hold writes an approved `holds` row for the requested dates, which is what pauses those drafts. A requested or denied row does not.
+The public form still writes Firebase while `HOLD_CANCEL_CRM_ENABLED` is `0`. When the flag is `1`, `POST /v1/public/hold-cancel` is the system of record. The CRM matches the student by school, email, and name. No match, or more than one match, stays in staff review and does not guess. A matched flex or monthly cancel is scheduled through the last day already paid, the next bill is cleared, and the family gets a confirmation email. Prepaid and other non-monthly cancels stay in review. A hold stays pending until a school lead or the owner approves or declines it. Staff see every new request and every auto-processed cancel on Today and on Members → Holds & cancellations, and can undo a cancel while the paid period is still open. A second submit of the same request does not schedule a second cancel.
 
 ## Failures, retries, dunning
 

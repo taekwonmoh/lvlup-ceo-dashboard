@@ -2821,7 +2821,7 @@
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
     if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
-    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
+    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + (view === 'desk' ? holdCancelTodayHtml() : '') + ops;
   }
 
   // Search check-in still pauses here when a required waiver is missing.
@@ -2876,7 +2876,7 @@
       leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : '') + holdCancelTodayHtml(), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, scheduleUrl: shiftOn() ? '' : window.CrmLivePages.scheduleUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -3815,6 +3815,33 @@
       });
     }
     return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+  }
+
+  function holdCancelTodayHtml() {
+    if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
+    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
+      ui.cancelsLoaded = true;
+      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
+      });
+    }
+    return window.CrmScheduledCancel.todayHtml({ esc: esc, queue: ui.cancelQueue || window.CrmScheduledCancel.sampleQueue() });
+  }
+
+  function withdrawCancelRequest(id) {
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST', body: {} }).then(function (res) {
+        if (res.ok) toast('ok', 'The cancel was taken back. The next bill is on again.');
+        else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That cancel was not taken back.');
+        ui.cancelsLoaded = false;
+        render();
+      });
+      return;
+    }
+    var row = (ui.cancelQueue || []).filter(function (item) { return item.id === id; })[0];
+    if (row) { row.status = 'withdrawn'; row.canUndo = false; }
+    toast('ok', 'Preview only. The cancel was taken back on this page.');
+    render();
   }
 
   function decideCancel(id, decision) {
@@ -12902,6 +12929,7 @@
       return;
     }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
+    if (act === 'cancel-withdraw') { withdrawCancelRequest(el.getAttribute('data-id')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
