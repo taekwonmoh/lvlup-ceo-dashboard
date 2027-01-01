@@ -996,10 +996,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
-      ui.cancelsLoaded = false;
-      ui.cancelQueue = null;
-      ui.cancelUpcoming = null;
-      ui.cancelsError = '';
+      // The hold and cancel lists are every school this login can see. A school pick filters them on the page.
+      if (ui.cancelsError) { ui.cancelQueueAsked = false; ui.cancelUpcomingAsked = false; ui.cancelsError = ''; }
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
@@ -3861,20 +3859,29 @@
 
   function cancelsLive() { return uiLib.dataMode() === 'live' && !!uiLib.token(); }
 
-  function loadCancels() {
-    if (!cancelsLive() || ui.cancelsLoaded) return;
-    ui.cancelsLoaded = true;
+  function cancelsInView(rows) {
+    return (rows || []).filter(function (row) { return inView(row.locationId); });
+  }
+
+  function loadCancelQueue() {
+    if (!cancelsLive() || ui.cancelQueueAsked) return;
+    ui.cancelQueueAsked = true;
     ui.cancelsError = '';
-    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
-      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
-      else if (res.ok) ui.cancelUpcoming = [];
-      else ui.cancelsError = 'The cancellation list did not load.';
-      render();
-    });
     uiLib.api('/v1/hold-cancel-requests').then(function (res) {
       if (res.ok && res.body && Array.isArray(res.body.requests)) ui.cancelQueue = res.body.requests;
       else if (res.ok) ui.cancelQueue = [];
       else ui.cancelsError = 'Hold and cancel requests did not load.';
+      render();
+    });
+  }
+
+  function loadCancelUpcoming() {
+    if (!cancelsLive() || ui.cancelUpcomingAsked) return;
+    ui.cancelUpcomingAsked = true;
+    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
+      else if (res.ok) ui.cancelUpcoming = [];
+      else ui.cancelsError = 'The cancellation list did not load.';
       render();
     });
   }
@@ -3884,22 +3891,23 @@
     if (cancelsLive()) {
       if (!ui.cancelUpcoming) ui.cancelUpcoming = [];
       if (!ui.cancelQueue) ui.cancelQueue = [];
-      loadCancels();
+      loadCancelQueue();
+      loadCancelUpcoming();
     } else {
       if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
       if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
     }
     var note = cancelsLive() && ui.cancelsError ? '<p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p>' : '';
-    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: cancelsInView(ui.cancelUpcoming), queue: cancelsInView(ui.cancelQueue) });
   }
 
   function holdCancelTodayHtml() {
     if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
     if (cancelsLive()) {
       if (!ui.cancelQueue) ui.cancelQueue = [];
-      loadCancels();
+      loadCancelQueue();
     }
-    var queue = ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue());
+    var queue = cancelsInView(ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue()));
     var html = window.CrmScheduledCancel.todayHtml({ esc: esc, queue: queue });
     if (cancelsLive() && ui.cancelsError && !html) {
       return '<section class="needs-you" aria-label="Holds and cancellations"><h2>Holds &amp; cancellations</h2><p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p></section>';
@@ -3912,7 +3920,8 @@
       uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST', body: {} }).then(function (res) {
         if (res.ok) toast('ok', 'The cancel was taken back. The next bill is on again.');
         else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That cancel was not taken back.');
-        ui.cancelsLoaded = false;
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
         render();
       });
       return;
@@ -3931,7 +3940,9 @@
         if (res.status === 503) toast('ok', 'The CRM path is off. The form still writes to Firebase. Nothing was saved here.');
         else if (res.ok) toast('ok', (decision === 'approved' ? 'Approved.' : 'Denied.') + ' Nothing was charged.');
         else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That decision was not saved.');
-        ui.cancelsLoaded = false;
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
       });
       return;
     }

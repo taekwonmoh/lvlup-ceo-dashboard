@@ -53,4 +53,6 @@ test('the desk loads the queue on Today and can take a form cancel back', () => 
   assert.match(staff, /cancelsLive\(\) \? \[\] : window\.CrmScheduledCancel\.sampleQueue\(\)/);
   assert.match(staff, /item\.hash === '#cancels' \? 'cancels'/);
   assert.match(staff, /hash === '#cancels'/);
+  assert.match(staff, /loadCancelQueue/);
+  assert.equal(staff.includes("uiLib.api('/v1/scheduled-cancellations')") && staff.slice(staff.indexOf('function holdCancelTodayHtml'), staff.indexOf('function withdrawCancelRequest')).includes('scheduled-cancellations'), false);
 });
