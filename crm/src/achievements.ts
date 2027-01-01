@@ -61,6 +61,24 @@ export const isAchievementPath = (parts: string[]) =>
 // Counting one student
 // ---------------------------------------------------------------------------
 
+/**
+ * The day of each new belt: one for each belt colour, on the first day that colour is on file. The rows of
+ * one colour (a stripe step, Recommended and Decided, a Tigers animal, black belt degrees) are one belt, and
+ * so is the same colour in two programs. The colour a program starts with is not a new belt. A row with no
+ * colour on file, or in a program whose first colour is not on file, is left out: never more than is sure.
+ */
+export function newBeltDays(rows: { colour?: unknown; first_colour?: unknown; day?: unknown }[]): string[] {
+  const first = new Map<string, string>();
+  for (const row of rows || []) {
+    const colour = String(row.colour || '');
+    const start = String(row.first_colour || '');
+    const on = String(row.day || '');
+    if (!colour || !start || colour === start || !on) continue;
+    if (!first.has(colour) || on < first.get(colour)!) first.set(colour, on);
+  }
+  return [...first.values()].sort();
+}
+
 /** Everything on file for one student, in five reads. Each one uses an index on the student. */
 export async function factsOf(db: Sql, member: { id: string; familyId: string | null; startedOn: string | null }, today: string): Promise<Facts> {
   const classes = (await db.query(
@@ -82,16 +100,16 @@ export async function factsOf(db: Sql, member: { id: string; familyId: string | 
       where ic.member_id = $1 and ic.location_id = any($2::text[])`,
     [member.id, LVLUP_SCHOOLS],
   )).rows;
-  // Every belt once, on the first day it is on file. A stripe is not a belt.
+  // Every rank row on file, with its belt colour and the colour its program starts with. A stripe is not a belt.
   const belts = (await db.query(
-    `select r.program_code, r.canonical_id, r.sort_order, min(x.day)::text as day,
-            r.sort_order = (select min(r2.sort_order) from ranks r2 where r2.program_code = r.program_code) as first_belt
+    `select r.canonical_id, lower(btrim(r.belt_color)) as colour, min(x.day)::text as day,
+            (select lower(btrim(f.belt_color)) from ranks f where f.program_code = r.program_code order by f.sort_order, f.id limit 1) as first_colour
        from (select e.rank_id, e.awarded_on as day from member_rank_events e where e.member_id = $1 and e.stripe_name is null
              union all
              select h.rank_id, h.awarded_on from imported_rank_history h where h.member_id = $1 and h.rank_id is not null) x
        join ranks r on r.id = x.rank_id
       where r.program_code = any($2::text[]) and x.day is not null
-      group by r.id, r.program_code, r.canonical_id, r.sort_order`,
+      group by r.id, r.program_code, r.canonical_id, r.belt_color`,
     [member.id, BELT_PROGRAMS],
   )).rows;
   // A sign-up that was not cancelled, for an event that is over. Belt tests are not events here.
@@ -113,7 +131,7 @@ export async function factsOf(db: Sql, member: { id: string; familyId: string | 
   const black = belts.filter(row => /\.bb\d+$/.test(String(row.canonical_id || ''))).map(row => String(row.day)).sort()[0] || null;
   return {
     classes: classes.map(row => ({ on: row.day, sessionId: row.session_id })),
-    promotions: belts.filter(row => row.first_belt !== true).map(row => row.day),
+    promotions: newBeltDays(belts),
     blackBeltOn: black,
     tournaments: events.filter(row => row.kind === 'tournament').map(row => row.day),
     events: events.filter(row => row.kind === 'event').map(row => row.day),

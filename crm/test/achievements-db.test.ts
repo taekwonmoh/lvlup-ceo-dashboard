@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
-import { handleAchievements, runAchievements } from '../src/achievements.ts';
+import { factsOf, handleAchievements, newBeltDays, runAchievements } from '../src/achievements.ts';
 import { signToken } from '../src/auth.ts';
 import { FEATURE_KEYS } from '../src/feature-flags.ts';
 import { migrate } from '../src/migrate.ts';
@@ -193,6 +193,37 @@ test('on: a parent sees their own LVLUP students, with badges counted from what 
   assert.ok(body.students.every((row: any) => row.earned.every((badge: any) => badge.reward === null)));
   assert.equal(body.badges.length, 25);
   assert.doesNotMatch(JSON.stringify(body), /Testerson|example\.test/, 'no last name and no email');
+});
+
+test('new belts are belt colours: stripe steps, Recommended and Decided, and Tigers animals are one belt each', async () => {
+  const fam = await family('parent.belts@example.test');
+  const give = async (who: Kid, steps: string[]) => {
+    for (const [i, canonical] of steps.entries()) {
+      await pool.query(`insert into member_rank_events (member_id, rank_id, awarded_on, source) values ($1, $2, $3, 'staff')`,
+        [who.id, await rank(canonical), new Date(Date.UTC(2022, i, 1)).toISOString().slice(0, 10)]);
+    }
+  };
+  const belts = async (who: Kid) => (await factsOf(pool as never, { id: who.id, familyId: who.family, startedOn: null }, '2030-01-01')).promotions;
+  // Six rows in the other program's list, and two new colours: yellow and orange. White is where it starts.
+  const mo = await kid('Mo', fam, 'deforest');
+  await give(mo, ['mpk.white', 'mpk.white_black', 'mpk.yellow', 'mpk.yellow_white', 'mpk.yellow_black', 'mpk.orange']);
+  assert.deepEqual(await belts(mo), ['2022-03-01', '2022-06-01']);
+  // Camo Recommended and Camo Decided are one belt, on the day of the first.
+  const cam = await kid('Cam', fam, 'waunakee');
+  await give(cam, ['songahm.white', 'songahm.orange', 'songahm.yellow', 'songahm.camo_recommended', 'songahm.camo_decided', 'songahm.green_recommended', 'songahm.green_decided']);
+  assert.deepEqual(await belts(cam), ['2022-02-01', '2022-03-01', '2022-04-01', '2022-06-01']);
+  // A Tiger: the animal after a colour is the same belt. Then the same orange again in Taekwondo is not another belt.
+  const ty = await kid('Ty', fam, 'verona');
+  await give(ty, ['tiger.white', 'tiger.ara', 'tiger.orange', 'tiger.baeoh', 'songahm.white', 'songahm.orange']);
+  assert.deepEqual(await belts(ty), ['2022-03-01']);
+  // Every black belt degree is one colour, and a row with no colour on file is never counted.
+  assert.deepEqual(newBeltDays([
+    { colour: '#141414', first_colour: '#f1f5f9', day: '2024-05-01' }, { colour: '#141414', first_colour: '#f1f5f9', day: '2026-05-01' },
+    { colour: null, first_colour: '#f1f5f9', day: '2023-01-01' }, { colour: '#dc2626', first_colour: null, day: '2023-02-01' },
+    { colour: '#f1f5f9', first_colour: '#f1f5f9', day: '2020-01-01' },
+  ]), ['2024-05-01']);
+  await pool.query(`delete from member_rank_events where member_id = any($1::uuid[])`, [[mo.id, cam.id, ty.id]]);
+  await pool.query(`delete from members where id = any($1::uuid[])`, [[mo.id, cam.id, ty.id]]);
 });
 
 test('no family sees another family, and a student who signs in sees only themselves', async () => {
