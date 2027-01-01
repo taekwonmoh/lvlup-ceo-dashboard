@@ -606,7 +606,9 @@ test('the private link shows and changes that booking and nothing else', async (
   await kit.pool.query(`update class_sessions set starts_at = now() - interval '5 minutes' where id = $1`, [a]);
   assert.equal((await mine(link)).json.state, 'over');
   assert.equal((await mine(link, '/cancel')).status, 409);
-  for (const bad of ['', 'x', link.slice(0, -2) + 'aa', link.split('.')[0] + '.', null, 7]) assert.equal((await mine(bad as string)).status, 404, String(bad));
+  // A signature that already ends in aa stays valid if those two letters are written again.
+  const spoiled = link.slice(0, -2) + (link.endsWith('aa') ? 'bb' : 'aa');
+  for (const bad of ['', 'x', spoiled, link.split('.')[0] + '.', null, 7]) assert.equal((await mine(bad as string)).status, 404, String(bad));
 });
 
 test('the waiver: refused while it is sample wording, then signed once for that child', async () => {

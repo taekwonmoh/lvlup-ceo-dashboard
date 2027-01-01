@@ -156,7 +156,9 @@ test('HMAC rescue tokens are purpose-scoped, time-limited, and reject tampering'
   assert.equal(token.includes('@'), false);
   const parsed = readRescueToken(token, SECRET);
   assert.equal(parsed.nonce, nonce);
-  assert.throws(() => readRescueToken(token.slice(0, -2) + 'aa', SECRET), (err: unknown) => err instanceof CrmError);
+  // A signature that already ends in aa stays valid if those two letters are written again.
+  const spoiled = token.slice(0, -2) + (token.endsWith('aa') ? 'bb' : 'aa');
+  assert.throws(() => readRescueToken(spoiled, SECRET), (err: unknown) => err instanceof CrmError);
   assert.throws(() => readRescueToken(token, 'other-secret'), (err: unknown) => err instanceof CrmError);
   const expired = signRescueToken(SECRET, nonce, Math.floor(Date.now() / 1000) - 10);
   assert.throws(() => readRescueToken(expired, SECRET), (err: unknown) => err instanceof CrmError && err.status === 410);
