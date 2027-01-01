@@ -5672,6 +5672,8 @@
 
   function eventEditor() {
     if (!ui.eventEditor) return '';
+    // The roster still opens from a calendar day. The edit form does not, without the switch.
+    if (!can('events') && !ui.eventFocus) return '';
     var types = rules.staffEventTypes();
     var editing = ui.eventEditor !== 'new';
     var preview = rules.decorateEvent({
