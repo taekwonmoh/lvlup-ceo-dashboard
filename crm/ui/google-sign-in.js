@@ -79,12 +79,12 @@
 
   function cardHtml(esc) {
     var note = enabled()
-      ? 'Uses the same Google account as the staff dashboard. Google’s own 2-step is the only extra check.'
-      : 'Google sign-in is off until the owner turns it on. This preview does not contact Google. Google’s own 2-step is the only extra check. This app does not email a code.';
+      ? 'Use the same Google account as the staff dashboard.'
+      : 'Google sign-in is off in this preview. Nothing here contacts Google.';
     return '<div class="card sign-card" id="google-sign-card"><h3>Sign in</h3>' +
       '<p>' + esc(note) + '</p>' +
       '<button type="button" class="big primary" data-act="google-sign-in">Sign in with Google</button>' +
-      '<p class="meta">A person without a staff access row can sign in with Google and still cannot open the desk.</p></div>';
+      '<p class="meta">Only LVLUP staff can open the desk.</p></div>';
   }
 
   function start(done) {

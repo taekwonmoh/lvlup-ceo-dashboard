@@ -72,7 +72,7 @@ test('wired into the staff app behind the switch, in the LVLUP menu only', () =>
   assert.match(staff, /if \(id === 'badges'\) return badgesOn\(\);/);
   assert.match(staff, /function badgesOn\(\) \{ return liveDesk\(\) && liveSignedIn\(\) && !!window\.CrmBadges && window\.CrmBadges\.on\(\); \}/);
   assert.match(staff, /if \(ui\.tab === 'badges' && window\.CrmBadges\) return window\.CrmBadges\.page\(/);
-  assert.match(staff, /'CrmPriceSheet', 'CrmBadges'\]/, 'a shared iPad forgets the last student');
+  assert.match(staff, /'CrmPriceSheet', 'CrmBadges', /, 'a shared iPad forgets the last student');
   assert.doesNotMatch(read('../ui/side.js'), /badges/i, 'not in the Go Ninja menu');
   const index = read('../index.html');
   assert.ok(index.indexOf('ui/badge-art.js') < index.indexOf('ui/achievements.js') && index.indexOf('ui/achievements.js') < index.indexOf('ui/staff.js'));

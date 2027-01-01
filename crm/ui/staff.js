@@ -549,39 +549,52 @@
   if (liveDesk() && window.CrmPartyDesk && (location.hash === '#parties' || window.CrmPartyDesk.pending())) { ui.tab = 'today'; ui.partyScreen = 'list'; }
   else openNinjaHash(location.hash);
   if (shiftDesk() && shiftDesk().owns(location.hash.slice(1))) ui.tab = location.hash.slice(1);
+  if (liveDesk() && location.hash === '#staff') ui.tab = 'staff';
   if (startParams.get('event')) openEventEditor(startParams.get('event'), true);
   if (ui.eventEditor || ui.eventFilter === 'portal' || startParams.get('pane') === 'events') ui.tab = 'events';
 
   var TABS = [
     ['today', 'Today', 'home', 'Today', 'desk'],
-    ['schedule', 'Schedule', 'calendar', 'Schedule', 'desk'],
+    ['schedule', 'Schedule', 'schedule', 'Schedule', 'desk'],
     ['shift', 'My Shift', 'clock', 'Shift', 'desk'],
-    ['pulse', 'Class feedback', 'star', 'Feedback', 'desk'],
+    ['pulse', 'Class feedback', 'pulse', 'Feedback', 'desk'],
     ['people', 'Members', 'users', 'Members', 'people'],
     // Under People, after Members and Leads (the Leads button is drawn right after Members).
-    ['radar', 'Retention Radar', 'star', 'Radar', 'people'],
-    ['family-requests', 'Family requests', 'users', 'Requests', 'people'],
-    ['family-groups', 'Family groups', 'users', 'Families', 'people'],
+    ['radar', 'Retention Radar', 'radar', 'Radar', 'people'],
+    ['family-requests', 'Family requests', 'requests', 'Requests', 'people'],
+    ['family-groups', 'Family groups', 'families', 'Families', 'people'],
     // Only while family referral links are on.
-    ['referrals', 'Referrals', 'users', 'Referrals', 'people'],
-    ['memberships', 'Memberships', 'card', 'Plans', 'people'],
+    ['referrals', 'Referrals', 'referrals', 'Referrals', 'people'],
+    ['memberships', 'Memberships', 'plans', 'Plans', 'people'],
     // Only while the switch price_sheet is on.
-    ['prices', 'Price sheet', 'card', 'Prices', 'people'],
+    ['prices', 'Price sheet', 'tag', 'Prices', 'people'],
     // Only while the switch achievements is on.
     ['badges', 'Badges', 'star', 'Badges', 'people'],
-    ['events', 'Events', 'calendar', 'Events', 'people'],
-    ['private-lessons', 'Private Lessons', 'star', 'Lessons', 'people'],
+    ['events', 'Events', 'events', 'Events', 'people'],
+    ['private-lessons', 'Private Lessons', 'lessons', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
     ['pos', 'Pro Shop', 'bag', 'Shop', 'shop'],
-    ['floor', 'Door desk', 'check', 'Door', 'shop'],
-    ['money', 'Billing', 'chart', 'Billing', 'shop'],
+    ['floor', 'Door desk', 'door', 'Door', 'shop'],
+    ['money', 'Billing', 'billing', 'Billing', 'shop'],
   ].filter(function (tab) { return pageReady('tab', tab[0]) && (tab[0] !== 'memberships' || membershipsDesk()); });
   var BOTTOM = ['today', 'people', 'schedule', 'events'];
-  var RAIL_GROUPS = [
-    ['desk', 'Desk'],
-    ['people', 'People'],
-    ['shop', 'Shop & billing'],
+  /* ---- The menu: a few rows that are always there, and three groups that open ----
+   * One table for the side menu of a computer, both menus of an iPad, and More on a phone. A row is a tab of TABS,
+   * or one of the other ids that menuItem() knows. A row this login may not open is left out, and a group with no
+   * row is not drawn. `shift` and `pulse` are pages of the sample studio only. */
+  var MENU_TOP = ['today', 'schedule', 'inbox', 'staff', 'shift'];
+  var MENU_GROUPS = [
+    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'badges', 'radar', 'waivers']],
+    ['programs', 'Events', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
+    ['money', 'Money', 'card', ['memberships', 'prices', 'pos', 'floor', 'money', 'doing']],
   ];
+  /** Which groups this browser left open. Kept on the device, so it is the same after a reload. */
+  var MENU_KEY = 'lvlupStaffMenuGroups';
+  var menuSaved = (function () {
+    try { var row = JSON.parse(localStorage.getItem(MENU_KEY) || '{}'); return row && typeof row === 'object' && !Array.isArray(row) ? row : {}; } catch (err) { return {}; }
+  })();
+  /** The page the menu is on: its rows, its group, and whether somebody closed that group while on it. */
+  var menuNow = { at: '', group: '', shut: false };
 
   function save() { uiLib.save(store); }
   function toast(tone, text) {
@@ -750,12 +763,35 @@
     return !ui.railCollapsed;
   }
 
-  /** Payroll reads the hours from the dashboard time clock, so the live desk sends staff there. */
-  function clockLink(cls, short) {
-    if (!liveDesk()) return '';
-    if (shiftOn()) return shiftDesk().menu(cls, ui.tab, short);
-    return '<a class="' + cls + '" href="' + esc(window.CrmLivePages.clockUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('clock') + '</span><span>Clock in or out</span></a>' +
-      '<a class="' + cls + '" href="' + esc(window.CrmLivePages.scheduleUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>' + (short ? 'Staff' : 'Staff schedule') + '</span></a>';
+  /* ---- Staff: one row in every menu for the time clock and the staff schedule ----
+   * Payroll reads the hours from the dashboard time clock, so the clock still opens there, in its own tab. While
+   * the CRM's own shift pages are off, the schedule opens the scheduler of the classic dashboard. While they are
+   * on (ui/shift-desk.js), My schedule, Time off, Staff schedule and Hours are the tabs of this page. */
+  function staffWays() {
+    var on = shiftOn();
+    var ways = [{ id: 'clock', title: 'Clock in or out', hint: 'Opens the time clock in a new tab.', icon: 'clock', href: on ? shiftDesk().CLOCK : window.CrmLivePages.clockUrl }];
+    if (!on) return ways.concat([{ id: 'schedule', title: 'Staff schedule', hint: 'Who works when. Opens the staff scheduler in a new tab.', icon: 'calendar', href: window.CrmLivePages.scheduleUrl }]);
+    return ways.concat(shiftDesk().finds().map(function (row) { return { id: row.tab, title: row.title, hint: row.hint + '.', icon: shiftDesk().ICONS[row.tab], tab: row.tab }; }));
+  }
+  /** The row of the menus. `cls` is railbtn or big. `short` is the narrow menu of an iPad: an icon and one word. */
+  function staffRow(cls, short) {
+    var one = menuItem('staff');
+    return one ? menuRowHtml(one, cls === 'big' ? 'big' : short ? 'short' : 'full') : '';
+  }
+  /** The tabs above a shift page, so the clock and the other shift pages are one press away. */
+  function staffTabs() {
+    return '<nav class="staff-ways-tabs" aria-label="Staff">' + staffWays().map(function (way) {
+      if (way.href) return '<a class="chip" href="' + esc(way.href) + '" target="_blank" rel="noopener">' + esc(way.title) + '</a>';
+      var on = ui.tab === way.tab;
+      return '<button type="button" class="chip' + (on ? ' on' : '') + '" data-act="tab" data-tab="' + way.tab + '"' + (on ? ' aria-current="page"' : '') + '>' + esc(way.title) + '</button>';
+    }).join('') + '</nav>';
+  }
+  function staffPage() {
+    return '<h1>Staff</h1><p class="lede">The time clock and the staff schedule.</p><div class="staff-ways">' + staffWays().map(function (way) {
+      var words = '<span class="staff-way-ico">' + uiLib.icon(way.icon) + '</span><span class="staff-way-words"><strong>' + esc(way.title) + '</strong><span>' + esc(way.hint) + '</span></span>';
+      return way.href ? '<a class="staff-way" href="' + esc(way.href) + '" target="_blank" rel="noopener">' + words + '</a>'
+        : '<button type="button" class="staff-way" data-act="tab" data-tab="' + way.tab + '">' + words + '</button>';
+    }).join('') + '</div>';
   }
 
   /** Find's row for the scheduler of the classic dashboard, while the CRM's own shift pages are off. */
@@ -763,58 +799,111 @@
     return liveDesk() && !shiftOn() ? [{ kind: 'staffsched', title: 'Staff schedule', hint: 'Opens the staff scheduler', words: 'shifts work hours time off' }] : [];
   }
 
+  /** One row of the menu, or null when this login does not have it. `more`: only in More on a phone, as before. */
+  function menuItem(id) {
+    if (id === 'staff') {
+      if (!liveDesk()) return null;
+      return { id: id, title: 'Staff', short: 'Staff', icon: 'clock', attrs: ' data-act="tab" data-tab="staff"', on: ui.tab === 'staff' || (!!shiftDesk() && shiftDesk().owns(ui.tab)) };
+    }
+    if (id === 'leads') {
+      askPipelineCount();
+      return { id: id, title: 'Leads', short: 'Leads', icon: 'leads', attrs: ' data-act="member-stage" data-stage="leads"', count: pipelineCounts().leads,
+        on: ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads' };
+    }
+    if (id === 'legacy') {
+      if (!pageReady('people', 'legacy')) return null;
+      return { id: id, more: true, title: 'Legacy roster', short: 'Legacy', icon: 'star', attrs: ' data-act="people-view" data-view="legacy"', on: ui.tab === 'people' && ui.peopleView === 'legacy' };
+    }
+    if (id === 'waivers') return { id: id, more: true, title: liveDesk() ? 'Waivers' : 'Waiver rules', short: 'Waivers', icon: 'check', attrs: ' data-act="tab" data-tab="waivers"', on: ui.tab === 'waivers' };
+    if (id === 'parties') {
+      if (!partyMenu('railbtn')) return null;
+      return { id: id, title: 'Go Ninja Parties', short: 'Parties', icon: 'cake', attrs: ' data-act="party-list"', on: !!ui.partyScreen && ui.tab === 'today' };
+    }
+    if (id === 'doing') {
+      if (!seesDoing()) return null;
+      return { id: id, title: 'How we are doing', short: 'Numbers', icon: 'chart', attrs: ' data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing"', on: ui.tab === 'money' && moneyViewNow() === 'doing' };
+    }
+    var tab = myTabs().filter(function (row) { return row[0] === id; })[0];
+    if (!tab) return null;
+    var title = id === 'schedule' ? 'Class schedule' : id === 'events' ? 'LVLUP Events' : tab[1];
+    var short = tab[3];
+    if (id === 'floor') {
+      var floorHash = String(location.hash || '');
+      if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) { title = 'Card rescue'; short = 'Rescue'; }
+      else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) { title = 'Payments to fix'; short = 'To fix'; }
+    }
+    return {
+      id: id, title: title, short: short, icon: tab[2], attrs: ' data-act="tab" data-tab="' + id + '"',
+      on: ui.tab === id && !(ui.partyScreen && id === 'today' && partyMenu('railbtn')),
+      count: id === 'family-requests' ? window.CrmFamilyRequests.count() : id === 'inbox' && center() ? center().badge(ui) : 0,
+    };
+  }
+  /** `mode`: full is a wide side-menu row, short the narrow strip of an iPad, big a row of More on a phone.
+   * A wide row keeps its icon clear and has the count on the right. The narrow strip has the count on the icon. */
+  function menuRowHtml(item, mode, inGroup) {
+    var count = countBadge(item.count);
+    var here = item.on ? ' aria-current="page"' : '';
+    if (mode === 'big') return '<button type="button" class="big' + (inGroup ? ' menu-in' : '') + (item.on ? ' primary' : '') + '"' + item.attrs + here + '>' + esc(item.title) + count + '</button>';
+    var onIcon = mode === 'short';
+    return '<button type="button" class="railbtn' + (inGroup ? ' rail-in' : '') + (item.on ? ' on' : '') + '"' + item.attrs + here + '>' +
+      '<span class="nav-ico">' + uiLib.icon(item.icon) + (onIcon ? count : '') + '</span><span>' + esc(onIcon ? item.short : item.title) + '</span>' + (onIcon ? '' : count) + '</button>';
+  }
+  function menuRows(ids, mode) {
+    return ids.map(menuItem).filter(function (item) { return item && (mode === 'big' || !item.more); });
+  }
+  /** Before the menus are drawn: a new page opens its own group again, also one that was closed on the last page. */
+  function menuSettle() {
+    var at = '';
+    var group = '';
+    MENU_GROUPS.forEach(function (row) {
+      menuRows(row[3], 'big').forEach(function (item) { if (item.on) { at += item.id + ' '; group = group || row[0]; } });
+    });
+    if (at !== menuNow.at) menuNow = { at: at, group: group, shut: false };
+  }
+  function menuGroupOpen(id) { return id === menuNow.group ? !menuNow.shut : menuSaved[id] === true; }
+  function menuGroupToggle(id) {
+    var open = menuGroupOpen(id);
+    if (id === menuNow.group) menuNow.shut = open;
+    menuSaved[id] = !open;
+    try { localStorage.setItem(MENU_KEY, JSON.stringify(menuSaved)); } catch (err) { /* private mode */ }
+  }
+  /** A group: its heading, and its rows while it is open. Closed, the heading carries the sum of the counts inside. */
+  function menuGroupHtml(row, mode) {
+    var items = menuRows(row[3], mode);
+    if (!items.length) return '';
+    var open = menuGroupOpen(row[0]);
+    var sum = countBadge(open ? 0 : items.reduce(function (n, item) { return n + (Number(item.count) || 0); }, 0));
+    var holds = !open && items.some(function (item) { return item.on; });
+    var where = mode === 'big' ? 'more' : 'rail';
+    var id = 'menu-' + where + '-' + row[0];
+    var attrs = ' id="' + id + '" data-act="menu-group" data-group="' + row[0] + '" aria-expanded="' + open + '"' + (open ? ' aria-controls="' + id + '-rows"' : '');
+    var arrow = '<svg class="ico menu-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+    var onIcon = mode === 'short';
+    var head = mode === 'big'
+      ? '<button type="button" class="big menu-group' + (holds ? ' has-on' : '') + '"' + attrs + '><span>' + esc(row[1]) + '</span>' + sum + arrow + '</button>'
+      : '<button type="button" class="railbtn rail-group' + (holds ? ' has-on' : '') + '"' + attrs + '><span class="nav-ico">' + uiLib.icon(row[2]) + (onIcon ? sum : '') + '</span><span>' + esc(row[1]) + '</span>' + (onIcon ? '' : sum) + arrow + '</button>';
+    if (!open) return head;
+    return head + '<div class="' + (mode === 'big' ? 'menu-rows' : 'rail-rows') + '" id="' + id + '-rows" role="group" aria-label="' + esc(row[1]) + '">' +
+      items.map(function (item) { return menuRowHtml(item, mode, true); }).join('') + '</div>';
+  }
+  /** The whole menu. `skip`: rows that are already somewhere else on the screen (the bar at the bottom of a phone). */
+  function menuHtml(mode, skip) {
+    menuSettle();
+    return menuRows(MENU_TOP, mode).filter(function (item) { return !skip || skip.indexOf(item.id) < 0; }).map(function (item) { return menuRowHtml(item, mode); }).join('') +
+      MENU_GROUPS.map(function (row) { return menuGroupHtml(row, mode); }).join('');
+  }
+
   function railNav() {
     var own = sideMenu('rail');
     if (own != null) return own;
-    return RAIL_GROUPS.map(function (group) {
-      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0]; });
-      return '<p class="rail-label">' + esc(group[1]) + '</p>' +
-        tabs.map(function (tab) {
-          var btn = tabButton(tab, 'full', true);
-          if (tab[0] === 'people') btn += leadsRailButton();
-          if (tab[0] === 'events') btn += partyMenu('railbtn');
-          if (tab[0] === 'money') btn += doingRailButton();
-          return btn;
-        }).join('') + (group[0] === 'desk' ? clockLink('railbtn') : '');
-    }).join('');
+    return menuHtml('full');
   }
 
+  /** An iPad held upright has a narrow strip of icons until it is opened wide. The rows and groups are the same. */
   function ipadRailNav() {
     var own = sideMenu('ipad');
     if (own != null) return own;
-    var primary = [
-      ['today', 'Today', 'home'],
-      ['schedule', 'Schedule', 'calendar'],
-      ['people', 'Members', 'users'],
-      ['leads', 'Leads', 'star'],
-      ['radar', 'Retention Radar', 'star'],
-      ['family-requests', 'Family requests', 'users'],
-      ['family-groups', 'Family groups', 'users'],
-      ['referrals', 'Referrals', 'users'],
-      ['memberships', 'Memberships', 'card'],
-      ['prices', 'Price sheet', 'card'],
-      ['badges', 'Badges', 'star'],
-      ['events', 'Events', 'calendar'],
-      ['private-lessons', 'Private Lessons', 'star'],
-      ['inbox', 'Messages', 'message'],
-      ['pos', 'Pro Shop', 'bag']
-    ];
-    var html = primary.map(function (item) {
-      if (item[0] === 'leads') {
-        var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-        var leadsBadge = countBadge(pipelineCounts().leads);
-        var leadsOnIcon = !railIsExpanded();
-        return '<button type="button" class="railbtn' + (leadsOn ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (leadsOn ? ' aria-current="page"' : '') + '>' +
-          '<span class="nav-ico">' + uiLib.icon(item[2]) + (leadsOnIcon ? leadsBadge : '') + '</span><span>Leads</span>' + (leadsOnIcon ? '' : leadsBadge) + '</button>';
-      }
-      var tab = myTabs().filter(function (row) { return row[0] === item[0]; })[0];
-      return (tab ? tabButton(tab, railIsExpanded() ? 'full' : 'short', true) : '') + (item[0] === 'events' ? partyMenu('railbtn') : '');
-    }).join('');
-    if (!railIsExpanded()) return html + (shiftOn() ? shiftDesk().menu('railbtn', ui.tab, true) : '');
-    var extra = myTabs().filter(function (tab) {
-      return ['today', 'schedule', 'people', 'radar', 'referrals', 'family-requests', 'family-groups', 'memberships', 'prices', 'badges', 'events', 'private-lessons', 'inbox', 'pos'].indexOf(tab[0]) < 0;
-    }).map(function (tab) { return tabButton(tab, 'full') + (tab[0] === 'money' ? doingRailButton() : ''); }).join('');
-    return html + '<p class="rail-label">More</p>' + extra + leadsRailButton() + clockLink('railbtn');
+    return menuHtml(railIsExpanded() ? 'full' : 'short');
   }
 
   function railToggle() {
@@ -912,6 +1001,8 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      // The hold and cancel lists are every school this login can see. A school pick filters them on the page.
+      if (ui.cancelsError) { ui.cancelQueueAsked = false; ui.cancelUpcomingAsked = false; ui.cancelsError = ''; }
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
@@ -959,7 +1050,7 @@
       '.ipad-split-detail': ui.tab === 'schedule' ? ui.classOpen : ui.drawer || ui.leadOpen, '.ipad-split-master': [ui.tab, ui.peopleView, ui.pipelineBucket].join(' '),
       '.tx-refund .panel': window.CrmTransactions && window.CrmTransactions.at ? window.CrmTransactions.at() : '',
       '.cmd-list': 'find ' + (ui.cmdQuery || ''), '.roster-hits': ui.rosterFind && ui.rosterFind.hits };
-    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel'] : []).map(function (sel) {
+    var keepPanels = Object.keys(panelOf).concat(ui.holdScroll ? ['.mp-sheet .panel', '.sp-sheet .panel', '.rail', '.more-sheet .panel'] : []).map(function (sel) {
       var panel = panelOf[sel] === (ui.panelOf || {})[sel] ? document.querySelector(sel) : null;
       return [sel, panel ? panel.scrollTop : -1];
     });
@@ -1507,6 +1598,8 @@
       growthCells: growthCells(),
       inView: inView,
       sideSchools: sideNow() === 'both' ? null : previewSchools().map(function (row) { return row.id; }).filter(function (id) { return window.CrmSide.holds(id); }),
+      beltFrame: beltFrame,
+      degreeBars: degreeBarsHtml,
     };
   }
 
@@ -1612,7 +1705,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmBadges'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmBadges', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) { clearParties(); if (shiftDesk()) shiftDesk().reset(); ui.actorRole = ''; }
@@ -1638,7 +1731,7 @@
   function partyMenu(cls) {
     if (!partyDesk() || !partyDesk().mine(partyCtx()) || sideNow() === 'lvlup') return '';
     var on = !!ui.partyScreen && ui.tab === 'today';
-    return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('calendar') + '</span><span>Parties</span>' : 'Parties') + '</button>';
+    return '<button type="button" class="' + cls + (on ? (cls === 'big' ? ' primary' : ' on') : '') + '" data-act="party-list"' + (on ? ' aria-current="page"' : '') + '>' + (cls === 'railbtn' ? '<span class="nav-ico">' + uiLib.icon('cake') + '</span><span>Parties</span>' : 'Parties') + '</button>';
   }
 
   /* ---- My schedule, Time off, Staff schedule and Hours (ui/shift-desk.js), behind the switch `staff_schedule`.
@@ -1666,7 +1759,7 @@
     var sides = ui.center && ui.center.sides;
     return {
       ui: ui, esc: esc, icon: uiLib.icon, can: can, allowed: tabAllowed, ready: function (id) { return pageReady('tab', id); }, wide: railIsExpanded(),
-      settingsOn: canOpenSettings(), partiesOn: !!partyDesk() && partyDesk().mine(partyCtx()), clock: clockLink, badge: countBadge, classic: classicDashLink().replace('class="classic-dash"', 'class="big"'),
+      settingsOn: canOpenSettings(), partiesOn: !!partyDesk() && partyDesk().mine(partyCtx()), clock: staffRow, badge: countBadge, classic: classicDashLink().replace('class="classic-dash"', 'class="big"'),
       unread: center() ? center().badge(ui) : 0, unreadOf: function (side) { return sides ? Number(sides[side]) || 0 : 0; },
       render: function () { ui.holdScroll = true; render(); },
     };
@@ -1815,6 +1908,16 @@
   }
   if (window.CrmReferrals) window.CrmReferrals.start(referralCtx);
 
+  /* ---- My lessons (ui/my-lessons.js), behind the switch `private_lessons_online`. While it is off nothing is drawn. ---- */
+  function myLessonsCtx() {
+    return {
+      esc: esc, api: uiLib.api, live: liveDesk() && liveSignedIn(),
+      render: function () { ui.holdScroll = true; render(); },
+      schoolName: function (id) { return id ? uiLib.school(id).name : ''; },
+    };
+  }
+  function myLessonsPanel() { return window.CrmMyLessons && window.CrmMyLessons.on() ? window.CrmMyLessons.panel(myLessonsCtx()) : ''; }
+
   /* ---- The price sheet (ui/price-sheet.js), behind the switch `price_sheet`. While it is off it is in no menu. ---- */
   function priceSheetOn() { return liveDesk() && liveSignedIn() && !!window.CrmPriceSheet && window.CrmPriceSheet.on(); }
   /* ---- Badges (ui/achievements.js), behind the switch `achievements`. While it is off it is in no menu. LVLUP only. ---- */
@@ -1891,7 +1994,8 @@
     if (ui.waiverScreen && liveDesk()) return window.CrmWaiversLive.screen(staffWaiverCtx());
     if (ui.waiverScreen && window.CrmWaivers) return staffWaiverScreen();
     if (!tabAllowed(ui.tab)) return noAccessHtml(ui.tab);
-    if (shiftDesk() && shiftDesk().owns(ui.tab)) return shiftDesk().html(ui.tab);
+    if (shiftDesk() && shiftDesk().owns(ui.tab)) return staffTabs() + shiftDesk().html(ui.tab);
+    if (ui.tab === 'staff' && liveDesk()) return staffPage();
     if (ui.tab === 'waivers' && liveDesk()) return window.CrmWaiversLive.staffPage(staffWaiverCtx());
     if (ui.tab === 'waivers' && window.CrmWaivers) return window.CrmWaivers.staffPage(staffWaiverCtx());
     if (ui.partyScreen && ui.tab === 'today') return partyScreen();
@@ -2080,7 +2184,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'badges' || ui.tab === 'private-lessons' || (shiftDesk() && shiftDesk().owns(ui.tab));
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'badges' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -2089,22 +2193,10 @@
   function moreSheet() {
     if (!ui.moreOpen) return '';
     if (sideNow() === 'goninja') return window.CrmSide.moreHtml(sideCtx());
-    var body = RAIL_GROUPS.map(function (group) {
-      var tabs = myTabs().filter(function (tab) { return tab[4] === group[0] && BOTTOM.indexOf(tab[0]) < 0; });
-      if (!tabs.length) return '';
-      return '<p class="rail-label">' + esc(group[1]) + '</p>' + tabs.map(function (tab) {
-        return '<button type="button" class="big' + (ui.tab === tab[0] ? ' primary' : '') + '" data-act="tab" data-tab="' + tab[0] + '">' + esc(tab[1]) + (tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '') + '</button>';
-      }).join('');
-    }).join('');
-    var leadsOn = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
+    // Today and the class schedule are in the bar at the bottom. Every other row and group is here, as in the side menu.
     return '<div class="sheet more-sheet"><button type="button" class="sheet-back" data-act="more-off" aria-label="Close"></button><div class="panel" role="dialog" aria-label="More"><h2>More</h2><p class="lede">' + (liveDesk() ? (can('pos') && can('billing') && can('messaging') ? 'Sell something, check a failed card, or send a message.' : 'Every other page.') : 'Clock in, sell something, check a failed card, or send a message.') + '</p>' +
-      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') + clockLink('big') +
-      '<p class="rail-label">Members</p>' +
-      '<button type="button" class="big' + (leadsOn ? ' primary' : '') + '" data-act="member-stage" data-stage="leads">Leads' + countBadge(pipelineCounts().leads) + '</button>' +
-      (pageReady('people', 'legacy') ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'legacy' ? ' primary' : '') + '" data-act="people-view" data-view="legacy">Legacy roster</button>' : '') +
-      partyMenu('big') + body +
-      (seesDoing() ? '<button type="button" class="big" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing">How we are doing</button>' : '') +
-      '<button type="button" class="big' + (ui.tab === 'waivers' ? ' primary' : '') + '" data-act="tab" data-tab="waivers">' + (liveDesk() ? 'Waivers' : 'Waiver rules') + '</button>' +
+      (liveDesk() && can('messaging') ? '<button type="button" class="big" data-act="compose-open">New message</button>' : '') +
+      menuHtml('big', ['today', 'schedule']) +
       (liveDesk() && canOpenSettings() ? '<button type="button" class="big' + (ui.tab === 'people' && ui.peopleView === 'settings' ? ' primary' : '') + '" data-act="people-view" data-view="settings">Settings</button>' : '') +
       (liveDesk() ? classicDashLink().replace('class="classic-dash"', 'class="big"') : '') + '</div></div>';
   }
@@ -2365,7 +2457,7 @@
     ui.tab = item.tab || 'today';
     ui.gnOpen = '';
     if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
-    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
+    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : item.hash === '#cancels' ? 'cancels' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
@@ -2821,7 +2913,7 @@
     if (ui.signOpen && window.CrmGoogleSignIn) signTop = window.CrmGoogleSignIn.cardHtml(esc);
     // The live desk has its own Enroll button. Gift cards finish on practice pages, so they are not offered.
     if (liveDesk()) return signTop + homeGreeting() + liveToday(pulse, under);
-    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + ops;
+    return signTop + homeGreeting() + enrollCta + pulse + (view === 'desk' ? checkinWaiverHold() : '') + todaySwitch(view) + (view === 'desk' ? holdCancelTodayHtml() : '') + ops;
   }
 
   // Search check-in still pauses here when a required waiver is missing.
@@ -2863,7 +2955,7 @@
   /** Live Today. A login that sees the company's money gets Vital Stats first. Everyone else gets the class
    * that is on now or next, open with its list. */
   function liveToday(pulse, strip) {
-    if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use the same Google account as the staff dashboard.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
+    if (!liveSignedIn()) return '<div class="card sign-card"><h3>Sign in to start</h3><p>Use your staff Google account.</p><button type="button" class="big primary" data-act="sign-open">Sign in</button></div>';
     var note = ui.liveNote ? uiLib.liveNote(ui.liveNote) : '';
     // Which of the two pages this is comes with the login. Until then nothing is drawn that would trade places.
     if (!ui.deskAnswered) return note + '<p class="quiet" role="status">Loading today…</p>' + uiLib.signCard('staff');
@@ -2876,7 +2968,7 @@
       leads: pipelineCounts().leads, leadsKnown: pipelineCountsKnown(), classCount: ui.liveSessions ? liveClassCount() : null,
       scope: store.schoolScope || 'all', school: uiLib.school, time: rules.prettyTime,
       sessions: ui.liveSessions, sessionsError: ui.liveSessionsError, classes: liveClassesToday(),
-      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : ''), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
+      firstToday: window.CrmFirstClass ? window.CrmFirstClass.todayHtml(firstCtx()) : '', firstTasks: (window.CrmFirstClass ? window.CrmFirstClass.tasksHtml(firstCtx()) : '') + (window.CrmWebAsks ? window.CrmWebAsks.todayHtml(webCtx()) : '') + holdCancelTodayHtml(), autoTasks: window.CrmMemberAutomations && sideNow() !== 'goninja' ? window.CrmMemberAutomations.tasksHtml(firstCtx()) : '', firstBook: !!window.CrmFirstClass && window.CrmFirstClass.canBook(),
       clockUrl: window.CrmLivePages.clockUrl, scheduleUrl: shiftOn() ? '' : window.CrmLivePages.scheduleUrl, canSell: can('pos'), mayCash: mayCash(), canBill: can('billing'), canEnroll: !ui.actorCoach,
       numbersFirst: ui.canFinance === true, now: clockNow(), earlierOpen: ui.homeEarlier === true, canceledOpen: ui.homeCanceled === true, list: homeList, counts: homeCounts, pick: ui.homeClass || '',
       ahead: ui.actorLead ? window.CrmCheckIn.aheadHtml(esc, uiLib.school, store.schoolScope || 'all') : '',
@@ -3183,6 +3275,13 @@
     if (row && row.avatarUrl) return '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">';
     return '<span class="face">' + esc(String((row && row.first) || '?').slice(0, 1)) + '</span>';
   }
+  /** Photo frames follow the belt. A black belt is black, never gold. */
+  function beltFrames() { return window.CrmBeltFrame; }
+  function beltFrame(row) { return beltFrames() ? beltFrames().beltFrame(row) : 'belt-gold'; }
+  function degreeBarsHtml(row) { return beltFrames() ? beltFrames().degreeBarsHtml(row) : ''; }
+  function avatarHtml(row) {
+    return '<span class="avatar ' + beltFrame(row) + '">' + faceHtml(row) + degreeBarsHtml(row) + '</span>';
+  }
 
   function photoRows() {
     return (data.memberPhotos || []).map(function (row) {
@@ -3272,15 +3371,6 @@
     if (num <= 0) return '';
     var label = num > 99 ? '99+' : String(num);
     return '<span class="nav-badge">' + label + '</span>';
-  }
-  function leadsRailButton() {
-    var on = ui.tab === 'people' && ui.peopleView === 'pipeline' && (ui.pipelineBucket || 'leads') === 'leads';
-    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="member-stage" data-stage="leads"' + (on ? ' aria-current="page"' : '') + '><span>Leads</span>' + countBadge(pipelineCounts().leads) + '</button>';
-  }
-  function doingRailButton() {
-    if (!seesDoing()) return '';
-    var on = ui.tab === 'money' && moneyViewNow() === 'doing';
-    return '<button type="button" class="railbtn rail-sub' + (on ? ' on' : '') + '" data-act="cmd-go" data-kind="page" data-tab="money" data-hash="#doing" data-money="doing"' + (on ? ' aria-current="page"' : '') + '><span>How we are doing</span></button>';
   }
   function askPipelineCount() {
     if (uiLib.dataMode() !== 'live' || !uiLib.token() || ui.pipelineLive || ui.pipelineCountAsked || sideAsks()) return;
@@ -3413,14 +3503,14 @@
       ? 'Trials and new families. Tap the bubble for a draft. Nothing is sent.'
       : liveDesk() ? 'Search, then tap a name. The bubble writes them a text.' : 'Search, then tap a name. The bubble drafts a note without leaving the list.';
     return head + memberStageSwitch() + '<h1>' + title + '</h1><p class="lede">' + lede + '</p>' +
-      '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.query) + '"></label>' +
+      '<label>Search<input id="people-q" placeholder="' + (liveDesk() ? 'Search members' : 'Search sample members') + '" value="' + esc(ui.query) + '"></label>' +
       '<div class="chips">' +
       chip('all', 'All') + chip('active', 'Active') + (sideNow() === 'goninja' ? '' : chip('hold', 'Hold')) + (sideNow() === 'goninja' ? chip('cancelled', 'Left') : chip('cancelled', 'Canceled')) + chip('expired', 'Expired Card') + chip('trial', liveDesk() ? 'Trial' : 'Tag · Trial') + (liveDesk() ? '' : chip('alex', 'Sold by Alex')) +
       '</div><div class="stack">' + (rosterStatus || (rows.length ? rows.map(function (row) {
         var statusBit = (row.status === 'hold' || row.status === 'cancelled' || row.status === 'canceled') ? (' · ' + row.status) : '';
         var meta = esc((liveDesk() && row.status === 'trial' ? [row.belt === 'Member' ? '' : row.belt, 'Trial'] : [row.belt, row.tag]).filter(Boolean).join(' · ') + (liveDesk() ? '' : statusBit) + ' · ' + uiLib.school(row.school).name);
         if (studio) return studio.line(studioCtx(), row, 'open', meta, view === 'members' ? viewAsButton(row) : '');
-        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '"><span class="avatar belt-gold">' + faceHtml(row) + '</span><span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
+        return '<button type="button" class="rowbtn roster-row" data-act="open" data-id="' + esc(row.id) + '">' + avatarHtml(row) + '<span><strong>' + esc(row.first + ' ' + row.last) + '</strong><span class="meta">' + meta + '</span></span></button>';
       }).join('') : nobodyHere())) + '</div>';
   }
 
@@ -3776,20 +3866,79 @@
     return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
+  function cancelsLive() { return uiLib.dataMode() === 'live' && !!uiLib.token(); }
+
+  function cancelsInView(rows) {
+    return (rows || []).filter(function (row) { return inView(row.locationId); });
+  }
+
+  function loadCancelQueue() {
+    if (!cancelsLive() || ui.cancelQueueAsked) return;
+    ui.cancelQueueAsked = true;
+    ui.cancelsError = '';
+    uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.requests)) ui.cancelQueue = res.body.requests;
+      else if (res.ok) ui.cancelQueue = [];
+      else ui.cancelsError = 'Hold and cancel requests did not load.';
+      render();
+    });
+  }
+
+  function loadCancelUpcoming() {
+    if (!cancelsLive() || ui.cancelUpcomingAsked) return;
+    ui.cancelUpcomingAsked = true;
+    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
+      else if (res.ok) ui.cancelUpcoming = [];
+      else ui.cancelsError = 'The cancellation list did not load.';
+      render();
+    });
+  }
+
   function cancelsPage() {
     if (!window.CrmScheduledCancel) return '';
-    if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
-    if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
-      ui.cancelsLoaded = true;
-      uiLib.api('/v1/scheduled-cancellations').then(function (res) {
-        if (res.ok && res.body && res.body.cancellations) { ui.cancelUpcoming = res.body.cancellations; render(); }
-      });
-      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
-        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
-      });
+    if (cancelsLive()) {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = [];
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+      loadCancelUpcoming();
+    } else {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
+      if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
     }
-    return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+    var note = cancelsLive() && ui.cancelsError ? '<p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p>' : '';
+    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: cancelsInView(ui.cancelUpcoming), queue: cancelsInView(ui.cancelQueue) });
+  }
+
+  function holdCancelTodayHtml() {
+    if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
+    if (cancelsLive()) {
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancelQueue();
+    }
+    var queue = cancelsInView(ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue()));
+    var html = window.CrmScheduledCancel.todayHtml({ esc: esc, queue: queue });
+    if (cancelsLive() && ui.cancelsError && !html) {
+      return '<section class="needs-you" aria-label="Holds and cancellations"><h2>Holds &amp; cancellations</h2><p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p></section>';
+    }
+    return html;
+  }
+
+  function withdrawCancelRequest(id) {
+    if (uiLib.dataMode() === 'live' && uiLib.token()) {
+      uiLib.api('/v1/hold-cancel-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST', body: {} }).then(function (res) {
+        if (res.ok) toast('ok', 'The cancel was taken back. The next bill is on again.');
+        else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That cancel was not taken back.');
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
+      });
+      return;
+    }
+    var row = (ui.cancelQueue || []).filter(function (item) { return item.id === id; })[0];
+    if (row) { row.status = 'withdrawn'; row.canUndo = false; }
+    toast('ok', 'Preview only. The cancel was taken back on this page.');
+    render();
   }
 
   function decideCancel(id, decision) {
@@ -3800,7 +3949,9 @@
         if (res.status === 503) toast('ok', 'The CRM path is off. The form still writes to Firebase. Nothing was saved here.');
         else if (res.ok) toast('ok', (decision === 'approved' ? 'Approved.' : 'Denied.') + ' Nothing was charged.');
         else toast('bad', (res.body && res.body.error && res.body.error.message) || 'That decision was not saved.');
-        ui.cancelsLoaded = false;
+        ui.cancelQueueAsked = false;
+        ui.cancelUpcomingAsked = false;
+        render();
       });
       return;
     }
@@ -5151,13 +5302,13 @@
   function memberTopCtx() {
     return {
       ui: ui, esc: esc, api: uiLib.api, render: render, money: uiLib.money, when: histWhen, school: uiLib.school, can: can,
-      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, openMember: openMember,
+      maySee: maySeeSchool, checkIn: checkInCtx(), face: faceHtml, beltFrame: beltFrame, degreeBars: degreeBarsHtml, openMember: openMember,
       openChat: center() ? function (el) { openMessagesHub('family'); center().handle('mc-open', el, centerCtx()); } : null,
     };
   }
   function memberTopWho(who, desk) {
     var row = ((desk && desk.family && desk.family.members) || []).filter(function (kid) { return kid.id === who.id; })[0];
-    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status });
+    return Object.assign({}, who, { name: row ? (row.firstName + ' ' + row.lastName).trim() : memberNameParts(who).name, status: (row && row.status) || who.status, belt: (desk && desk.profile && desk.profile.rank) || who.belt, rankName: (desk && desk.profile && desk.profile.rank) || who.rankName, beltRank: who.beltRank, rankKey: who.rankKey });
   }
 
   /** Hold, cancel, and coming back, as small links under the membership. The form asks first, and nothing is saved until its own button.
@@ -5211,7 +5362,7 @@
     })();
     return '<div class="sheet-pin"><div class="pin-note">Pinned note · ' + esc(banner) + '</div>' +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
-      '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
+      '<div class="who-head">' + avatarHtml(who) + '<div><h1>' + esc(who.first + ' ' + who.last) + '</h1>' + registrationBadgeHtml(who) + '<p class="lede">' + esc((who.programLabel || who.program) + ' · ' + uiLib.school(who.school).name) + '</p>' + (who.role === 'parent' ? '' : viewAsButton(who, true)) + '</div></div>' +
       memberComposeActions(who) +
       (window.CrmMemberInfo ? window.CrmMemberInfo.html(esc, who, desk, ui) : '') +
       notesSection(who) +
@@ -5248,7 +5399,7 @@
     var rank = [who.belt === 'Member' ? '' : who.belt, who.legacyLevel, who.collarLevel].filter(Boolean).join(' · ');
     var down = ui.memberDeskError && !desk;
     var top = window.CrmMemberTop && who.role !== 'parent' && !ninja ? window.CrmMemberTop : null;
-    var oldHead = '<div class="who-head"><span class="avatar belt-gold">' + faceHtml(who) + '</span><div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
+    var oldHead = '<div class="who-head">' + avatarHtml(shown) + '<div><h1>' + esc(shown.name) + '</h1><p class="lede">' + esc([who.programLabel || who.program, uiLib.school(who.school).name].filter(Boolean).join(' · ') + statusBit(desk && desk.profile && desk.profile.status === 'hold' ? 'hold' : status)) + '</p></div></div>' +
       '<div class="profile-bar">' + (who.school && !ninja ? window.CrmCheckIn.buttonHtml(esc, { id: who.id, name: shown.name, school: who.school }, { cls: 'big primary' }) : '') + '</div>';
     return '<div class="sheet-pin">' + (pinned ? '<div class="pin-note">Pinned note · ' + esc(pinned.body) + '</div>' : '<span></span>') +
       '<button type="button" class="sheet-close" data-act="close">' + uiLib.icon('x') + ' Close</button></div>' +
@@ -5301,7 +5452,7 @@
   // from the stored raw onto the decorated row so edit/card/calendar keep them.
   function withEventExtras(decorated, raw) {
     if (!raw) return decorated;
-    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
+    ['endTime', 'photoUrl', 'featured', 'hiddenFromStudents', 'blocksLessons', 'spotsDisplay', 'locationAll', 'tiers', 'rankAdvancement', 'tournament', 'attendanceMap', 'rankEventPreview', 'allSchools', 'tournamentOn', 'tournamentOpen', 'tournamentVisitors', 'tournamentAta'].forEach(function (key) {
       if (raw[key] != null) decorated[key] = raw[key];
     });
     // The practice defaults (16 spots, free belt tests, always published) must not stand in for the saved event.
@@ -5435,6 +5586,7 @@
       ui.eventPhoto = row.photoUrl || row.photo || '';
       ui.eventFeatured = row.featured === true;
       ui.eventHidden = row.hiddenFromStudents === true;
+      ui.eventNoBlock = row.blocksLessons === false;
       ui.eventRankAdvancement = row.rankAdvancement === true;
       ui.eventTournament = row.tournament === true;
       ui.eventAttendance = Object.assign({}, row.attendanceMap || {});
@@ -5467,6 +5619,7 @@
       ui.eventPhoto = '';
       ui.eventFeatured = false;
       ui.eventHidden = false;
+      ui.eventNoBlock = false;
       ui.eventRankAdvancement = false;
       ui.eventTournament = false;
       ui.eventAttendance = {};
@@ -5514,6 +5667,7 @@
     ui.eventSpots = (document.getElementById('event-spots') || {}).value || ui.eventSpots;
     ui.eventPortal = !!((document.getElementById('event-portal') || {}).checked);
     ui.eventHidden = !!((document.getElementById('event-hidden') || {}).checked);
+    ui.eventNoBlock = !!((document.getElementById('event-no-block') || {}).checked);
     ui.eventFeatured = !!((document.getElementById('event-featured') || {}).checked);
     ui.eventRankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
     ui.eventTournament = !!((document.getElementById('event-tournament') || {}).checked);
@@ -5573,6 +5727,9 @@
       '<span><strong>Also show in LVLUP Member Portal</strong>' + livePill +
       '<small>On by default for Summer Camp and Parents\' Night Out at Go Ninja Waunakee and Go Ninja Verona. You can change it for any event.</small></span></label>' +
       '<label class="checkline"><input id="event-hidden" type="checkbox"' + (ui.eventHidden ? ' checked' : '') + '>Hide from students (keep off the member site)</label>' +
+      // Only where the server knows the box (it sends blocksLessons with each event).
+      (liveEventsOn() && catalogEvents().some(function (item) { return item.blocksLessons != null; })
+        ? '<label class="checkline"><input id="event-no-block" type="checkbox"' + (ui.eventNoBlock ? ' checked' : '') + '>Does not block private lessons (a contest or a spirit week that uses no room)</label>' : '') +
       '<label class="checkline"><input id="event-featured" type="checkbox"' + (ui.eventFeatured ? ' checked' : '') + '>Featured (pin to the top)</label>';
     var rankBlock = liveEventsOn() ? window.CrmEventsLive.toggles(ui.eventRankAdvancement === true, ui.eventTournament === true) + eventTierEditor() : (window.CrmRankEvents ? window.CrmRankEvents.editorHtml({
         rankAdvancement: ui.eventRankAdvancement === true,
@@ -5865,7 +6022,7 @@
       if (res.offline) {
         setRosterLoadState(eventId, 'error', liveDesk()
           ? 'The CRM did not answer. The roster could not be loaded.'
-          : 'The API is offline. The live roster could not be loaded.');
+          : 'The desk is offline. The roster could not be loaded.');
       } else if (!res.ok) {
         var message = res.body && res.body.error && res.body.error.message;
         setRosterLoadState(eventId, 'error', message || 'The roster could not be loaded.');
@@ -6540,7 +6697,7 @@
       var items = (byDay[cell.iso] || []);
       var dots = items.slice(0, 4).map(function (row) {
         seenLoc[row.locationId || ''] = true;
-        return '<button type="button" class="ev-dot" data-act="event-edit" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
+        return '<button type="button" class="ev-dot" data-act="' + (can('events') ? 'event-edit' : 'event-jump') + '" data-id="' + esc(row.id) + '" style="--ev:' + eventLocColor(row.locationId) + '" title="' + esc(row.title + ' · ' + eventLocLabel(row.locationId)) + '"><i></i><span>' + esc(row.title) + '</span></button>';
       }).join('');
       var more = items.length > 4 ? '<span class="ev-more">+' + (items.length - 4) + '</span>' : '';
       var today = cell.iso === store.today ? ' today' : '';
@@ -6929,7 +7086,7 @@
       '<p class="lede">' + esc(where) + '. Instructors and upcoming lesson slots. These stay off the Events list.</p></div>' +
       '<button type="button" class="big primary sched-add" data-act="pl-new">+ Add instructor</button></div>' +
       (liveDesk() ? '' : uiLib.liveNote(ui.liveNote)) +
-      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + lessonAlertBar() +
+      (loadError ? deskLoadErrorHtml(loadError, 'retry-private-lessons') : '') + myLessonsPanel() + lessonAlertBar() +
       '<div class="pl-grid">' + (instructors.length ? instructors.map(privateLessonCard).join('') : loadError ? '' : '<p class="quiet">No instructors yet. Add the first private-lesson instructor.</p>') + '</div>' +
       '<h2 class="ev-sec">Upcoming slots <span class="ev-sec-n">' + slots.length + '</span></h2>' +
       '<div class="chips" aria-label="Instructor filter">' + chips + '</div>' +
@@ -7006,10 +7163,10 @@
     var ready = window.CrmScheduler && !liveDesk() ? window.CrmScheduler.readyHtml(deskPeople(), store.today, esc, inView) : '';
     var formOpen = ui.schedOpen === 'new' || ui.schedOpen === 'edit' || ui.schedOpen === 'exceptions' || (liveDesk() && window.CrmScheduleLive.formOpen());
     var head = '<div class="sched-head"><div class="sched-title"><h1>Schedule</h1>' +
-      '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class for the roster. Camps, tests, and parties live in Events.' : '. Tap a class for the sample roster. Camps, tests, and parties live in Events.') + '</p></div></div>';
+      '<p class="lede">' + esc(scheduleWhere) + (liveDesk() ? '. Tap a class to see who is coming. Camps, tests, and parties are in Events.' : '. Tap a class to see the sample roster. Camps, tests, and parties are in Events.') + '</p></div></div>';
     var classPane = '<p class="note sched-note">' + (uiLib.dataMode() === 'live'
       ? 'This is the class list families book from. A change here is what they see.'
-      : 'Practice schedule. A change stays on this device and is not what families see yet.') + '</p>' +
+      : 'Practice schedule. Changes stay on this device. Families do not see them yet.') + '</p>' +
       (window.CrmRankEvents && uiLib.dataMode() !== 'live' ? window.CrmRankEvents.privateLessonHtml(esc, store.privateLessonClasses) : '') +
       (formOpen ? manager : '') +
       dayStrip() +
@@ -7702,7 +7859,7 @@
       '</div></details>';
     var taxReport = window.CrmGrowth && window.CrmGrowth.taxReportHtml && (!liveDesk() || seesMoney()) ? window.CrmGrowth.taxReportHtml(studioCtx()) : '';
     return '<h1>Billing</h1>' + uiLib.liveNote(ui.liveNote) + liveMoney + scopeNote + moneyScopeNote() +
-      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to load the live summary. Nothing is charged.') + '</p>' +
+      '<p class="lede">' + (liveDesk() ? ((seesTotals() ? 'Payments collected, before sales tax and card fees. Scheduled and pending payments are not counted. ' : '') + (ui.chargesOn ? 'Card charges are on.' : 'Card charges are off.')) : 'Sign in with finance access to see live totals. Nothing is charged.') + '</p>' +
       (sideNow() === 'goninja' ? '' : '<div class="note">' + esc((data && data.tuitionNote) || 'Belt testing is included with tuition.') + '</div>') +
       '<div class="fin-section-head"><h2>' + (seesTotals() ? 'This month' : 'Payments') + '</h2>' + (can('pos') && mayCash() ? '<button type="button" class="textbtn" data-act="mp-walkin-open">Record cash or a check</button>' : '') + '<button type="button" class="textbtn" data-act="money-view" data-view="transactions">See all transactions →</button></div>' +
       (!liveDesk() ? tiles + '<h2>Income by category</h2>' + categories + '<h2>Sold by</h2>' + soldBy
@@ -10031,7 +10188,7 @@
     return '<article class="card pipe-card' + (ui.leadPick === row.id ? ' on' : '') + '" data-act="lead-pick" data-kind="' + (row.kind === 'lead' ? 'lead' : 'member') + '" data-id="' + esc(row.id) + '"><div class="split">' + (row.kind === 'lead' && leadDesk() ? '<button type="button" class="pipe-name" data-act="lead-pick" data-kind="lead" data-id="' + esc(row.id) + '"><strong>' + esc(row.name) + '</strong></button>' : '<strong>' + esc(row.name) + '</strong>') + badge + '</div>' +
       '<span class="meta">' + esc(uiLib.school(row.locationId).name + (sub ? ' · ' + sub : '')) + '</span>' + (row.asks && window.CrmWebAsks ? window.CrmWebAsks.leadHtml(webCtx(), row) : '') +
       (row.kind === 'lead' && window.CrmReferrals ? window.CrmReferrals.leadHtml(row) : '') +
-      (liveDesk() && ui.pipeStep && ui.pipeStep.id === row.id ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
+      (ui.pipeStep && ui.pipeStep.id === row.id && window.CrmPipeStep ? window.CrmPipeStep.html(esc, ui, row.id, store.today) : '<div class="pipe-actions">' + pipeActions(row) + '</div>') + '</article>';
   }
 
   function pipelineView() {
@@ -10771,7 +10928,7 @@
       '<label>Max age<input id="aud-agemax" inputmode="numeric" value="' + esc(ui.audAgeMax) + '" placeholder="12"></label></div></section>' +
       '<section class="aud-basket"><div class="split"><h2>Recipients · ' + ui.basket.length + '</h2>' + (ui.basket.length ? '<button type="button" class="textbtn" data-act="aud-basket-clear">Clear</button>' : '') + '</div>' +
       '<div class="basket-chips">' + basketList + '</div>' +
-      '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search the sample studio') + '" value="' + esc(ui.audQuery) + '"></label>' +
+      '<label>Search members<input id="aud-query" placeholder="' + (liveDesk() ? 'Search members' : 'Search sample members') + '" value="' + esc(ui.audQuery) + '"></label>' +
       '<div class="stack">' + (rosterStatus || pickRows + composePicksNote(students.length)) + '</div></section>' +
       '<section class="card review-compose"><h2>The ask</h2>' +
       '<div class="review-channels"><span class="meta">Channel</span><div class="chips">' + channelChips + '</div></div>' +
@@ -11696,7 +11853,7 @@
   function pipeTransition(tx, id) {
     if (!tx || !id) return;
     if (liveDesk() && tx === 'convert') { openEnrollment(id); return; }
-    if (liveDesk()) {
+    if (window.CrmPipeStep && (liveDesk() || tx === 'cancel')) {
       window.CrmPipeStep.open(ui, tx, id, store.today);
       ui.holdScroll = true;
       render();
@@ -12021,6 +12178,7 @@
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (window.CrmPriceSheet && window.CrmPriceSheet.handle(act, el, priceCtx())) return;
     if (window.CrmBadges && window.CrmBadges.handle(act, el, priceCtx())) return;
+    if (window.CrmMyLessons && window.CrmMyLessons.handle(act, el, myLessonsCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
     if (leadDesk() && leadDesk().handle(act, el, leadCtx())) return;
@@ -12753,7 +12911,7 @@
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
         waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices', badges: '#badges',
         afterschool: '#afterschool', camps: '#camps', nights: '#nights', academy: '#academy',
-        'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours',
+        'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours', staff: '#staff',
       };
       if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
       if (ui.tab === 'people' && ui.peopleView === 'pipeline') ui.peopleView = 'members';
@@ -12871,6 +13029,7 @@
       return;
     }
     if (act === 'cancel-decide') { decideCancel(el.getAttribute('data-id'), el.getAttribute('data-decision')); return; }
+    if (act === 'cancel-withdraw') { withdrawCancelRequest(el.getAttribute('data-id')); return; }
     if (act === 'pay-edit') { ui.editPay = true; render(); return; }
     if (act === 'pay-save') { savePay(); return; }
     if (act === 'pay-undo') { delete store.paymentPreview[ui.drawer]; ui.editPay = false; save(); toast('ok', 'Draft restored. Nothing was charged.'); return; }
@@ -13127,6 +13286,14 @@
     if (act === 'task-sheet') { ui.taskSheet = el.getAttribute('data-sheet') || 'daily'; ui.onePhase = ui.taskSheet; render(); return; }
     if (act === 'task-toggle') { toggleTask(el.getAttribute('data-id')); return; }
     if (act === 'more') { ui.moreOpen = !ui.moreOpen; render(); return; }
+    if (act === 'menu-group') {
+      menuGroupToggle(el.getAttribute('data-group'));
+      // The same heading keeps the cursor, and the menu stays where it was scrolled to.
+      if (window.CrmSide && el.id) window.CrmSide.focusOn(el.id, true);
+      ui.holdScroll = true;
+      render();
+      return;
+    }
     if (act === 'rail-toggle') {
       if (isIpadPortrait()) ui.railExpanded = !ui.railExpanded;
       else if (isIpadLandscape()) ui.railCollapsed = !ui.railCollapsed;
@@ -13502,6 +13669,7 @@
     var endTime = (document.getElementById('event-end-time') || {}).value || '';
     var featured = !!((document.getElementById('event-featured') || {}).checked);
     var hidden = !!((document.getElementById('event-hidden') || {}).checked);
+    var noBlockEl = document.getElementById('event-no-block');
     var allSchoolsEl = document.querySelector('input[name="event-all-schools"]:checked');
     var allSchools = !!(allSchoolsEl && allSchoolsEl.value === 'all');
     var rankAdvancement = !!((document.getElementById('event-rank-advancement') || {}).checked);
@@ -13556,7 +13724,7 @@
       window.CrmEventsLive.save({
         name: name, eventType: row.eventType, locationId: eventAdminLoc(row), startsOn: date, endsOn: endDate,
         startTime: (timeEl && timeEl.value) || null, endTime: endTime || null, description: blurbEl ? blurbEl.value.trim() : '',
-        featured: featured, hiddenFromStudents: hidden, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
+        featured: featured, hiddenFromStudents: hidden, blocksLessons: noBlockEl ? !noBlockEl.checked : undefined, allSchools: row.allSchools === true, showInLvlupMemberPortal: row.showInLvlupMemberPortal,
         rankAdvancement: rankAdvancement, tournament: tournament, spotsDisplay: spots, photoUrl: photoUrl || null, audience: ui.eventAudience,
         capacity: Math.round(Number((document.getElementById('event-capacity') || {}).value)) || null,
         memberPriceCents: priceOrBlank((document.getElementById('event-member-price') || {}).value),
@@ -14019,6 +14187,7 @@
       belt: rankLabel(row),
       beltRank: row.beltRank || 'color',
       rankName: row.rankName || '',
+      rankKey: row.rankKey || row.rank_key || '',
       legacyLevel: row.legacyLevel || '',
       collarLevel: row.collarLevel || '',
       stripes: 0,
@@ -14122,7 +14291,7 @@
       if (res.offline) {
         ui.liveMembersError = liveDesk()
           ? 'The CRM did not answer. The roster could not be loaded.'
-          : 'The API is offline. The live roster could not be loaded.';
+          : 'The desk is offline. The roster could not be loaded.';
       } else if (res.status === 401 || res.status === 403) {
         ui.liveMembersError = 'Sign in was not accepted for the roster. Nothing was charged.';
         ui.liveNote = liveDesk()
@@ -15043,7 +15212,7 @@
     // "#academy" is also an old Members view. A live page opens the Movement Academy page, as a first load
     // does, so Back from a class list comes back to the classes. The sample page has no sides and keeps the old view.
     if (openNinjaHash(hash)) { render(); return; }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#cancels' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);
@@ -15074,6 +15243,7 @@
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (shiftDesk() && shiftDesk().owns(hash.slice(1))) { ui.tab = hash.slice(1); ui.moreOpen = false; ui.drawer = ''; render(); return; }
+    if (liveDesk() && hash === '#staff') { ui.tab = 'staff'; ui.moreOpen = false; ui.drawer = ''; render(); return; }
     if (hash === '#schedule') { ui.tab = 'schedule'; ui.moreOpen = false; render(); return; }
     if (hash === '#events') { ui.tab = 'events'; ui.moreOpen = false; render(); return; }
     if (hash === '#inbox' || hash === '#messages' || hash === '#compose' || hash === '#audience' || hash === '#messages-history' || hash === '#messages-system' || hash === '#newsletters') {

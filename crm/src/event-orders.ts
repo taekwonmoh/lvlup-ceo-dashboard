@@ -18,6 +18,7 @@ import { deskEventPayments } from './desk-due.ts';
 import { recordRedemption } from './discounts.ts';
 import { CrmError } from './errors.ts';
 import { lockEventForSignup } from './event-seats.ts';
+import { assertLessonFree } from './private-lesson-conflicts.ts';
 import { addPaymentTask } from './payment-tasks.ts';
 import type { Queryable } from './payment-link.ts';
 import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
@@ -105,6 +106,8 @@ export type EventOrderDraft = {
   last4: string | null;
   /** The other date of a tournament package, for the people who took it. */
   secondEventId?: string | null;
+  /** A private lesson, set by the server and never by the browser: one student, and nothing may block its time. */
+  lesson?: true;
 };
 
 export type EventOrder = EventOrderDraft & {
@@ -281,8 +284,14 @@ export async function promoUses(db: Queryable, discountId: string, who: { family
 export async function holdEventSeats(client: Sql, draft: EventOrderDraft): Promise<'held' | 'exists'> {
   const both = onSecondDate(draft);
   if (both.length) await lockDates(client, draft);
-  const left = await lockEventForSignup(client, draft.eventId);
+  // A lesson time is booked while it is not published, and holds one student whatever its capacity says.
+  const left = draft.lesson ? Math.min(1, await lockEventForSignup(client, draft.eventId, true)) : await lockEventForSignup(client, draft.eventId);
   if (await loadEventOrder(client, draft.claimKey)) return 'exists';
+  // The lesson row is locked now. Nobody else has it, and no class, event, or other lesson is in its way.
+  if (draft.lesson) {
+    if (draft.attendees.length !== 1) throw refuse('one_student', `A private lesson is for one student. ${NOTHING}`);
+    await assertLessonFree(client, draft.eventId, chicagoToday());
+  }
   await assertNotSignedUp(client, draft);
   await assertStillOwed(client, draft);
   const seats = draft.attendees.length;

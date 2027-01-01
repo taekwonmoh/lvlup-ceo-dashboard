@@ -58,9 +58,8 @@ test('the changes give the same lists and tables in any order, and turn nothing 
   // The Pro Shop discount switches come with 276 and the six upgrade switches with 279, after these releases.
   // shop-discounts-migration-db.test.ts holds the first three.
   // The four message switches come with 286 to 288. message-leads-db (286), message-recipients-db (287) and
-  // message-match-db (288) run those files and check their switches. price_sheet comes with 306, achievements with 312
-  // (achievements-db.test.ts runs that file).
-  const later = ['shop_discounts', 'adp_auto_orders', 'shop_free_email', 'message_leads', 'message_typed_recipient', 'message_recipient_log', 'message_attach', 'price_sheet', 'achievements'];
+  // message-match-db (288) run those files and check their switches. price_sheet comes with 306, achievements with 312 (achievements-db.test.ts runs that file), private_lessons_online with 311, private_lesson_setup with 313.
+  const later = ['shop_discounts', 'adp_auto_orders', 'shop_free_email', 'message_leads', 'message_typed_recipient', 'message_recipient_log', 'message_attach', 'price_sheet', 'private_lessons_online', 'private_lesson_setup', 'achievements'];
   for (const key of FEATURE_KEYS.filter(key => !later.includes(key) && !key.startsWith('upgrade_'))) assert.ok(flags.includes(key), key);
   assert.deepEqual(right.on, was.on);
   for (const [name, order] of Object.entries(ORDERS)) assert.deepEqual(await stateAfter(order), right, name);

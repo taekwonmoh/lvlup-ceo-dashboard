@@ -22,7 +22,7 @@ const settingsOf = (school: string, payments: unknown) => ({
     info: { values: { name: 'Sample School' }, saved: true, version: 'i1' },
     booking: { values: { limitFutureBooking: false, daysInAdvance: 14, bookingCutoffMinutes: 120, allowBookAfterStart: false, allowMemberCancel: true, cancelNoticeMinutes: 1440, requireCardOnFile: true, blockWhenOverdue: true, familiesSeeWhoBooked: true }, saved: true, version: 'b1' },
     payments,
-    memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
+    memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, saved: false, version: 'm1' },
     checkin: { values: { minutesBefore: 30, minutesAfter: 15, distanceM: 150 }, saved: false, version: 'c1', distanceWorks: false },
     messages: { values: { reviewLink: null }, saved: false, version: 'g1', emailFrom: 'hello@example.test', replyTo: null },
   },
@@ -136,7 +136,7 @@ test('with none, or from a CRM that does not count them, Today is the page from 
     const said = needs(page.html());
     assert.ok(said, 'the part is drawn');
     assert.doesNotMatch(said, /app order|Pro Shop/, JSON.stringify(over));
-    assert.match(said, /Nothing is waiting\./, JSON.stringify(over));
+    assert.match(said, /Nothing needs you right now\./, JSON.stringify(over));
   }
 });
 

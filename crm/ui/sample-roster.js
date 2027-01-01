@@ -1077,7 +1077,7 @@
     var searchHint = familiesOn ? 'Search families or members' : 'Search by name';
     var lede = familiesOn
       ? 'Families group the sample members. Tap a family to see everyone in it. Search matches family names and member names.'
-      : 'Active counts match the Nov 30, 2026 snapshot. Names are generated samples. Frozen and canceled members are not in the active counts.';
+      : 'Active counts are from Nov 30, 2026. Names here are samples. Frozen and canceled members are not in the active counts.';
     var tools = familiesOn ? '' : rosterTools(ui, result);
     var list = familiesOn
       ? (famResult.rows.length ? '<div class="stack">' + famResult.rows.map(function (fam) { return familyBlock(fam, ui.familyOpen === fam.id); }).join('') + '</div>' : '<p class="quiet">No families match.</p>')

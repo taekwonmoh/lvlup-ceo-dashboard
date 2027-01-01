@@ -396,7 +396,7 @@ test('each new brother or sister gets their own, and is asked about on their own
 test('canceled before it is used: the credit goes too, and enrolling again does not bring it back', async () => {
   await crmBills();
   const kid = (await enroll({ introOn: today })).json.members[0];
-  const gone = await api('POST', '/v1/members/pipeline/cancel', { memberId: kid.memberId, reason: 'Moved' });
+  const gone = await api('POST', '/v1/members/pipeline/cancel', { memberId: kid.memberId, reason: 'Moved', canceledOn: today });
   assert.equal(gone.status, 200, JSON.stringify(gone.json));
   assert.deepEqual(await w.one(`select voided, remaining_cents::int as left, void_reason from tuition_credits`), { voided: true, left: 0, void_reason: 'Membership ended' });
   assert.ok((await w.one(`select undone_at from intro_credits`)).undone_at);
@@ -405,7 +405,7 @@ test('canceled before it is used: the credit goes too, and enrolling again does 
   const back = await enroll({ introOn: today });
   assert.deepEqual([back.status, back.json.members[0].dueCents], [201, 20900]);
   const verona = { schools: ['verona'] };
-  await api('POST', '/v1/members/pipeline/cancel', { memberId: kid.memberId, reason: 'Moved' });
+  await api('POST', '/v1/members/pipeline/cancel', { memberId: kid.memberId, reason: 'Moved', canceledOn: today });
   assert.equal((await quote({ planId: plan.verona, introOn: today }, { locationId: 'verona' }, verona)).json.lines[0].intro.code, 'already_given', 'nor at another school of the brand');
 });
 
@@ -557,7 +557,7 @@ async function sale(memberId: string, amountCents: number) {
   const saved = await res.json() as any;
   assert.equal(saved.persisted, true, JSON.stringify(saved));
 }
-const cancelNow = (memberId: string) => api('POST', '/v1/members/pipeline/cancel', { memberId, reason: 'Moved' });
+const cancelNow = (memberId: string) => api('POST', '/v1/members/pipeline/cancel', { memberId, reason: 'Moved', canceledOn: today });
 
 test('two children asked to join on their intro day, approved later on one form: each has their own days, and both requests are done', async () => {
   const sent = plus(-3);

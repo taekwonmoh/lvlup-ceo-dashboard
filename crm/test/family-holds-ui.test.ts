@@ -175,7 +175,7 @@ const student = (over: Record<string, unknown> = {}) => ({
 });
 const familyPage = (over: Record<string, unknown> = {}, school: Record<string, unknown> = {}) => ({
   readOnly: false, today: '2027-01-01', students: [student()],
-  schools: [{ id: 'waunakee', name: 'Waunakee', familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 }, email: 'waunakee@example.test', cancelNoticeDays: 30, ...school }], ...over,
+  schools: [{ id: 'waunakee', name: 'Waunakee', familyHolds: true, rules: { minMonths: 1, maxDays: 70, noticeDays: 7, perYear: 1, cycleDays: 70 }, email: 'waunakee@example.test', cancelNoticeDays: 0, ...school }], ...over,
 });
 const upcoming = { id: HOLD, students: [{ memberId: MEMBER, firstName: 'Lane' }], startOn: '2027-02-01', lastDay: '2027-02-28', returnOn: '2027-03-01', state: 'upcoming', placedBy: 'you', placedByName: 'Pat', canWithdraw: true, takeBack: 'Payments go back to their old dates.', payments: 'paused' };
 
@@ -249,7 +249,8 @@ test('a parent picks dates, sees exactly what changes, confirms once, and can ta
 test('cancelling is an address to write to, with a copy button and the notice, and never a button that cancels', async () => {
   const page = family(() => ({ status: 200, body: familyPage() }));
   await page.load();
-  assert.match(page.text(), /To cancel your membership, email us at: waunakee@example\.test Copy We need 30 days’ notice/);
+  assert.match(page.text(), /To cancel your membership, email us at: waunakee@example\.test Copy/);
+  assert.match(page.text(), /You can cancel anytime/);
   assert.doesNotMatch(page.html(), /mailto:|href=/);
   await page.click('mh-copy', { 'data-id': 'waunakee' });
   assert.deepEqual(page.copied, ['waunakee@example.test']);

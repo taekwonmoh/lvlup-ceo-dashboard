@@ -102,7 +102,7 @@ test('scope, dates, audience, limits, and stacking', () => {
 });
 
 test('notice, holds, and already-paid drafts', () => {
-  assert.equal(earliestCompletion('2026-11-07'), '2026-12-07');
+  assert.equal(earliestCompletion('2026-11-07'), '2026-11-07');
   const due = billingDecision({
     on: '2026-11-21', status: 'active', biller: 'lvlup', nextBillOn: '2026-11-21',
     paidThroughOn: '2026-11-20', hold: null, cancelReceivedOn: null, holdFee: HOLD_FEE_OFF,
@@ -133,7 +133,7 @@ test('notice, holds, and already-paid drafts', () => {
     on: '2026-11-21', status: 'pending_cancel', biller: 'lvlup', nextBillOn: '2026-11-21',
     paidThroughOn: null, hold: null, cancelReceivedOn: '2026-11-07', holdFee: HOLD_FEE_OFF,
   });
-  assert.equal(duringNotice.bill, true);
+  assert.equal(duringNotice.bill, false);
   const afterNotice = billingDecision({
     on: '2026-12-07', status: 'pending_cancel', biller: 'lvlup', nextBillOn: '2026-12-07',
     paidThroughOn: null, hold: null, cancelReceivedOn: '2026-11-07', holdFee: HOLD_FEE_OFF,

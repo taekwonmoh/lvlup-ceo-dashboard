@@ -84,8 +84,8 @@ test('the page waits for the login before it asks a list on a saved side', async
 test('the menu of the Go Ninja side has its own pages and none of LVLUP\'s', async () => {
   const { html } = await boot('#today', ninja(), NINJA);
   const rail = /<nav class="rail[\s\S]*?<\/nav>/.exec(html())?.[0] || /class="rail[\s\S]*?<main/.exec(html())![0];
-  for (const word of ['Today', 'Clock in or out', 'Parties', 'After School', 'Camps', 'Parent Night Out', 'Messages', 'Shop', 'Billing', 'Failed payments']) assert.ok(rail.includes(word), word);
-  for (const word of ['Retention Radar', 'Memberships', 'Private Lessons', 'Schedule', 'Holds', 'Testing']) assert.equal(rail.includes(word), false, word);
+  for (const word of ['Today', 'Staff', 'Parties', 'After School', 'Camps', 'Parent Night Out', 'Messages', 'Shop', 'Billing', 'Failed payments']) assert.ok(rail.includes(word), word);
+  for (const word of ['Retention Radar', 'Memberships', 'Private Lessons', 'Schedule', 'Holds', 'Testing', 'Clock in or out']) assert.equal(rail.includes(word), false, word);
   assert.match(html(), /aria-label="Location"[\s\S]*Both[\s\S]*Waunakee[\s\S]*Verona/);
   assert.equal(html().includes('id="school-scope"'), false);
 });
@@ -185,11 +185,16 @@ test('a login with one location has no location buttons to press', async () => {
   assert.equal(html().includes('#afterschool'), false);
 });
 
-test('on a phone Both stays the word Both, with no logo on the light button', async () => {
+test('on a phone Both is the two logos too, and every logo of the switch is one that reads on white', async () => {
   const { html } = await boot('#today', ninja(), {}, 375);
   assert.match(html(), /id="sd-btn-phone"[^>]*aria-label="Both\. Change to another side"/);
-  assert.match(html(), /class="sd-both">Both</);
-  assert.equal(/sd-btn-phone[\s\S]*sd-logo/.test(html().slice(html().indexOf('sd-btn-phone'), html().indexOf('sd-btn-phone') + 400)), false);
+  const phone = /id="sd-btn-phone"[\s\S]*?<\/button>/.exec(html());
+  assert.ok(phone);
+  assert.match(phone![0], /class="sd-pair"><img class="sd-logo lv" src="[^"]*\/lvlup-wordmark\.png" alt=""><img class="sd-logo go" src="[^"]*\/goninja-logo\.png" alt="">/);
+  // The switch and its list are white everywhere: no white logo, and the whole LVLUP wordmark, not the arrow alone.
+  const drawn = [...html().matchAll(/<img class="sd-logo (?:lv|go)" src="([^"]+)"/g)].map(hit => hit[1].split('/').pop());
+  assert.ok(drawn.length >= 2);
+  assert.deepEqual([...new Set(drawn)].sort(), ['goninja-logo.png', 'lvlup-wordmark.png']);
 });
 
 test('a phone has the small switch at the top, five buttons at the bottom, and the switch again in More', async () => {
@@ -423,7 +428,7 @@ test('Parties follows the location at the top, so times are never added at anoth
 
 test('Settings on the Go Ninja side has nothing about holds or canceling, and Both still has all of it', async () => {
   const FORM = { limitFutureBooking: false, daysInAdvance: 14, bookingCutoffMinutes: 120, allowBookAfterStart: false, allowMemberCancel: true, cancelNoticeMinutes: 1440, requireCardOnFile: true, blockWhenOverdue: true, familiesSeeWhoBooked: true };
-  const settings = { status: 200, body: { locationId: 'goninjaW', sections: { info: { values: { name: 'Go Ninja Waunakee' }, version: 'i1' }, booking: { values: FORM, version: 'b1', notes: [] }, memberships: { values: { cancelNoticeDays: 30, holdMaxDays: null, holdsPerYear: null }, version: 'm1', goNinja: true } }, status: { connections: [] }, can: {} } };
+  const settings = { status: 200, body: { locationId: 'goninjaW', sections: { info: { values: { name: 'Go Ninja Waunakee' }, version: 'i1' }, booking: { values: FORM, version: 'b1', notes: [] }, memberships: { values: { cancelNoticeDays: 0, holdMaxDays: null, holdsPerYear: null }, version: 'm1', goNinja: true } }, status: { connections: [] }, can: {} } };
   const WORDS = /\bhold|cancel|Holds/i;
   const open = async (S: any, saved: Record<string, string>) => { S.replies['/v1/settings/goninjaW'] = settings; return boot('#settings', S, saved); };
   const page = async (at: any, id: string) => { at.desk.click('set-page', { 'data-id': id }); await at.desk.settle(); return at.html().slice(at.html().indexOf('<h1>Settings')); };

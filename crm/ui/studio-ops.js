@@ -970,7 +970,7 @@
 
   function switcher(ctx) {
     var esc = ctx.esc;
-    var views = [['members', 'Members'], ['cancels', 'Cancels'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
+    var views = [['members', 'Members'], ['cancels', 'Holds & cancellations'], ['camp', 'Camp'], ['academy', 'Academy'], ['leads', 'Leads'], ['photos', 'Photos'], ['referrals', 'Referrals'], ['map', 'Map'], ['funnel', 'Funnel'], ['belttest', 'Testing events'], ['metrics', 'Metrics'], ['retention', 'Retention'], ['testing', 'Testing'], ['report', 'Report'], ['quizzes', 'Quizzes'], ['growth', 'Growth']];
     if (globalThis.CrmLivePages) views = views.filter(function (view) { return globalThis.CrmLivePages.ready('people', view[0]); });
     var current = views[0];
     var chips = views.map(function (view) {
@@ -993,8 +993,10 @@
     var face = row.avatarUrl
       ? '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">'
       : '<span class="face">' + esc(String(row.first || '?').slice(0, 1)) + '</span>';
+    var frame = ctx.beltFrame ? ctx.beltFrame(row) : '';
+    var bars = ctx.degreeBars ? ctx.degreeBars(row) : '';
     return '<div class="roster-line"><button type="button" class="rowbtn roster-row" data-act="' + act + '" data-id="' + id + '" data-quick-for="' + id + '">' +
-      '<span class="avatar">' + face + '</span>' +
+      '<span class="avatar' + (frame ? ' ' + frame : '') + '">' + face + bars + '</span>' +
       '<span><strong>' + name + '</strong><span class="meta">' + meta + '</span></span></button>' + (extra || '') +
       (deskLive() && ctx.ui && ctx.ui.access && ctx.ui.access.messaging !== true ? ''
         : (deskLive() ? '<button type="button" class="iconbtn" data-act="compose-member" data-channel="text" data-id="' + id + '" aria-label="Text ' + name + '">'

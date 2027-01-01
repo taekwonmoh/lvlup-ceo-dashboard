@@ -420,20 +420,19 @@
 
   function catalog() { return ui.catalog || (uiLib.dataMode() === 'live' ? [] : data.catalog); }
 
-  function beltOf(row) {
-    if (!row || row.role === 'parent') return 'belt-parent';
-    var name = String(row.belt || '').toLowerCase();
-    if (name === 'yellow') return 'belt-yellow';
-    if (name === 'white' || name === 'new') return 'belt-white';
-    if (name === 'green') return 'belt-green';
-    return 'belt-gold';
-  }
+  function frames() { return window.CrmBeltFrame; }
+  function blackBeltRank(row) { return frames() ? frames().blackBeltRank(row) : false; }
+  function beltOf(row) { return frames() ? frames().beltFrame(row) : 'belt-gold'; }
 
   function avatar(row) {
     var face = row.avatarUrl
       ? '<img class="face" alt="" src="' + esc(row.avatarUrl) + '">'
       : '<span class="face">' + (row.role === 'parent' ? uiLib.icon('person') : esc(row.first.slice(0, 1))) + '</span>';
-    return '<span class="avatar ' + beltOf(row) + '">' + face + '<i class="stripe"></i></span>';
+    var bars = frames() ? frames().degreeBarsHtml(row) : '';
+    // Color belts keep the single decorative stripe. A degree black belt shows
+    // one black stripe per degree on the black frame instead.
+    var mark = bars || (blackBeltRank(row) ? '' : '<i class="stripe"></i>');
+    return '<span class="avatar ' + beltOf(row) + '">' + face + mark + '</span>';
   }
 
   function art(sku) {

@@ -44,6 +44,8 @@ export const FEATURE_KEYS = [
   'message_recipient_log',
   'message_attach',
   'price_sheet',
+  'private_lessons_online',
+  'private_lesson_setup',
   'achievements',
 ] as const;
 

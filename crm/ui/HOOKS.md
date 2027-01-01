@@ -232,3 +232,13 @@ Badges (LVLUP achievements), at `#badges`, in the LVLUP menu only. In no menu an
 `ctx` is `priceCtx()` in `staff.js`: `esc, api, render, live, scope()`.
 
 `CrmBadgeArt.svg(key, size)` draws one badge as an SVG string. An unknown key draws a plain medal. The block between `BADGE-ART-CORE-START` and `BADGE-ART-CORE-END` is the same text as in lvlupma-website `members/crm-preview/portal-badge-art.js`. `test/achievements-ui.test.ts` here and `portal-achievements.test.js` there check it against the same fingerprint, so change both files and both fingerprints together.
+
+## The menu (`staff.js`)
+
+One table draws the LVLUP and Both menu everywhere: the side menu of a computer, the narrow strip and the wide menu of an iPad, and More on a phone.
+
+- `MENU_TOP` are the rows that are always there: Today, Class schedule, Messages, Staff.
+- `MENU_GROUPS` are People, Programs and Money. A closed group shows the sum of the counts inside it. The group that holds the open page is open. What somebody opened or closed by hand is kept in this browser under `lvlupStaffMenuGroups`.
+- `menuItem(id)` is one row, or null when this login does not have it. A group with no row is not drawn. Add a page there and in one of the two lists, and nowhere else.
+- **Staff** is one row for the time clock and the staff schedule, at `#staff` (`staffPage`). While the switch `staff_schedule` is off it links `/#clock` and `/classic.html#schedule`, each in a new tab, as the two menu rows did. While it is on, it lists `clock.html`, My schedule, Time off, Staff schedule and Hours, and each of those pages has the same list above it (`staffTabs`). Their addresses did not change.
+- The Go Ninja side keeps its own table (`MENU` in `side.js`), with the same single Staff row.

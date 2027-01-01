@@ -92,6 +92,7 @@ test('a login without the switches does not see the shop, billing, new events, o
 test('the front desk keeps its pages, but only a lead or an owner sees Publish', async () => {
   const access = { ...OFF, billing: true, pos: true, events: true, messaging: true };
   const front = await desk('#events', me({}, access));
+  await front.click('menu-group', { 'data-group': 'money' });
   assert.match(front.html(), /data-tab="pos"/);
   assert.match(front.html(), /data-tab="money"/);
   assert.match(front.html(), /data-act="event-new"/);
@@ -164,7 +165,7 @@ test('a cancellation set for later is not reported as already canceled', async (
   page.type('', { 'data-ps': 'date' }, '2027-01-31');
   page.type('', { 'data-ps': 'reason' }, 'Moving away');
   await page.click('ps-go');
-  assert.match(page.text(), /Set to end Jan(uary)? 31, 2027\. They stay active and are billed until then\./);
+  assert.match(page.text(), /You can cancel anytime\. Your membership stays active through Jan(uary)? 31, 2027\. If you rejoin later, you'll join at the current rate\./);
 });
 
 test('an event keeps what was typed when its date or type changes', async () => {

@@ -58,6 +58,8 @@ import { recordGatewayPayment, splitCents, type GatewayPayment } from './payment
 import { lockPayment } from './money-back.ts';
 import { assertCanCharge, loadMerchantFee, savedMethodLabel } from './pos-method.ts';
 import { isPrivateLessonRow, timeOf } from './private-lessons.ts';
+import { readScheduleNow } from './private-lesson-schedule.ts';
+import { lessonForCheckout, type LessonQuote } from './private-lesson-rules.ts';
 import { assertCaptcha, assertRateLimit, type PublicGuardEnv } from './public-guard.ts';
 import { assertUuid, withTx, type Sql, type SqlPool } from './query.ts';
 import { getRegistrationEligibility, registrationBlockMessage } from './registration-eligibility.ts';
@@ -165,6 +167,8 @@ type Order = {
   second?: Partner | null;
   /** A student's own login, which may choose events that are paid and never sees a card of the family. */
   noCards?: true;
+  /** A private lesson: one student, its own rule about cancelling, and it is booked while it is not published. */
+  lesson?: LessonQuote;
 };
 type Quote = OrderQuote & { people: OrderAttendee[]; discountId: string | null; promoError: string | null };
 
@@ -276,12 +280,16 @@ type PayWith = {
 function seatClaimStore(pool: SqlPool, draft: EventOrderDraft): ClaimStore {
   return {
     ...sqlClaimStore(pool),
-    insertPending: row => withTx(pool, async client => {
+    insertPending: async row => {
+      // A lesson: the staff schedule is read before the locks are taken, so none of them waits on it.
+      if (draft.lesson) await readScheduleNow(pool);
+      return withTx(pool, async client => {
       if (await holdEventSeats(client, draft) === 'exists') return 'exists';
       // The event is locked now. The family price each person was shown still has to be theirs.
       await familyPricesHold(client, draft);
       return sqlClaimStore(client).insertPending(row);
-    }),
+      });
+    },
   };
 }
 
@@ -377,8 +385,10 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     claimKey: input.claimKey, eventId: event.id, locationId: school, merchantLocationId: merchant, familyId: order.familyId, payerGuardianId: input.payerGuardianId,
     buyerName: input.buyerName, buyerEmail: order.email || '', buyerPhone: input.buyerPhone, attendees: people, tierId: order.tierId, discountId, secondEventId: order.second?.id ?? null,
     formData: input.formData, quote: agreed, invoiceNumber, methodLabel: pay?.label ?? null, last4: pay?.last4 ?? null,
+    ...(order.lesson ? { lesson: true as const } : {}),
   };
   if (quote.totalCents === 0) {
+    if (draft.lesson) await readScheduleNow(pool);
     const { saved, note } = await withTx(pool, async client => {
       const held = await holdEventSeats(client, draft) === 'held';
       if (held) await familyPricesHold(client, draft);
@@ -398,7 +408,7 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
     brand: pay.brand, last4: pay.last4, source: 'event', recordedBy: input.recordedBy,
     note: order.familyId ? null : `Paid online by ${input.buyerName} (${order.email})`,
     lines: people.map(person => ({
-      category: school.startsWith('goninja') ? 'gn_events' : 'events', description: `${event.name}, ${person.name}`,
+      category: order.lesson ? 'private_lessons' : school.startsWith('goninja') ? 'gn_events' : 'events', description: `${event.name}, ${person.name}`,
       amountCents: person.listCents - person.discountCents, feeCents: person.feeCents, refId: event.id,
     })),
   };
@@ -443,7 +453,8 @@ async function chargeOrder(pool: SqlPool, env: CheckoutEnv, deps: CheckoutDeps, 
 type FamilyPeople = Array<{ id: string; familyId: string | null; firstName: string; lastName: string; locationId: string }>;
 
 /** Read again on every call: who they are, that they may go, and which school is paid. */
-async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event: PublicEvent, members: FamilyPeople, body: Record<string, unknown>): Promise<Order & { choices?: TournamentChoices }> {
+async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, shown: PublicEvent, members: FamilyPeople, body: Record<string, unknown>): Promise<Order & { choices?: TournamentChoices }> {
+  let event = shown;
   const rules = await eventRules(pool, event.id);
   const lesson = isPrivateLessonRow(rules as { instructor_id: unknown; name: unknown });
   if (event.tournament?.rules.paidTo === 'ata') throw ataSite();
@@ -469,7 +480,11 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
   if (tournament && ((!tournament.open && !allPaid) || !school || school.startsWith('goninja'))) throw callSchool('Call the school to sign up for this tournament.');
   // A host that takes the money itself: nothing is charged here, so the school needs no card account.
   const payHost = tournament?.rules.paidTo === 'host';
-  if (lesson || env.EVENT_REGISTRATION_ENABLED !== '1' || !(payHost || allPaid || await takesPayment(pool, env, school))) throw callSchool();
+  // A private lesson is paid here only while its switch is on. Off, this throws the same "call the school" as before.
+  const booked = lesson ? await lessonForCheckout(pool, event, members.length) : null;
+  if (lesson && !booked) throw callSchool();
+  if (booked) event = booked.event;
+  if (env.EVENT_REGISTRATION_ENABLED !== '1' || !(payHost || allPaid || await takesPayment(pool, env, school))) throw callSchool();
   // A student with a login of their own chooses what was paid for them. Paying stays with a parent or guardian.
   const self = !!early && members.every(member => member.id === actor.memberId);
   const families = await guardianFamilies(pool, actor).catch(err => {
@@ -492,7 +507,9 @@ async function familyOrder(pool: SqlPool, env: CheckoutEnv, actor: Actor, event:
     await refuseEventOnHold(pool, { id: member.id, name: `${member.firstName} ${member.lastName}`.trim() }, { type: event.eventType, firstDay: rules.day, lesson, locationId: event.locationId });
   }
   const base = {
-    event, school: school!, merchant: merchantAccountFor(school!).merchantLocationId, buyer: 'member' as const, familyId: own[0], email: actor.email, code: body.promoCode, ...(guardian ? {} : { noCards: true as const }),
+    event, school: school!, merchant: merchantAccountFor(school!).merchantLocationId, buyer: 'member' as const, familyId: own[0], email: actor.email, code: booked ? null : body.promoCode, ...(guardian ? {} : { noCards: true as const }),
+    // No promo code on a private lesson: the price is the instructor's rate.
+    ...(booked ? { lesson: booked.lesson } : {}),
   };
   if (!tournament) return { ...base, people: named, tierId: pickTier(event, 'member', body.tierId) };
   const choices = early ?? await familyChoices(pool, tournament, named, body.entries, event.id, paid, oneFamily);
@@ -560,7 +577,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
     }
   }
   const order = await familyOrder(pool, env, actor, event, input.members, body);
-  const left = await withTx(pool, client => lockEventForSignup(client, event.id));
+  const left = await withTx(pool, client => lockEventForSignup(client, event.id, !!order.lesson));
   // With two payers, one parent's card is never offered to the other. A card nobody was named for is offered to neither.
   const scope = await payerOf(pool, actor, order.familyId!);
   const { payerId, closed } = walletOf(scope);
@@ -590,9 +607,11 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
           ...methods.map(({ id, label, methodType, isDefault, expired }) => ({ id, label, methodType, isDefault, expired })),
           ...(lvlup ? [{ id: lvlup.profile.id, label: lvlup.label, methodType: lvlup.type, isDefault: !methods.some(method => method.isDefault), expired: false }] : []),
         ],
-        fields: event.customFields,
-        tiers: priceOptions(event, 'member'),
-        spotsLeft: Number.isFinite(left) ? left : null, full: left < 1 && ids.length > 0,
+        fields: order.event.customFields,
+        tiers: priceOptions(order.event, 'member'),
+        // A lesson is one student: taken is taken, and there is no waitlist to join.
+        ...(order.lesson ? { lesson: order.lesson } : {}),
+        spotsLeft: Number.isFinite(left) ? left : null, full: !order.lesson && left < 1 && ids.length > 0,
         already: have.map(row => ({ memberId: String(row.id), status: String(row.status) })),
         charged: false,
       },
@@ -601,7 +620,7 @@ async function familyCheckout(input: FamilyCheckout): Promise<Answer> {
 
   if (nobodyPicked(order)) throw pickEvents();
   if (order.choices?.every(one => one.prepaid) && order.people.every(person => !person.entry!.totalCents)) return choosePaid(pool, order, body.expectedTotalCents, actor);
-  const formData = validateEventFormData(event.customFields, body.formData);
+  const formData = validateEventFormData(order.event.customFields, body.formData);
   let pay: PayWith | null = null;
   if (lvlup && body.methodId === lvlup.profile.id) {
     pay = {
@@ -699,8 +718,17 @@ export function givenUpNote(spot: SpotMoney, untouched: string): string | null {
   return spot.returnedCents || spot.disputedCents ? `${story} There is nothing to refund. Decide if they still owe anything.${dispute}` : null;
 }
 
-/** A family gives a spot back. Money is never moved: the school is told, and so is the family. */
-export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memberIds: string[], registrationId: string): Promise<Answer> {
+/**
+ * What the private lesson rule says about one cancel, asked inside the cancel's own transaction with the
+ * lesson row locked. It throws when the family may not cancel. `owed`: the rule gives the money back.
+ */
+export type LessonCancelRule = (client: Sql, at: { registrationId: string; eventId: string }) => Promise<{ owed: boolean; why: string }>;
+
+/**
+ * A family gives a spot back. Money is never moved: the school is told, and so is the family.
+ * A private lesson is canceled here only with its rule (private-lesson-family.ts). Without one it is "call the school", as before.
+ */
+export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memberIds: string[], registrationId: string, lessonRule?: LessonCancelRule): Promise<Answer> {
   const id = assertUuid(registrationId);
   return withTx(pool, async client => {
     const found = (await client.query(`select event_id from event_registrations where id = $1 and member_id = any($2::uuid[])`, [id, memberIds])).rows[0];
@@ -714,13 +742,18 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
         where p.entry_type = 'payment' and (p.ref_id = $1::text or p.claim_key = (select o.claim_key from event_orders o join event_registrations r on r.order_id = o.id where r.id = $1::uuid))
         order by 1`, [id])).rows) await lockPayment(client, String(paid.payment_ref));
     const row = (await client.query(
-      `select r.status, r.source, r.member_id, m.family_id::text as family_id, r.order_id, o.payer_guardian_id::text as payer_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
+      `select r.status, r.event_id::text as event_id, r.source, r.member_id, m.family_id::text as family_id, r.order_id, o.payer_guardian_id::text as payer_id, r.payment_status, r.amount_paid_cents, m.location_id as home, btrim(concat_ws(' ', m.first_name, m.last_name)) as name,
               o.method_label, o.invoice_number, o.total_cents, o.seats, ${ORDER_MONEY_BACK}, (select p.payment_ref from manual_payments p where p.claim_key = o.claim_key and p.entry_type = 'payment' limit 1) as payment_ref
          from event_registrations r join members m on m.id = r.member_id left join event_orders o on o.id = r.order_id
         where r.id = $1 for update of r`, [id])).rows[0];
+    // It was moved to another time between the first look and the lock: the row locked above is not its event any more.
+    if (String(row.event_id) !== String(found.event_id)) throw refuse(409, 'moved', 'This sign-up was just moved to another time. Look at it again. Nothing was changed.');
     if (row.status === 'cancelled') return { status: 200, body: { cancelled: true, already: true, message: 'This sign-up is already canceled.' } };
-    if (row.source != null || isPrivateLessonRow(event as { instructor_id: unknown; name: unknown })) throw refuse(409, 'call_school', 'Call the school to cancel this one. Nothing was changed.');
-    if (event.day && String(event.day) <= chicagoToday()) throw refuse(409, 'too_late', 'It is too late to cancel this online. Call the school. Nothing was changed.');
+    const isLesson = isPrivateLessonRow(event as { instructor_id: unknown; name: unknown });
+    if (row.source != null || (isLesson && !lessonRule)) throw refuse(409, 'call_school', 'Call the school to cancel this one. Nothing was changed.');
+    // A lesson goes by the hour, and by its own rule.
+    const lesson = isLesson ? await lessonRule!(client, { registrationId: id, eventId: String(found.event_id) }) : null;
+    if (!lesson && event.day && String(event.day) <= chicagoToday()) throw refuse(409, 'too_late', 'It is too late to cancel this online. Call the school. Nothing was changed.');
     await client.query(`update event_registrations set status = 'cancelled' where id = $1`, [id]);
     if (row.status === 'registered') await client.query(`update events set registered = greatest(coalesce(registered, 0) - 1, 0) where id = $1`, [found.event_id]);
     await closeStillOnRoster(client as unknown as Queryable, id);
@@ -736,20 +769,39 @@ export async function cancelFamilyRegistration(pool: SqlPool, actor: Actor, memb
     const scope = row.family_id ? await payerOf(client as unknown as Queryable, actor, String(row.family_id)) : null;
     const shown = !scope || mayShowBought(scope, desk ? desk.payerGuardianId : row.payer_id == null ? null : String(row.payer_id));
     const extra = await tournamentSpotGone(client, id, actor.email);
-    const plain = givenUpNote(spot, `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
+    // A lesson canceled too late for a refund leaves nothing for the school to do.
+    const plain = lesson && !lesson.owed ? null : givenUpNote(spot, lesson
+      ? `${lesson.why} ${money(paidCents)} was paid${how ? ` with ${how}` : ''}, and the rule gives it back in full. Nothing was refunded yet: refund it from the payment.`
+      : `${money(paidCents)} was paid${how ? ` with ${how}` : ''}. Nothing was refunded.`);
     const story = plain && extra ? `${plain} ${extra.text}` : plain || (extra?.alone ? `${extra.text} ${extra.todo}` : null);
     const note = story && !shown && (plain || extra?.moneyOpen) ? `${story} Two people pay for this family, and the parent who canceled may not be the one who paid. Talk about the money only with the one who paid.` : story;
     if (note) {
       await addPaymentTask(client, {
         key: `event-cancel:${id}`, locationId: String(event.location_id || row.home), memberId: String(row.member_id),
         paymentRef: paymentRef == null ? null : String(paymentRef), invoiceNumber: desk?.invoiceNumber || (row.invoice_number == null ? null : String(row.invoice_number)),
-        title: 'A family canceled a paid event',
+        title: lesson ? 'Refund a private lesson' : 'A family canceled a paid event',
         body: `${row.name} canceled ${event.name}${event.day ? ` on ${event.day}` : ''}. ${note}`,
       });
     }
     await client.query(
       `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail) values ($1, 'event_canceled_by_family', 'event_registration', $2, $3, $4::jsonb)`,
-      [actor.email, id, String(event.location_id || row.home), JSON.stringify({ eventId: found.event_id, paidCents, refundedCents: spot.refundedCents, returnedCents: spot.returnedCents, disputedCents: spot.disputedCents })]);
+      [actor.email, id, String(event.location_id || row.home), JSON.stringify({ eventId: found.event_id, paidCents, refundedCents: spot.refundedCents, returnedCents: spot.returnedCents, disputedCents: spot.disputedCents, ...(lesson ? { lesson: true, refundOwed: lesson.owed } : {}) })]);
+    if (lesson) {
+      const back = lesson.owed && spot.leftCents > 0;
+      return {
+        status: 200,
+        body: {
+          cancelled: true, already: false, ...(shown ? spot : spotMoney(0, { total: 0, refunded: 0, returned: 0, disputed: 0, seats: spot.people })),
+          lesson: { refund: lesson.owed ? 'full' : 'none', refundCents: shown && back ? spot.leftCents : 0 },
+          message: ['Canceled.', lesson.why,
+            !lesson.owed ? 'There is no refund.'
+              : !back ? ''
+                : shown ? `Your refund is ${money(spot.leftCents)}. The school sends it back ${how ? `to ${how}` : 'the way you paid'}.`
+                  : 'The school sends the refund to the parent who paid.',
+          ].filter(Boolean).join(' '),
+        },
+      };
+    }
     return {
       status: 200,
       body: {

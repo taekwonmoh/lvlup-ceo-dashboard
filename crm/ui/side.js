@@ -13,19 +13,20 @@
    * where: r = rail, b = phone bar, m = More, f = Find. need: a list in `sides` that may not be empty. */
   var MENU = [
     { id: 'today', group: 'Desk', title: 'Today', icon: 'home', tab: 'today', hash: '#today', where: 'rbf', hint: 'Who comes today, and what needs a look' },
-    { id: 'clock', group: 'Desk', title: 'Clock in or out', short: 'Clock', icon: 'clock', where: 'rm' },
+    // One row for the time clock and the staff schedule. It opens the Staff page (staffPage in staff.js).
+    { id: 'clock', group: 'Desk', title: 'Staff', icon: 'clock', where: 'rm' },
     { id: 'parties', group: 'Programs', title: 'Parties', icon: 'cake', act: 'party-list', hash: '#parties', where: 'rbf', hint: 'Birthday parties and their times' },
     { id: 'afterschool', group: 'Programs', title: 'After School', icon: 'kids', tab: 'afterschool', hash: '#afterschool', where: 'rbf', need: 'afterSchool', hint: 'Check in, and picked up by whom' },
     { id: 'camps', group: 'Programs', title: 'Camps', icon: 'tent', tab: 'camps', hash: '#camps', where: 'rmf', need: 'camps', hint: 'Camp weeks and no-school days, with the number of spots' },
     { id: 'nights', group: 'Programs', title: 'Parent Night Out', short: 'Night Out', icon: 'moon', tab: 'nights', hash: '#nights', where: 'rmf', need: 'camps', hint: 'The next nights, with the number of spots' },
-    { id: 'academy', group: 'Programs', title: 'Movement Academy', short: 'Academy', icon: 'star', tab: 'academy', hash: '#academy', where: 'rmf', need: 'camps', hint: 'The weekly classes, with the number of spots' },
+    { id: 'academy', group: 'Programs', title: 'Movement Academy', short: 'Academy', icon: 'lessons', tab: 'academy', hash: '#academy', where: 'rmf', need: 'camps', hint: 'The weekly classes, with the number of spots' },
     { id: 'inbox', group: 'Families and money', title: 'Messages', icon: 'message', tab: 'inbox', hash: '#messages', where: 'rbf', hint: 'Every text and email, in and out' },
     { id: 'pos', group: 'Families and money', title: 'Shop', icon: 'bag', tab: 'pos', hash: '#pos', where: 'rmf', hint: 'Sell an item or another charge' },
-    { id: 'money', group: 'Families and money', title: 'Billing', icon: 'chart', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
+    { id: 'money', group: 'Families and money', title: 'Billing', icon: 'billing', tab: 'money', hash: '#billing', where: 'rmf', hint: 'Payments and balances' },
     // Only while its switch is on (tabAllowed in staff.js).
-    { id: 'prices', group: 'Families and money', title: 'Price sheet', short: 'Prices', icon: 'card', tab: 'prices', hash: '#prices', where: 'rmf', hint: 'What everything costs' },
+    { id: 'prices', group: 'Families and money', title: 'Price sheet', short: 'Prices', icon: 'tag', tab: 'prices', hash: '#prices', where: 'rmf', hint: 'What everything costs' },
     { id: 'floor', group: 'Families and money', title: 'Failed payments', short: 'Failed', icon: 'alert', act: 'cmd-go', tab: 'floor', hash: '#failed-payments', floor: '#failed-payments', right: 'billing', where: 'rmf', hint: 'Declined payments' },
-    { id: 'leads', group: 'More', title: 'Leads', icon: 'star', act: 'member-stage', hash: '#leads', where: 'mf', hint: 'New families who asked about a program' },
+    { id: 'leads', group: 'More', title: 'Leads', icon: 'leads', act: 'member-stage', hash: '#leads', where: 'mf', hint: 'New families who asked about a program' },
     { id: 'waivers', group: 'More', title: 'Waivers', icon: 'check', tab: 'waivers', hash: '#waivers', where: 'mf', hint: 'Who signed, and who did not' },
     { id: 'settings', group: 'More', title: 'Settings', icon: 'grid', act: 'people-view', hash: '#settings', where: 'mf', hint: 'Staff access and the locations' },
     // Not in a menu, but Find opens them: a student's page needs the first, a new event needs the second.
@@ -252,13 +253,14 @@
   /* ---- drawing ---- */
   function arrows() { return '<svg class="ico sd-arrows" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></svg>'; }
   function mark(which) {
-    if (which === 'goninja') return '<img class="sd-logo go" src="../../images/goninja-logo-white.png" alt="">';
-    if (which === 'lvlup') return '<img class="sd-logo lv" src="../../images/lvlup-logo.png" alt="">';
+    // Every place the switch is drawn is white, so both are the logos made for a light page: the whole
+    // LVLUP wordmark in blue, and the Go Ninja logo with GO in black. The white Go Ninja logo showed only NINJA.
+    if (which === 'goninja') return '<img class="sd-logo go" src="../../images/goninja-logo.png" alt="">';
+    if (which === 'lvlup') return '<img class="sd-logo lv" src="../../images/lvlup-wordmark.png" alt="">';
     return '<span class="sd-all">All ' + (listOf('lvlup').length + listOf('goninja').length) + '</span>';
   }
-  /** Both logos, LVLUP then Go Ninja. The phone keeps the word Both: its button is light, and the Go Ninja logo is white. */
+  /** Both logos side by side, LVLUP then Go Ninja, on a phone too. */
   function bothMarks(where) {
-    if (where === 'phone') return '<strong class="sd-both">Both</strong>';
     return '<span class="sd-pair">' + mark('lvlup') + mark('goninja') + '</span>';
   }
   function about(which) {
@@ -324,7 +326,7 @@
     var group = '';
     return list.map(function (row) {
       var head = row.group === group ? '' : '<p class="rail-label">' + (group = row.group) + '</p>';
-      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide).replace(/Clock in or out/, where === 'ipad' && !ctx.wide ? row.short : row.title);
+      if (row.id === 'clock') return head + ctx.clock(where === 'more' ? 'big' : 'railbtn', where === 'ipad' && !ctx.wide);
       var on = row.id === page;
       if (where === 'more') return head + '<button type="button" class="big' + (on ? ' primary' : '') + '"' + attrs(row) + (on ? ' aria-current="page"' : '') + '>' + row.title + badge(ctx, row) + '</button>';
       var mark = badge(ctx, row);

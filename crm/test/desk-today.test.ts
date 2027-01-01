@@ -159,7 +159,7 @@ test('the staff today screen greets at the top, then the Vital Stats dashboard, 
   // the pulse via afterToday, between the Today tiles and the tuition check).
   // The operational list stays collapsible. The Today name-search check-in
   // card is gone; search and the door desk still check students in.
-  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ \(view === 'desk' \? checkinWaiverHold\(\) : ''\) \+ todaySwitch\(view\) \+ ops/);
+  assert.match(today, /homeGreeting\(\) \+ enrollCta \+ pulse \+ \(view === 'desk' \? checkinWaiverHold\(\) : ''\) \+ todaySwitch\(view\) \+ \(view === 'desk' \? holdCancelTodayHtml\(\) : ''\) \+ ops/);
   assert.match(today, /afterToday: strip/);
   assert.match(today, /var opsInner = body \+ attention \+ ask;/);
   assert.match(today, /class="home-ops"/);

@@ -202,7 +202,7 @@ test('on a phone the Go Ninja side keeps its two rows: the switch, then the loca
   }
 });
 
-test('Both shows the two logos on the dark menu, and the word Both on a phone', { skip }, async () => {
+test('Both shows the two logos side by side on the white menu, on a phone too, and each can be read on white', { skip }, async () => {
   const logos = () => run(`(() => {
     const btn = document.querySelector(window.innerWidth < 768 ? '.sd-phone .sd-now' : '.rail .sd-now');
     const pair = btn && btn.querySelector('.sd-pair');
@@ -218,7 +218,7 @@ test('Both shows the two logos on the dark menu, and the word Both on a phone', 
     };
   })()`);
   const overlap = (a: any, b: any) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
-  for (const [width, height] of [[1440, 900], [1181, 800], [1024, 768], [820, 1180]]) {
+  for (const [width, height] of [[1440, 900], [1181, 800], [1024, 768], [820, 1180], [430, 932], [390, 844], [375, 812]]) {
     const words = `Both at ${width}x${height}`;
     await open('both', width, height);
     const seen = await logos();
@@ -228,7 +228,8 @@ test('Both shows the two logos on the dark menu, and the word Both on a phone', 
     const [lv, go] = seen.logos;
     assert.match(lv.cls, /\blv\b/);
     assert.match(go.cls, /\bgo\b/);
-    const narrow = width >= 768 && width <= 1023;
+    // The slim menu of an iPad, and a small phone, have no room for a row: LVLUP sits over Go Ninja.
+    const narrow = (width >= 768 && width <= 1023) || width < 390;
     if (narrow) assert.ok(lv.bottom <= go.top + 1, `${words}: LVLUP is not above Go Ninja ${JSON.stringify(seen.logos)}`);
     else assert.ok(lv.right <= go.left + 1, `${words}: LVLUP is not left of Go Ninja ${JSON.stringify(seen.logos)}`);
     assert.equal(overlap(lv, go), false, `${words}: the logos overlap`);
@@ -239,17 +240,13 @@ test('Both shows the two logos on the dark menu, and the word Both on a phone', 
     for (const img of seen.logos) {
       assert.ok(img.left >= seen.btn.left - 0.5 && img.right <= seen.btn.right + 0.5 && img.top >= seen.btn.top - 0.5 && img.bottom <= seen.btn.bottom + 0.5, `${words}: a logo is cut off ${JSON.stringify(img)} in ${JSON.stringify(seen.btn)}`);
       assert.ok(img.right <= seen.wide, `${words}: a logo is wider than the page`);
-      if (seen.rail) assert.ok(img.left >= seen.rail.left - 0.5 && img.right <= seen.rail.right + 0.5, `${words}: a logo is wider than the menu`);
+      if (seen.rail && width >= 768) assert.ok(img.left >= seen.rail.left - 0.5 && img.right <= seen.rail.right + 0.5, `${words}: a logo is wider than the menu`);
     }
     if (width === 1440) {
       const rail = await look();
       assert.deepEqual([rail.rail.top, rail.rail.bottom], [97, 900], words);
     }
   }
-  await open('both', 375, 812);
-  const phone = await logos();
-  assert.equal(phone.both, true);
-  assert.equal(phone.logos.length, 0);
   for (const side of ['lvlup', 'goninja'] as const) {
     await open(side, 1440, 900);
     const one = await logos();
@@ -257,10 +254,30 @@ test('Both shows the two logos on the dark menu, and the word Both on a phone', 
     assert.equal(one.both, false, side);
     assert.equal(one.logos[0].loaded, true, side);
   }
+  // On white, with dark ink of its own: the white Go Ninja logo showed only NINJA, and the LVLUP arrow is not the wordmark.
+  for (const [side, width] of [['both', 1440], ['goninja', 1440], ['lvlup', 1440], ['both', 375], ['goninja', 375]] as const) {
+    await open(side, width, 812);
+    const ink = await run(`(() => [...document.querySelectorAll('.rail .sd-now img.sd-logo, .sd-phone .sd-now img.sd-logo')].filter(img => img.getBoundingClientRect().width > 0).map(img => {
+      let back = 'rgba(0, 0, 0, 0)';
+      for (let el = img; el && back === 'rgba(0, 0, 0, 0)'; el = el.parentElement) back = getComputedStyle(el).backgroundColor;
+      const pen = document.createElement('canvas'); pen.width = img.naturalWidth; pen.height = img.naturalHeight;
+      const ctx = pen.getContext('2d'); ctx.drawImage(img, 0, 0);
+      const px = ctx.getImageData(0, 0, pen.width, pen.height).data;
+      let solid = 0, pale = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200) { solid += 1; if (px[i] > 235 && px[i + 1] > 235 && px[i + 2] > 235) pale += 1; }
+      return { file: img.src.split('/').pop(), back, wide: img.naturalWidth / img.naturalHeight, paleShare: solid ? pale / solid : 1 };
+    }))()`);
+    assert.ok(ink.length >= 1, `${side} ${width}`);
+    for (const one of ink) {
+      assert.equal(one.back, 'rgb(255, 255, 255)', `${side} ${width}: ${JSON.stringify(one)}`);
+      assert.ok(one.paleShare < 0.2, `${side} ${width}: most of ${one.file} is white on a white button`);
+      if (/lvlup/.test(one.file)) assert.ok(one.wide > 2.5, `${side} ${width}: ${one.file} is the arrow, not the wordmark`);
+    }
+  }
 });
 
 test('Go Ninja Today shows revenue at a computer, an iPad and a phone', { skip }, async () => {
-  for (const [width, height] of [[1440, 900], [820, 1180], [375, 812]]) {
+  for (const [width, height] of [[1440, 900], [820, 1180], [430, 932], [390, 844], [375, 812]]) {
     await open('goninja', width, height);
     await until("!!document.querySelector('.gn-numbers') && /total revenue/i.test(document.querySelector('.gn-numbers').innerText)");
     const seen = await run(`(() => {

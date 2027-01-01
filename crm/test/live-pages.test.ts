@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 import { ANA, CLASS, EVENT, PARENT, empty, full } from './live-desk-fixtures.ts';
 
-const PAGES = ['#today', '#radar', '#members', '#leads', '#trials', '#pipeline', '#audience', '#ads', '#map', '#funnel', '#testing', '#settings', '#schedule', '#events',
+const PAGES = ['#today', '#radar', '#members', '#cancels', '#leads', '#trials', '#pipeline', '#audience', '#ads', '#map', '#funnel', '#testing', '#settings', '#schedule', '#events',
   '#private-lessons', '#messages', '#pos', '#door', '#failed-payments', '#card-rescue', '#billing', '#billing-run', '#transactions', '#waivers'];
 const WIDTHS = [1280, 375];
 const refuse = (status: number, code: string) => (): Reply => ({ status, body: { error: { code, message: 'Not available.' } } });
@@ -79,11 +79,11 @@ test('pages that run on made-up people are not in the menu, Find, or behind an o
     const desk = bootDesk(hash, full);
     await desk.settle();
     desk.click('cmd-open');
-    for (const gone of ['data-tab="shift"', 'data-tab="feedback"', 'data-view="camp"', 'data-view="legacy"', 'data-view="cancels"', 'data-view="social"', 'data-view="reviews"', 'data-view="metrics"', 'data-hash="#shift"']) {
+    for (const gone of ['data-tab="shift"', 'data-tab="feedback"', 'data-view="camp"', 'data-view="legacy"', 'data-view="social"', 'data-view="reviews"', 'data-view="metrics"', 'data-hash="#shift"']) {
       assert.equal(desk.html().includes(gone), false, `${hash} still offers ${gone}`);
     }
   }
-  for (const hash of ['#shift', '#metrics', '#camp', '#academy', '#legacy', '#cancels', '#photos', '#referrals', '#reviews', '#social', '#member-profile', '#member-household', '#member-add', '#member-history', '#member-view', '#member-refund', '#money', '#household', '#proshop', '#dunning', '#rescue', '#quizzes', '#feedback']) {
+  for (const hash of ['#shift', '#metrics', '#camp', '#academy', '#legacy', '#photos', '#referrals', '#reviews', '#social', '#member-profile', '#member-household', '#member-add', '#member-history', '#member-view', '#member-refund', '#money', '#household', '#proshop', '#dunning', '#rescue', '#quizzes', '#feedback']) {
     const desk = bootDesk(hash, full);
     await desk.settle();
     assert.deepEqual(wrongLines(desk.html()), [], hash);

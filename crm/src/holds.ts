@@ -1,6 +1,7 @@
 /** Hold and cancel rules the billing job will enforce. No money moves here. */
 
-export const NOTICE_DAYS = 30;
+/** Flex and monthly memberships need no notice. Kept so older callers still compile. */
+export const NOTICE_DAYS = 0;
 
 export type HoldFeePolicy = {
   enabled: boolean;
@@ -35,8 +36,7 @@ export function billingDecision(input: {
   paidThroughOn: string | null;
   hold: { status: string; startOn: string; endOn: string } | null;
   cancelReceivedOn: string | null;
-  /** Staff-chosen cancel date. When set, drafts on or after this date stop,
-   *  including a date later than received + 30 days. */
+  /** Staff-chosen cancel date. When set, drafts on or after this date stop. */
   cancelEffectiveOn?: string | null;
   holdFee: HoldFeePolicy;
 }): BillDecision {
@@ -60,8 +60,8 @@ export function billingDecision(input: {
   if (input.cancelEffectiveOn) {
     if (input.nextBillOn >= input.cancelEffectiveOn) return { bill: false, reason: 'notice_complete', holdFeeCents: 0 };
   } else if (input.cancelReceivedOn) {
-    const end = earliestCompletion(input.cancelReceivedOn);
-    if (input.nextBillOn >= end) return { bill: false, reason: 'notice_complete', holdFeeCents: 0 };
+    // Cancel anytime: no further bill after the request. Access stays through the paid-through day.
+    if (input.nextBillOn >= input.cancelReceivedOn) return { bill: false, reason: 'notice_complete', holdFeeCents: 0 };
   }
   return { bill: true, reason: 'due', holdFeeCents: 0 };
 }

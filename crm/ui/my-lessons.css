@@ -1,0 +1,97 @@
+/* My lessons, at the top of Private Lessons. White page, blue only for accents, the system font.
+   One column on a phone; the profile beside the week on a wide screen. */
+.myl-panel { margin: 0 0 28px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif; color: var(--fg, #111827); }
+body[data-app="staff"] .myl-panel .myl-h, .myl-h { margin: 0 0 2px; font-size: 1.25rem; font-weight: 700; letter-spacing: -.01em; }
+.myl-sub { margin: 0 0 12px; color: var(--muted, #6b7280); }
+.myl-who { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.myl-who .chip, .myl-nav .chip { min-height: 40px; }
+.myl-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.myl-main { display: grid; gap: 14px; min-width: 0; }
+body[data-app="staff"] .myl-panel .myl-card, .myl-card { margin: 0; padding: 16px; background: #fff; border: 1px solid var(--line, #e5e7eb); border-radius: 14px; box-shadow: none; min-width: 0; }
+.myl-card h3 { margin: 0 0 8px; font-size: 1.02rem; font-weight: 700; }
+.myl-photo-row { display: flex; gap: 14px; align-items: center; margin: 0 0 6px; }
+.myl-photo { flex: none; width: 84px; height: 84px; border-radius: 50%; object-fit: cover; background: var(--accent-soft, #eef3ff); }
+.myl-nophoto { display: grid; place-items: center; color: var(--accent, #0058f8); font-size: 1.5rem; font-weight: 700; }
+.myl-name { margin: 0 0 2px; font-size: 1.05rem; font-weight: 700; }
+.myl-file { position: relative; display: inline-block; cursor: pointer; }
+.myl-file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.myl-file:focus-within .textbtn { outline: 2px solid var(--accent, #0058f8); outline-offset: 2px; }
+.myl-label { display: block; margin: 12px 0 4px; color: var(--muted, #6b7280); font-size: .8rem; font-weight: 650; }
+.myl-panel input[type="text"], .myl-panel input[type="number"], .myl-panel input[type="date"], .myl-panel input[type="time"], .myl-panel select, .myl-panel textarea {
+  width: 100%; min-height: 44px; box-sizing: border-box; padding: 9px 11px; border: 1px solid var(--line, #d1d5db); border-radius: 10px; background: #fff; color: inherit; font: inherit; }
+.myl-panel textarea { min-height: 120px; resize: vertical; line-height: 1.45; }
+.myl-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.myl-money { position: relative; }
+.myl-money span { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted, #6b7280); }
+.myl-money input { padding-left: 24px !important; }
+.myl-save { margin-top: 14px; }
+.myl-fine { margin: 8px 0 0; color: var(--muted, #6b7280); font-size: .84rem; line-height: 1.4; }
+.myl-ok { margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; background: var(--accent-soft, #eef3ff); color: var(--accent, #0058f8); font-weight: 600; }
+.myl-bad { margin: 10px 0; padding: 9px 12px; border-radius: 10px; background: #fef2f2; color: #991b1b; }
+.myl-quiet { color: var(--muted, #6b7280); }
+.myl-weekhead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.myl-weekhead h3 { margin: 0; }
+.myl-nav { display: flex; gap: 6px; }
+.myl-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 12px; color: var(--muted, #6b7280); font-size: .82rem; }
+.myl-key span { white-space: nowrap; }
+.myl-dot { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; vertical-align: -1px; }
+.myl-dot-open { background: #fff; border: 2px solid var(--accent, #0058f8); box-sizing: border-box; }
+.myl-dot-booked { background: var(--accent, #0058f8); }
+.myl-dot-busy { background: #d1d5db; }
+.myl-dot-blocked { background: #f59e0b; }
+.myl-week { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.myl-day { padding: 10px; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; min-width: 0; }
+.myl-day h4 { margin: 0 0 8px; font-size: .92rem; font-weight: 600; }
+.myl-day h4 span { color: var(--muted, #6b7280); font-weight: 650; text-transform: uppercase; font-size: .74rem; letter-spacing: .04em; margin-right: 4px; }
+.myl-today { border-color: var(--accent, #0058f8); }
+.myl-today h4 { color: var(--accent, #0058f8); }
+.myl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.myl-item { display: grid; gap: 1px; padding: 8px 10px; border-radius: 10px; border-left: 4px solid transparent; font-size: .88rem; line-height: 1.35; overflow-wrap: anywhere; }
+.myl-time { font-weight: 650; font-variant-numeric: tabular-nums; }
+.myl-what { color: var(--fg, #111827); }
+.myl-why { color: #92400e; font-size: .82rem; }
+.myl-busy { background: #f3f4f6; color: var(--muted, #6b7280); }
+.myl-busy .myl-what, .myl-busy .myl-time { color: var(--muted, #6b7280); font-weight: 500; }
+.myl-open { background: #fff; border: 1px solid var(--accent, #0058f8); border-left-width: 4px; }
+.myl-booked { background: var(--accent-soft, #eef3ff); border-left-color: var(--accent, #0058f8); }
+.myl-blocked { background: #fffbeb; border-left-color: #f59e0b; }
+.myl-item .textbtn { justify-self: start; margin-top: 2px; min-height: 32px; padding: 0; font-size: .84rem; }
+.myl-confirm { margin-top: 6px; padding: 8px; border-radius: 8px; background: #fff; }
+.myl-confirm p { margin: 0 0 8px; }
+.myl-none { margin: 0 0 8px; color: var(--muted, #9ca3af); font-size: .86rem; }
+.myl-addbtn { width: 100%; min-height: 40px; margin-top: 8px; border: 1px dashed var(--accent, #0058f8); border-radius: 10px; background: #fff; color: var(--accent, #0058f8); font: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; }
+.myl-addform { margin: 0 0 14px; padding: 14px; border: 1px solid var(--accent, #0058f8); border-radius: 12px; background: #fff; }
+.myl-addform h4 { margin: 0; font-size: .98rem; }
+.myl-addgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.myl-addform .big { margin-top: 10px; }
+.myl-warn { border-color: #f3e0b5 !important; }
+.myl-n { display: inline-block; min-width: 22px; padding: 1px 7px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: .8rem; text-align: center; vertical-align: 1px; }
+.myl-rule { margin: 0; padding-left: 18px; line-height: 1.5; font-size: .93rem; }
+@media (min-width: 720px) {
+  .myl-week { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .myl-day { padding: 8px 6px; }
+  .myl-item { padding: 6px 7px; font-size: .8rem; }
+  .myl-addgrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@media (min-width: 1180px) {
+  .myl-cols { grid-template-columns: 320px minmax(0, 1fr); }
+}
+
+/* The staff schedule beside the lessons: shifts are only shown, approved time off closes the day. */
+.myl-dot-shift { background: #bfdbfe; }
+.myl-dot-timeoff { background: repeating-linear-gradient(45deg, #9ca3af 0 2px, #e5e7eb 2px 4px); }
+.myl-shift { background: #fff; border: 1px dashed #93c5fd; color: var(--muted, #6b7280); }
+.myl-shift .myl-what, .myl-shift .myl-time { color: #1d4ed8; font-weight: 500; }
+.myl-timeoff { background: repeating-linear-gradient(45deg, #f3f4f6 0 6px, #e5e7eb 6px 12px); color: #374151; }
+.myl-sched { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line, #e5e7eb); }
+.myl-link { margin-top: 10px; }
+.myl-link select { min-height: 44px; max-width: 100%; }
+
+.myl-schools { border: 0; margin: 14px 0 0; padding: 0; }
+.myl-check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: .95rem; }
+.myl-check input { width: 20px; height: 20px; accent-color: var(--blue, #2563eb); }
+
+.myl-setup { margin: 0 0 14px; }
+/* An event that does not block lessons: there to be seen, with no gray block behind it. */
+.myl-info { background: transparent; border: 1px dashed var(--line, #e5e5e7); color: var(--muted, #6b7280); }
+.myl-info .myl-what, .myl-info .myl-time { color: var(--muted, #6b7280); font-weight: 500; }
