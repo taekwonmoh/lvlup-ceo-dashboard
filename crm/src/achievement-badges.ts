@@ -60,7 +60,7 @@ export const BADGES: BadgeDef[] = [
   { key: 'event_1', group: 'community', name: 'Joined In', how: 'Come to a LVLUP event.', stat: 'events', need: 1 },
   { key: 'events_5', group: 'community', name: 'Always There', how: 'Come to 5 LVLUP events.', stat: 'events', need: 5 },
   { key: 'camp_1', group: 'community', name: 'Camper', how: 'Come to a LVLUP camp.', stat: 'camps', need: 1 },
-  { key: 'referral_1', group: 'community', name: 'Brought a Friend', how: 'A friend your family sent joins LVLUP.', stat: 'referrals', need: 1 },
+  { key: 'referral_1', group: 'community', name: 'LVLUP Ambassador', how: 'A friend your family sent joins LVLUP.', stat: 'referrals', need: 1 },
 
   { key: 'respect', group: 'character', name: 'Respect', how: 'Given by an instructor for showing respect.' },
   { key: 'leadership', group: 'character', name: 'Leadership', how: 'Given by an instructor for leading by example.' },
@@ -70,6 +70,7 @@ export const BADGES: BadgeDef[] = [
   { key: 'years_1', group: 'loyalty', name: 'One Year Strong', how: 'Train with LVLUP for 1 year.', stat: 'years', need: 1 },
   { key: 'years_3', group: 'loyalty', name: 'Three Years Strong', how: 'Train with LVLUP for 3 years.', stat: 'years', need: 3 },
   { key: 'years_5', group: 'loyalty', name: 'Five Years Strong', how: 'Train with LVLUP for 5 years.', stat: 'years', need: 5 },
+  { key: 'years_10', group: 'loyalty', name: 'Decade Club', how: 'Train with LVLUP for 10 years.', stat: 'years', need: 10 },
 ];
 
 const BY_KEY = new Map(BADGES.map(badge => [badge.key, badge]));
