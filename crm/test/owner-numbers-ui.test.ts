@@ -5,7 +5,7 @@ import { full, ok } from './live-desk-fixtures.ts';
 import { bootDesk, type Reply } from './live-desk-harness.ts';
 
 type Special = (path: string, body: any, method: string, query: URLSearchParams) => Reply | undefined;
-async function open(hash: string, special: Special = () => undefined, me: Record<string, unknown> = {}) {
+async function open(hash: string, special: Special = () => undefined, me: Record<string, unknown> = {}, day = '') {
   const asked: string[] = [];
   const sent: Array<{ path: string; body: any }> = [];
   const page = bootDesk(hash, (path, body, method = 'GET', query) => {
@@ -15,7 +15,7 @@ async function open(hash: string, special: Special = () => undefined, me: Record
     if (reply) return reply;
     if (path === '/v1/staff/me' || path === '/v1/me') return ok({ ...(full(path).body as object), canFinance: true, access: { revenue: true, billing: true, pos: true, messaging: true }, ...me });
     return full(path);
-  }, 1280);
+  }, 1280, '', {}, false, day);
   await page.settle();
   const click = async (act: string, attrs: Record<string, string> = {}) => { page.click(act, attrs); await page.settle(); };
   return { ...page, asked, sent, click, text: () => page.html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ') };
@@ -212,6 +212,69 @@ test('the line about website cancellations is right under the status, before any
   const html = (await open('#billing-run', billing({ runs: [RUN] }))).html();
   const line = html.indexOf('Cancellations come by email');
   assert.ok(line > 0 && line < html.indexOf('Needs attention'), 'where it was');
+});
+
+const DAY = '2027-01-01';
+const DAY_NEXT = '2027-01-02';
+const dayBilling = (over: { today?: unknown; runs?: unknown[]; stopped?: unknown[]; lines?: unknown[]; preview?: unknown[] } = {}): Special => (path, _body, method, query) => {
+  if (method !== 'GET' || !path.startsWith('/v1/admin/billing/')) return undefined;
+  if (path.endsWith('/config')) return ok({ config: { enabled: true, dryRun: false, retryDays: [3] }, chargingOn: true, nextRun: { on: DAY_NEXT, at: DAY_NEXT + 'T12:00:00.000Z' }, canAct: true, canChangeAll: true,
+    schools: [{ locationId: 'waunakee', on: true, paused: false, startOn: DAY }, { locationId: 'verona', on: true, paused: false, startOn: DAY }] });
+  if (path.endsWith('/runs')) return ok({ runs: over.runs || [], stopped: over.stopped || [], today: over.today === undefined ? null : over.today });
+  if (path.endsWith('/runs/today')) return ok({ ...(over.today as object || {}), lines: over.lines || [] });
+  if (path.includes('/runs/')) return ok({ lines: over.lines || [] });
+  if (path.endsWith('/preview')) return ok({ on: query.get('on'), asOf: DAY, gymdeskPaymentsThrough: {}, lines: over.preview || [], totals: { chargeCount: 18, tuitionCents: 1, feeCents: 0, totalCents: 287000, readyCount: 18, readyCents: 287000, skippedCount: 0, decisionCount: 0 } });
+  if (path.endsWith('/attention')) return ok({ items: [], waiting: [] });
+  return ok({});
+};
+const DAY_LINES = [
+  { scheduleId: 's1', membershipId: 'ms1', memberId: 'm1', memberNames: 'Ava Sample', locationId: 'waunakee', status: 'charged', totalCents: 7000, reasonText: '' },
+  { scheduleId: 's2', membershipId: 'ms2', memberId: 'm2', memberNames: 'Zoe Sample', locationId: 'waunakee', status: 'charged', totalCents: 5000, reasonText: '' },
+  { scheduleId: 's3', membershipId: 'ms3', memberId: 'm3', memberNames: 'Vic Sample', locationId: 'verona', status: 'charged', totalCents: 4000, reasonText: '' },
+  { scheduleId: 's4', membershipId: 'ms4', memberId: 'm4', memberNames: 'Ned Sample', locationId: 'waunakee', status: 'charged', totalCents: 6000, reasonText: '' },
+  { scheduleId: 's5', membershipId: 'ms5', memberId: 'm5', memberNames: 'Dan Sample', locationId: 'waunakee', status: 'declined', totalCents: 9000, reasonText: 'The card was declined.' },
+  { scheduleId: 's6', membershipId: 'ms6', memberId: 'm6', memberNames: 'Eve Sample', locationId: 'verona', status: 'error', totalCents: 3000, reasonText: 'The charge did not go through.' },
+];
+const DAY_TODAY = {
+  runDate: DAY, laterRuns: true, going: false, chargedCount: 4, chargedCents: 22000, declinedCount: 1, errorCount: 1, unconfirmedCount: 0, leftoverCount: 0,
+  schools: {
+    waunakee: { chargedCount: 3, chargedCents: 18000, declinedCount: 1, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0 },
+    verona: { chargedCount: 1, chargedCents: 4000, declinedCount: 0, errorCount: 1, unconfirmedCount: 0, leftoverCount: 0 },
+  },
+};
+
+test('the card sums the whole billing day, labels later runs Today, and drops leftovers once they were charged', async () => {
+  const morning = { id: 'r9', runDate: DAY, mode: 'live', triggeredBy: 'cron', finishedAt: DAY + 'T12:05:00Z', chargedCount: 2, chargedCents: 12000, declinedCount: 1, errorCount: 0, unconfirmedCount: 0, leftoverCount: 2 };
+  const page = await open('#today', dayBilling({
+    runs: [morning],
+    today: DAY_TODAY,
+    lines: DAY_LINES,
+    stopped: [{ locationId: 'waunakee', text: 'The run ran out of time.', notReached: 2, runDate: DAY, triggeredBy: 'cron' }],
+  }), {}, DAY);
+  assert.match(page.text(), /Today: 4 paid, \$220\.00 \. 1 declined\. 1 did not go through\. See who paid See payments to fix/);
+  assert.doesNotMatch(page.text(), /This morning: 2 paid|wait for the next run|2 wait/);
+  assert.match(page.text(), /Tomorrow: 18 payments, \$2,870\.00 \. Show who/);
+  await page.click('on-run', {});
+  assert.match(page.text(), /Today All your schools · 4 payments, \$220\.00 With card fees\. Paid \(4\) Ava Sample Waunakee \$70\.00 Ned Sample Waunakee \$60\.00 Vic Sample Verona \$40\.00 Zoe Sample Waunakee \$50\.00 Declined \(1\) Dan Sample/);
+  assert.match(page.text(), /Did not go through \(1\) Eve Sample/);
+  assert.doesNotMatch(page.text(), /Waits for the next run/);
+  await page.click('on-close', {});
+  await page.click('school', { 'data-id': 'waunakee' });
+  assert.match(page.text(), /Today: 3 paid, \$180\.00 \. 1 declined/);
+  assert.doesNotMatch(page.text(), /Eve Sample|did not go through/);
+  await page.click('on-next', {});
+  assert.match(page.text(), /Tomorrow Waunakee/);
+  assert.deepEqual(page.sent, []);
+});
+
+test('with only the morning run the card still says This morning, and leftovers that remain still wait', async () => {
+  const morning = { id: 'r9', runDate: DAY, mode: 'live', triggeredBy: 'cron', finishedAt: DAY + 'T12:05:00Z', chargedCount: 2, chargedCents: 12000, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 2 };
+  const today = { runDate: DAY, laterRuns: false, going: false, chargedCount: 2, chargedCents: 12000, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 2,
+    schools: { waunakee: { chargedCount: 2, chargedCents: 12000, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 2 } } };
+  const page = await open('#today', dayBilling({ runs: [morning], today, lines: DAY_LINES.filter(line => line.status === 'charged').slice(0, 2) }), {}, DAY);
+  assert.match(page.text(), /This morning: 2 paid, \$120\.00 \. None declined\. 2 wait for the next run/);
+  assert.match(page.text(), /Tomorrow: 18 payments, \$2,870\.00/);
+  assert.doesNotMatch(page.text(), /Today:/);
 });
 
 test('with no run yet the card gives the first day, and a run that stopped comes first on the page', async () => {
