@@ -122,6 +122,7 @@ import { handlePayroll, isPayrollPath } from '../../src/payroll.ts';
 import { handleConversionEnroll, isConversionEnrollPath } from '../../src/conversion-enroll.ts';
 import { handleFamilyEnroll, isFamilyEnrollPath } from '../../src/family-enroll.ts';
 import { handleAchievements, isAchievementPath } from '../../src/achievements.ts';
+import { handleLifeLinks, isLifeLinkPath } from '../../src/lifelinks.ts';
 import { handleFamilyReferrals, isFamilyReferralPath, isPublicReferralLinkPath, publicReferralLink } from '../../src/family-referral-routes.ts';
 import { handleEnrollHousehold, isEnrollHouseholdPath } from '../../src/enroll-household.ts';
 import { handleFirstClassPublic, handleFirstClassStaff, isFirstClassStaffPath, isPublicFirstClassPath } from '../../src/first-class-routes.ts';
@@ -2544,6 +2545,10 @@ export async function dispatchCrm(input: {
     // LVLUP badges: the family's own students, and the staff Badges page. Off until the switch achievements is on.
     if (isAchievementPath(parts)) {
       return await handleAchievements({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
+    }
+    // LVLUP LifeLinks: a family nominates its own student, and staff approve and hand out the clip. Off until the switch lifelinks is on.
+    if (isLifeLinkPath(parts)) {
+      return await handleLifeLinks({ method, parts, search: url.searchParams, actor, body: method === 'GET' ? {} : await readJson(), pool: pool as unknown as SqlPool });
     }
     // The desk's enrollment form, and website signups waiting for staff.
     if (isWebRequestPath(parts)) return await handleWebRequests({ method, parts, search: url.searchParams, actor, pool: pool as unknown as SqlPool });

@@ -80,6 +80,7 @@ export function familySelfServicePath(method: string, parts: string[]): boolean 
     || head === 'referral'
     || head === 'referral-link'
     || head === 'achievements'
+    || head === 'lifelinks'
     || head === 'payment-methods'
     || head === 'split';
 }

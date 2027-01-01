@@ -519,6 +519,7 @@
   if (location.hash === '#referrals') ui.tab = 'referrals';
   if (location.hash === '#prices') ui.tab = 'prices';
   if (location.hash === '#badges') ui.tab = 'badges';
+  if (location.hash === '#lifelinks') ui.tab = 'lifelinks';
   if (location.hash === '#radar' || location.hash === '#retention') ui.tab = 'radar';
   if (location.hash === '#family-requests') ui.tab = 'family-requests';
   if (location.hash === '#families-to-group') ui.tab = 'family-groups';
@@ -570,6 +571,8 @@
     ['prices', 'Price sheet', 'tag', 'Prices', 'people'],
     // Only while the switch achievements is on.
     ['badges', 'Badges', 'star', 'Badges', 'people'],
+    // Only while the switch lifelinks is on.
+    ['lifelinks', 'LifeLinks', 'link', 'LifeLinks', 'people'],
     ['events', 'Events', 'events', 'Events', 'people'],
     ['private-lessons', 'Private Lessons', 'lessons', 'Lessons', 'people'],
     ['inbox', 'Messages', 'message', 'Messages', 'people'],
@@ -584,7 +587,7 @@
    * row is not drawn. `shift` and `pulse` are pages of the sample studio only. */
   var MENU_TOP = ['today', 'schedule', 'inbox', 'staff', 'shift'];
   var MENU_GROUPS = [
-    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'badges', 'radar', 'waivers']],
+    ['people', 'People', 'users', ['people', 'leads', 'legacy', 'family-groups', 'family-requests', 'referrals', 'badges', 'lifelinks', 'radar', 'waivers']],
     ['programs', 'Events', 'star', ['events', 'parties', 'private-lessons', 'pulse']],
     ['money', 'Money', 'card', ['memberships', 'prices', 'pos', 'floor', 'money', 'doing']],
   ];
@@ -639,6 +642,7 @@
     if (id === 'referrals') return !!window.CrmReferrals && window.CrmReferrals.on();
     if (id === 'prices') return priceSheetOn();
     if (id === 'badges') return badgesOn();
+    if (id === 'lifelinks') return lifeLinksOn();
     if (shiftDesk() && shiftDesk().owns(id)) return shiftOn();
     return true;
   }
@@ -655,6 +659,7 @@
     }
     if (id === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
     if (id === 'badges') return '<h1>Badges</h1><p class="quiet" role="status">' + (window.CrmTools && window.CrmTools.known() ? 'Badges are not turned on.' : 'Loading.') + '</p>';
+    if (id === 'lifelinks') return '<h1>LifeLinks</h1><p class="quiet" role="status">' + (window.CrmTools && window.CrmTools.known() ? 'LifeLinks are not turned on.' : 'Loading.') + '</p>';
     if (id === 'prices') return '<h1>Price sheet</h1><p class="quiet" role="status">' + (window.CrmTools && window.CrmTools.known() ? 'The price sheet is not turned on.' : 'Loading.') + '</p>';
     if (id === 'memberships') return '<h1>Memberships</h1><div class="note" role="note">Your login does not enroll students, so it cannot open this page.</div>';
     return '<h1>' + (id === 'pos' ? 'Pro Shop' : 'Billing') + '</h1><div class="note" role="note">Your login cannot use ' + (id === 'pos' ? 'the shop' : 'billing') + '. An owner can turn it on in Settings, Staff access.</div>';
@@ -832,10 +837,12 @@
       if (!liveDesk() && (floorHash === '#card-rescue' || floorHash === '#rescue')) { title = 'Card rescue'; short = 'Rescue'; }
       else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) { title = 'Payments to fix'; short = 'To fix'; }
     }
+    // The row is only here while LifeLinks are on. Asked once for the school on screen, so the row has its count.
+    if (id === 'lifelinks') window.CrmLifeLinks.pull(priceCtx());
     return {
       id: id, title: title, short: short, icon: tab[2], attrs: ' data-act="tab" data-tab="' + id + '"',
       on: ui.tab === id && !(ui.partyScreen && id === 'today' && partyMenu('railbtn')),
-      count: id === 'family-requests' ? window.CrmFamilyRequests.count() : id === 'inbox' && center() ? center().badge(ui) : 0,
+      count: id === 'family-requests' ? window.CrmFamilyRequests.count() : id === 'lifelinks' ? window.CrmLifeLinks.count() : id === 'inbox' && center() ? center().badge(ui) : 0,
     };
   }
   /** `mode`: full is a wide side-menu row, short the narrow strip of an iPad, big a row of More on a phone.
@@ -1024,7 +1031,8 @@
       else if (/^#(failed-payments|dunning|card-rescue|rescue)$/.test(floorHash)) label = kind === 'short' ? 'To fix' : 'Payments to fix';
     }
     if (tab[0] === 'people') askPipelineCount();
-    var badge = tab[0] === 'people' ? (leadsBeside ? '' : countBadge(pipelineCounts().leads)) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
+    if (tab[0] === 'lifelinks') window.CrmLifeLinks.pull(priceCtx());
+    var badge = tab[0] === 'people' ? (leadsBeside ? '' : countBadge(pipelineCounts().leads)) : tab[0] === 'family-requests' ? countBadge(window.CrmFamilyRequests.count()) : tab[0] === 'lifelinks' ? countBadge(window.CrmLifeLinks.count()) : (tab[0] === 'inbox' && center() ? countBadge(center().badge(ui)) : '');
     // A wide side-menu row keeps the icon clear and puts the count on the right, the way Leads already does.
     // The phone bar and the narrow iPad strip keep the count on the icon.
     var onIcon = kind === 'short';
@@ -1705,7 +1713,7 @@
   /** The Go Ninja party board, or null in the preview studio, which shows sample parties. */
   function partyDesk() { return uiLib.dataMode() === 'live' ? window.CrmPartyDesk || null : null; }
   /** A shared iPad: the next person never sees the parties, children, contacts, or forms of the one before. */
-  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmBadges', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
+  function clearParties() { ui.studentSearches = {}; ['CrmPartyDesk', 'CrmClassList', 'CrmMembersList', 'CrmGnKid', 'CrmCampsDesk', 'CrmAfterSchoolSpots', 'CrmAfterSchool', 'CrmEventCancel', 'CrmWebAsks', 'CrmReferrals', 'CrmTournamentDesk', 'CrmPriceSheet', 'CrmBadges', 'CrmLifeLinks', 'CrmMyLessons'].forEach(function (name) { if (window[name] && window[name].reset) window[name].reset(); }); }
   /** Who the server says is signed in. Somebody else than before starts with nothing on screen. */
   function setActor(email) {
     if (ui.actorEmail && email && ui.actorEmail !== email) { clearParties(); if (shiftDesk()) shiftDesk().reset(); ui.actorRole = ''; }
@@ -1922,6 +1930,8 @@
   function priceSheetOn() { return liveDesk() && liveSignedIn() && !!window.CrmPriceSheet && window.CrmPriceSheet.on(); }
   /* ---- Badges (ui/achievements.js), behind the switch `achievements`. While it is off it is in no menu. LVLUP only. ---- */
   function badgesOn() { return liveDesk() && liveSignedIn() && !!window.CrmBadges && window.CrmBadges.on(); }
+  /* ---- LifeLinks (ui/lifelinks.js), behind the switch `lifelinks`. While it is off it is in no menu and nothing is asked for. LVLUP only. ---- */
+  function lifeLinksOn() { return liveDesk() && liveSignedIn() && !!window.CrmLifeLinks && window.CrmLifeLinks.on(); }
   function priceCtx() {
     return {
       esc: esc, api: uiLib.api, live: liveDesk() && liveSignedIn(),
@@ -2021,6 +2031,7 @@
     if (ui.tab === 'referrals' && window.CrmReferrals) return window.CrmReferrals.page();
     if (ui.tab === 'prices' && window.CrmPriceSheet) return window.CrmPriceSheet.page(priceCtx());
     if (ui.tab === 'badges' && window.CrmBadges) return window.CrmBadges.page(priceCtx());
+    if (ui.tab === 'lifelinks' && window.CrmLifeLinks) return window.CrmLifeLinks.page(priceCtx());
     return today();
   }
 
@@ -2184,7 +2195,7 @@
     var primary = BOTTOM.map(function (id) {
       return TABS.filter(function (tab) { return tab[0] === id; })[0];
     }).filter(Boolean);
-    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'badges' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
+    var moreOn = ui.moreOpen || (ui.partyScreen && ui.tab === 'today' && partyMenu('big')) || ui.tab === 'memberships' || ui.tab === 'badges' || ui.tab === 'lifelinks' || ui.tab === 'shift' || ui.tab === 'money' || ui.tab === 'inbox' || ui.tab === 'waivers' || ui.tab === 'floor' || ui.tab === 'pos' || ui.tab === 'pulse' || ui.tab === 'radar' || ui.tab === 'family-requests' || ui.tab === 'family-groups' || ui.tab === 'referrals' || ui.tab === 'prices' || ui.tab === 'private-lessons' || ui.tab === 'staff' || (shiftDesk() && shiftDesk().owns(ui.tab));
     return primary.map(function (tab) { return tabButton(tab, 'short'); }).join('') +
       '<button type="button" class="navbtn' + (moreOn ? ' on' : '') + '" data-act="more"' + (moreOn ? ' aria-current="page"' : '') + '>' +
       '<span class="nav-ico">' + uiLib.icon('grid') + (center() ? countBadge(center().badge(ui)) : '') + '</span><span>More</span></button>';
@@ -2236,6 +2247,7 @@
     }
     if (tabAllowed('family-groups')) rows.push({ kind: 'page', tab: 'family-groups', title: 'Families to group', hint: 'One family on separate accounts', words: 'household merge siblings duplicate', hash: '#families-to-group' });
     if (tabAllowed('badges')) rows.push({ kind: 'page', tab: 'badges', title: 'Badges', hint: 'A student’s badges, and give a character badge', words: 'badge achievement award respect leadership perseverance helping', hash: '#badges' });
+    if (tabAllowed('lifelinks')) rows.push({ kind: 'page', tab: 'lifelinks', title: 'LifeLinks', hint: 'Nominations to review, and clips to hand out', words: 'lifelink life link nomination nominate clip belt community home school work tourney', hash: '#lifelinks' });
     if (tabAllowed('prices')) rows.push({ kind: 'page', tab: 'prices', title: 'Price sheet', hint: 'What memberships, upgrades and fees cost', words: 'price cost how much tuition upgrade fee discount', hash: '#prices' });
     if (myTabs().some(function (tab) { return tab[0] === 'memberships'; })) rows.push({ kind: 'page', tab: 'memberships', title: 'Memberships', hint: 'Prices for sale, and who is on each', words: 'price plan tuition', hash: '#memberships' });
     if (partyMenu('railbtn')) rows.push({ kind: 'page', tab: 'today', title: 'Parties', hint: 'Go Ninja birthday parties and their times', words: 'party book', hash: '#parties' });
@@ -9537,6 +9549,8 @@
     if (asks && sideNow() !== 'goninja' && (again || ui.tab === 'family-requests' || !asks.state.data || asks.state.error)) asks.pull(familyCtx());
     if (window.CrmFamilyGroups && sideNow() !== 'goninja' && (again || ui.tab === 'family-groups')) window.CrmFamilyGroups.pull(familyGroupsCtx(), ui.tab === 'family-groups');
     if (ui.tab === 'referrals' && window.CrmReferrals) window.CrmReferrals.pull(true);
+    // The count on the menu row. Nothing is asked for while the switch is off, or on the Go Ninja side.
+    if (sideNow() !== 'goninja' && lifeLinksOn()) window.CrmLifeLinks.pull(priceCtx(), again || ui.tab === 'lifelinks');
   }
 
   function pullHq() {
@@ -12178,6 +12192,7 @@
     if (shiftDesk() && shiftDesk().handle(act, el)) return;
     if (window.CrmPriceSheet && window.CrmPriceSheet.handle(act, el, priceCtx())) return;
     if (window.CrmBadges && window.CrmBadges.handle(act, el, priceCtx())) return;
+    if (window.CrmLifeLinks && window.CrmLifeLinks.handle(act, el, priceCtx())) return;
     if (window.CrmMyLessons && window.CrmMyLessons.handle(act, el, myLessonsCtx())) return;
     if (/^sd-/.test(act) && window.CrmSide && window.CrmSide.handle(act, el, sideCtx())) return;
     if (/^(gh|ak|cd|gk|gb|gc)-/.test(act) && gnFiles().some(function (file) { return file.handle(act, el, gnCtx()); })) return;
@@ -12909,7 +12924,7 @@
         today: '#today', radar: '#radar', referrals: '#referrals', 'family-requests': '#family-requests', 'family-groups': '#families-to-group', people: '#members', schedule: '#schedule', events: '#events',
         'private-lessons': '#private-lessons',
         shift: '#shift', floor: '#floor', pos: '#pos', money: '#billing', inbox: '#messages',
-        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices', badges: '#badges',
+        waivers: '#waivers', pulse: '#pulse', memberships: '#memberships', prices: '#prices', badges: '#badges', lifelinks: '#lifelinks',
         afterschool: '#afterschool', camps: '#camps', nights: '#nights', academy: '#academy',
         'my-schedule': '#my-schedule', 'time-off': '#time-off', 'staff-schedule': '#staff-schedule', hours: '#hours', staff: '#staff',
       };
@@ -15240,6 +15255,7 @@
     if (hash === '#referrals') { ui.tab = 'referrals'; ui.moreOpen = false; if (window.CrmReferrals) window.CrmReferrals.pull(true); render(); return; }
     if (hash === '#prices') { ui.tab = 'prices'; ui.moreOpen = false; render(); return; }
     if (hash === '#badges') { ui.tab = 'badges'; ui.moreOpen = false; render(); return; }
+    if (hash === '#lifelinks') { ui.tab = 'lifelinks'; ui.moreOpen = false; if (lifeLinksOn()) window.CrmLifeLinks.pull(priceCtx(), true); render(); return; }
     if (hash === '#private-lessons') { ui.tab = 'private-lessons'; ui.moreOpen = false; pullPrivateLessons(); render(); return; }
     if (hash === '#parties') { ui.tab = 'today'; ui.partyScreen = 'list'; if (partyDesk()) openPartyBoard(); render(); return; }
     if (shiftDesk() && shiftDesk().owns(hash.slice(1))) { ui.tab = hash.slice(1); ui.moreOpen = false; ui.drawer = ''; render(); return; }
