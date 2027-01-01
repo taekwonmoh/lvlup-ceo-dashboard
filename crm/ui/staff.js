@@ -996,6 +996,10 @@
       ui.liveSessionsError = '';
       ui.crmToday = null;
       ui.crmTodayError = '';
+      ui.cancelsLoaded = false;
+      ui.cancelQueue = null;
+      ui.cancelUpcoming = null;
+      ui.cancelsError = '';
       // These are the last school's numbers too.
       ui.crmVitals = null;
       ui.liveLeads = null;
@@ -2446,7 +2450,7 @@
     ui.tab = item.tab || 'today';
     ui.gnOpen = '';
     if (ui.tab === 'memberships' && membershipsDesk()) membershipsDesk().open(ui);
-    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : 'members';
+    if (ui.tab === 'people') ui.peopleView = item.hash === '#legacy' ? 'legacy' : item.hash === '#cancels' ? 'cancels' : 'members';
     if (item.pos && window.CrmPosDesk) window.CrmPosDesk.openTab(item.pos);
     if (item.floor && window.CrmFloorDesk) window.CrmFloorDesk.openHash(item.floor);
     if (item.floor && window.CrmFailedDesk) window.CrmFailedDesk.reload();
@@ -3855,31 +3859,52 @@
     return window.CrmScheduledCancel.profileHtml(row, esc, step);
   }
 
+  function cancelsLive() { return uiLib.dataMode() === 'live' && !!uiLib.token(); }
+
+  function loadCancels() {
+    if (!cancelsLive() || ui.cancelsLoaded) return;
+    ui.cancelsLoaded = true;
+    ui.cancelsError = '';
+    uiLib.api('/v1/scheduled-cancellations').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.cancellations)) ui.cancelUpcoming = res.body.cancellations;
+      else if (res.ok) ui.cancelUpcoming = [];
+      else ui.cancelsError = 'The cancellation list did not load.';
+      render();
+    });
+    uiLib.api('/v1/hold-cancel-requests').then(function (res) {
+      if (res.ok && res.body && Array.isArray(res.body.requests)) ui.cancelQueue = res.body.requests;
+      else if (res.ok) ui.cancelQueue = [];
+      else ui.cancelsError = 'Hold and cancel requests did not load.';
+      render();
+    });
+  }
+
   function cancelsPage() {
     if (!window.CrmScheduledCancel) return '';
-    if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
-    if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
-    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
-      ui.cancelsLoaded = true;
-      uiLib.api('/v1/scheduled-cancellations').then(function (res) {
-        if (res.ok && res.body && res.body.cancellations) { ui.cancelUpcoming = res.body.cancellations; render(); }
-      });
-      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
-        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
-      });
+    if (cancelsLive()) {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = [];
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancels();
+    } else {
+      if (!ui.cancelUpcoming) ui.cancelUpcoming = window.CrmScheduledCancel.sampleUpcoming();
+      if (!ui.cancelQueue) ui.cancelQueue = window.CrmScheduledCancel.sampleQueue();
     }
-    return window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
+    var note = cancelsLive() && ui.cancelsError ? '<p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p>' : '';
+    return note + window.CrmScheduledCancel.pageHtml({ esc: esc, upcoming: ui.cancelUpcoming, queue: ui.cancelQueue });
   }
 
   function holdCancelTodayHtml() {
     if (!window.CrmScheduledCancel || !window.CrmScheduledCancel.todayHtml) return '';
-    if (uiLib.dataMode() === 'live' && uiLib.token() && !ui.cancelsLoaded) {
-      ui.cancelsLoaded = true;
-      uiLib.api('/v1/hold-cancel-requests').then(function (res) {
-        if (res.ok && res.body && res.body.requests) { ui.cancelQueue = res.body.requests; render(); }
-      });
+    if (cancelsLive()) {
+      if (!ui.cancelQueue) ui.cancelQueue = [];
+      loadCancels();
     }
-    return window.CrmScheduledCancel.todayHtml({ esc: esc, queue: ui.cancelQueue || window.CrmScheduledCancel.sampleQueue() });
+    var queue = ui.cancelQueue || (cancelsLive() ? [] : window.CrmScheduledCancel.sampleQueue());
+    var html = window.CrmScheduledCancel.todayHtml({ esc: esc, queue: queue });
+    if (cancelsLive() && ui.cancelsError && !html) {
+      return '<section class="needs-you" aria-label="Holds and cancellations"><h2>Holds &amp; cancellations</h2><p class="quiet" role="alert">' + esc(ui.cancelsError) + '</p></section>';
+    }
+    return html;
   }
 
   function withdrawCancelRequest(id) {
@@ -15166,7 +15191,7 @@
     // "#academy" is also an old Members view. A live page opens the Movement Academy page, as a first load
     // does, so Back from a class list comes back to the classes. The sample page has no sides and keeps the old view.
     if (openNinjaHash(hash)) { render(); return; }
-    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#ads' || PEOPLE_HASH[hash]) {
+    if (hash === '#camp' || hash === '#academy' || hash === '#members' || hash === '#legacy' || hash === '#cancels' || hash === '#ads' || PEOPLE_HASH[hash]) {
       ui.profileScreen = '';
       ui.tab = 'people';
       ui.peopleView = PEOPLE_HASH[hash] || hash.slice(1);

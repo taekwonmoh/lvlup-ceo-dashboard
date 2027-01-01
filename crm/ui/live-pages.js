@@ -4,7 +4,7 @@
 (function (root) {
   var READY = {
     tab: ['today', 'radar', 'referrals', 'family-requests', 'family-groups', 'schedule', 'people', 'events', 'private-lessons', 'inbox', 'pos', 'floor', 'money', 'waivers', 'memberships', 'afterschool', 'camps', 'nights', 'academy', 'my-schedule', 'time-off', 'staff-schedule', 'hours', 'prices', 'staff'],
-    people: ['members', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings', 'first-classes', 'lead-duplicates'],
+    people: ['members', 'cancels', 'leads', 'pipeline', 'audience', 'ads', 'map', 'funnel', 'belttest', 'settings', 'first-classes', 'lead-duplicates'],
     floor: ['door', 'dunning', 'rescue'],
     inbox: ['history', 'family', 'compose', 'newsletters'],
     money: ['billing', 'doing', 'run', 'transactions', 'tax'],

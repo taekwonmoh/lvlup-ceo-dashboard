@@ -50,4 +50,7 @@ test('the desk loads the queue on Today and can take a form cancel back', () => 
   assert.match(staff, /cancel-withdraw/);
   assert.match(staff, /\/withdraw/);
   assert.match(studio, /Holds & cancellations/);
+  assert.match(staff, /cancelsLive\(\) \? \[\] : window\.CrmScheduledCancel\.sampleQueue\(\)/);
+  assert.match(staff, /item\.hash === '#cancels' \? 'cancels'/);
+  assert.match(staff, /hash === '#cancels'/);
 });

@@ -167,13 +167,13 @@ test('the payment form asks what it is for when one parent pays more than their 
   const asked = await pay(kid, 20900, { payerGuardianId: kid.pat.id });
   assert.deepEqual([asked.status, asked.body.error.code, asked.body.error.details.shareCents, asked.body.error.details.billCents], [409, 'whole_or_share', 10450, 20900]);
   assert.equal((await w.rows(`select 1 from manual_payments where source = 'manual'`)).length, 0);
-  assert.equal((await pay(kid, 10450, { payerGuardianId: kid.pat.id })).status, 201, 'their own share is not asked about');
-  assert.equal((await pay(kid, 20900, { payerGuardianId: 'unknown' })).status, 201);
+  assert.equal((await pay(kid, 10450, { payerGuardianId: kid.pat.id, paidOn: '2026-12-31' })).status, 201, 'their own share is not asked about');
+  assert.equal((await pay(kid, 20900, { payerGuardianId: 'unknown', paidOn: '2026-12-31' })).status, 201);
 
   // The whole bill, for both: February is closed and nobody is charged. March is normal.
   for (const splitCovers of ['both', 'own'] as const) {
     const one = await januaryPaid();
-    assert.equal((await pay(one, 20900, { payerGuardianId: one.pat.id, splitCovers })).status, 201);
+    assert.equal((await pay(one, 20900, { payerGuardianId: one.pat.id, splitCovers, paidOn: '2026-12-31' })).status, 201);
     await w.pool.query(`update manual_payments set paid_on = '2027-02-01' where split_covers is not null`);
     await w.at('2027-02-01').run();
     const march = [[one.pat.profile, 10450], [one.lee.profile, 10450]];
@@ -204,7 +204,7 @@ test('one parent brings the other parent’s declined half in cash: the form ask
   const pay = (kid: Kid, more: Record<string, unknown> = {}) => w.call(w.login(), 'POST', '/v1/pos/manual-payment', {
     memberId: kid.member, method: 'cash', paidOn: '2027-01-02', lineItems: [{ category: 'tuition', description: 'Tuition', amountCents: 10450 }], ...more,
   }, { MANUAL_PAYMENTS_ENABLED: '1' }).catch((err: any) => ({ status: err.status, body: { error: { code: err.code, message: err.message, details: err.details } } as any }));
-  const asked = async (kid: SplitKid, payer: Payer) => (await pay(kid, { paidOn: undefined, payerGuardianId: payer.id }));
+  const asked = async (kid: SplitKid, payer: Payer) => (await pay(kid, { paidOn: '2026-12-31', payerGuardianId: payer.id }));
   const day = () => w.pool.query(`update manual_payments set paid_on = '2027-01-02' where method = 'cash'`);
 
   let kid = await leeDeclined();
@@ -216,7 +216,7 @@ test('one parent brings the other parent’s declined half in cash: the form ask
 
   // Yes: it goes on Lee's share, Lee's card is left alone, and February is a normal month.
   kid = await leeDeclined();
-  const yes = await pay(kid, { paidOn: undefined, payerGuardianId: kid.pat.id, splitCovers: 'both' });
+  const yes = await pay(kid, { paidOn: '2026-12-31', payerGuardianId: kid.pat.id, splitCovers: 'both' });
   assert.equal(yes.status, 201, JSON.stringify(yes.body));
   assert.deepEqual((await sharesOf(w, kid, '2027-01-01')).map((row: any) => [row.status, row.paid_cents]), [['paid', 10450], ['paid', 10450]]);
   assert.equal((await w.item(kid, '2027-01-01')).status, 'settled');
@@ -229,7 +229,7 @@ test('one parent brings the other parent’s declined half in cash: the form ask
 
   // No: Lee still pays Lee's own, and Pat's cash is Pat's February.
   kid = await leeDeclined();
-  assert.equal((await pay(kid, { paidOn: undefined, payerGuardianId: kid.pat.id, splitCovers: 'own' })).status, 201);
+  assert.equal((await pay(kid, { paidOn: '2026-12-31', payerGuardianId: kid.pat.id, splitCovers: 'own' })).status, 201);
   await day();
   await w.at('2027-01-04').run();
   assert.deepEqual(on.charged(), [[kid.lee.profile, 10450]]);
