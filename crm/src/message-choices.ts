@@ -2,7 +2,7 @@
  * "Messages and calendar": what each sign-in wants. Switch: crm_feature_flags.message_choices, off.
  *
  *   GET /v1/me/messages            this sign-in's choices, and what is really being sent today
- *   PUT /v1/me/messages            { classReminders?, bookingEmails?, newsletters? }
+ *   PUT /v1/me/messages            { classReminders?, bookingEmails?, selfBookingEmails?, newsletters? }
  *   POST /v1/me/messages/calendar  { on: true | false, reset?: true }
  *
  * The choices belong to the email somebody signs in with, so two parents choose apart, and a
@@ -11,6 +11,9 @@
  * Never chosen means what happened before this page:
  *   - class reminders: none. They start only for a sign-in that turned them on;
  *   - the email the school sends when it books a class for a family: sent;
+ *   - an email for a class the sign-in books in the app itself: none. Only a sign-in that turned it on gets one
+ *     (booking-confirm-emails.ts). The choice is in a column from migration 318. Before that is there, the
+ *     answer leaves it out, the page shows no switch, and nothing is sent;
  *   - newsletters: whatever that address got before.
  * Tuition receipts stay where they are, in tuition-receipts.ts. They are only shown here.
  * Payment problems, one-time receipts, a class the school cancels, and closings never look here.
@@ -49,6 +52,24 @@ async function choiceOf(db: Sql, email: string, column: 'booking_emails'): Promi
   if ((await db.query(`select to_regclass('message_choices') is not null as known`)).rows[0]?.known !== true) return null;
   const row = (await db.query(`select ${column} as choice from message_choices where email = $1 and now() is not null`, [lower(email)])).rows[0];
   return typeof row?.choice === 'boolean' ? row.choice : null;
+}
+
+/** Migration 318. A database from before it has no such choice. Safe inside a transaction. */
+async function selfBookingKnown(db: Sql): Promise<boolean> {
+  return (await db.query(
+    `select exists (select 1 from pg_attribute where attrelid = to_regclass('message_choices') and attname = 'self_booking_emails' and not attisdropped) as known`,
+  )).rows[0]?.known === true;
+}
+
+/**
+ * True only for a sign-in that turned on "Email me when I book a class", while the switch is on, and
+ * while no school email to that address is stopped: the page shows every choice off then.
+ */
+export async function wantsSelfBookingEmails(db: Sql, email: string): Promise<boolean> {
+  const address = lower(email);
+  if (!address.includes('@') || !await messageChoicesOn(db) || !await selfBookingKnown(db)) return false;
+  if ((await db.query(`select self_booking_emails as choice from message_choices where email = $1 and now() is not null`, [address])).rows[0]?.choice !== true) return false;
+  return await stopOf(db, address) === 'none';
 }
 
 /** False only for a sign-in that turned these off, and only while the switch is on. */
@@ -123,7 +144,8 @@ async function getsNewsletters(db: Sql, email: string): Promise<boolean> {
 
 async function answer(pool: SqlPool, env: MessageChoiceEnv | undefined, actor: Actor): Promise<Record<string, unknown>> {
   const email = lower(actor.email);
-  const row = (await pool.query(`select class_reminders, booking_emails from message_choices where email = $1 and now() is not null`, [email])).rows[0] as Row | undefined;
+  const self = await selfBookingKnown(pool);
+  const row = (await pool.query(`select class_reminders, booking_emails${self ? ', self_booking_emails' : ''} from message_choices where email = $1 and now() is not null`, [email])).rows[0] as Row | undefined;
   const stopped = await stopOf(pool, email);
   let receipts: unknown = null;
   try {
@@ -138,18 +160,23 @@ async function answer(pool: SqlPool, env: MessageChoiceEnv | undefined, actor: A
     stopped,
     classReminders: { on: stopped === 'none' && row?.class_reminders === true, sending: await remindersSending(pool, env) },
     bookingEmails: { on: stopped === 'none' && row?.booking_emails !== false },
+    ...(self ? { selfBookingEmails: { on: stopped === 'none' && row?.self_booking_emails === true } } : {}),
     newsletters: { on: stopped === 'none' && await getsNewsletters(pool, email) && !(await newslettersBlocked(pool, [email])).size },
     receipts,
     calendar: await calendarLinkFor(pool, env, actor),
   };
 }
 
-const KEYS = { classReminders: 'class_reminders', bookingEmails: 'booking_emails', newsletters: 'newsletters' } as const;
+const KEYS = { classReminders: 'class_reminders', bookingEmails: 'booking_emails', selfBookingEmails: 'self_booking_emails', newsletters: 'newsletters' } as const;
 
 async function save(pool: SqlPool, actor: Actor, body: Row): Promise<void> {
   const email = lower(actor.email);
   const change: Partial<Record<keyof typeof KEYS, boolean>> = {};
-  for (const key of Object.keys(KEYS) as Array<keyof typeof KEYS>) {
+  // Before migration 318 there is nowhere to keep this one, so it is not a setting yet.
+  const keys: Array<keyof typeof KEYS> = ['classReminders', 'bookingEmails', 'newsletters'];
+  if (await selfBookingKnown(pool)) keys.push('selfBookingEmails');
+  else if (body.selfBookingEmails !== undefined) throw new CrmError(400, 'bad_setting', 'That choice is not here yet.');
+  for (const key of keys) {
     if (body[key] === undefined) continue;
     if (typeof body[key] !== 'boolean') throw new CrmError(400, 'bad_setting', 'Choose on or off.');
     change[key] = body[key];
@@ -163,15 +190,16 @@ async function save(pool: SqlPool, actor: Actor, body: Row): Promise<void> {
     if (turnsOn && stopped === 'unsubscribed') {
       // "Unsubscribe" stopped every school email, and the page shows them all off. Turning one back on brings back only that one.
       await tx.query(`delete from message_suppressions where channel = 'email' and address = $1 and reason = 'email_unsubscribe'`, [email]);
-      for (const key of Object.keys(KEYS) as Array<keyof typeof KEYS>) change[key] = change[key] === true;
+      for (const key of keys) change[key] = change[key] === true;
     }
-    const was = (await tx.query(`select class_reminders, booking_emails, newsletters from message_choices where email = $1`, [email])).rows[0] as Row | undefined;
+    const columns = keys.map(key => KEYS[key]);
+    const was = (await tx.query(`select ${columns.join(', ')} from message_choices where email = $1`, [email])).rows[0] as Row | undefined;
     const next = (key: keyof typeof KEYS) => change[key] ?? was?.[KEYS[key]] ?? null;
     await tx.query(
-      `insert into message_choices (email, class_reminders, booking_emails, newsletters, updated_by) values ($1, $2, $3, $4, $1)
-       on conflict (email) do update set class_reminders = excluded.class_reminders, booking_emails = excluded.booking_emails, newsletters = excluded.newsletters,
+      `insert into message_choices (email, ${columns.join(', ')}, updated_by) values ($1, ${columns.map((_column, i) => `$${i + 2}`).join(', ')}, $1)
+       on conflict (email) do update set ${columns.map(column => `${column} = excluded.${column}`).join(', ')},
          updated_by = excluded.updated_by, updated_at = now()`,
-      [email, next('classReminders'), next('bookingEmails'), next('newsletters')],
+      [email, ...keys.map(next)],
     );
     if (change.newsletters === true) {
       // Every earlier "no" to newsletters from this address ends with their own yes: a link in one, a reply, the desk, or a form.
