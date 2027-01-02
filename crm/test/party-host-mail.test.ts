@@ -102,6 +102,7 @@ test('templates render for both schools and fail closed on an empty placeholder'
   );
   assert.equal('skipped' in confirmation, false);
   if (!('skipped' in confirmation)) {
+    assert.equal(confirmation.subject, 'Your party at Go Ninja Waunakee');
     assert.match(confirmation.text, /Riley's Birthday Party/);
     assert.match(confirmation.text, /What's Included:/);
     assert.equal(confirmation.text.includes("What's Included\nWhat's Included"), false);
@@ -110,7 +111,7 @@ test('templates render for both schools and fail closed on an empty placeholder'
     assert.equal(containsPhoneText(confirmation.text), false);
   }
   const verona = partyMailFields({ ...party, location_id: 'goninjaV', guest_short: 'riley0313v' }, { invitationUrl: null, fullRefundDays: 21, cancelFeeCents: 10000 });
-  assert.equal(verona.school, 'Verona');
+  assert.equal(verona.school, 'Go Ninja Verona');
   assert.equal(verona.address, '1155 Clarity Street, Suite 203, Verona, WI 53593');
   assert.equal(verona.invitationLink, VERONA_INVITATION_LINK);
   assert.equal(invitationLinkFor('goninjaV', null), VERONA_INVITATION_LINK);
@@ -120,6 +121,10 @@ test('templates render for both schools and fail closed on an empty placeholder'
   assert.deepEqual(blocked, { skipped: true, reason: 'empty_placeholder', missing: ['invitationLink'] });
   const labeled = renderPartyMail('Party reminder from {{school}}', 'RSVP page (share with guests):\n{{shortLink}}\nPrivate host page (guest list):\n{{hostLink}}', fields);
   assert.equal('skipped' in labeled, false);
+  if (!('skipped' in labeled)) assert.equal(labeled.subject, 'Party reminder from Go Ninja Waunakee');
+  const veronaReminder = renderPartyMail('Party reminder from {{school}}', '{{school}}', verona);
+  assert.equal('skipped' in veronaReminder, false);
+  if (!('skipped' in veronaReminder)) assert.equal(veronaReminder.subject, 'Party reminder from Go Ninja Verona');
 });
 
 test('the master flag, a missing cutoff, and a disabled template each send nothing', async () => {
@@ -198,7 +203,7 @@ test('a paid online booking sends confirmation after the receipt, and a mail fai
   assert.equal(paid.status, 200);
   const bookingId = (await orderRow(key)).booking_id;
   assert.equal((await pool.query(`select status from party_message_sends where booking_id = $1 and kind = 'confirmation'`, [bookingId])).rows[0]?.status, 'sent');
-  assert.ok(gateway.emails.some(mail => String(mail.subject || '').includes('Your party at')));
+  assert.ok(gateway.emails.some(mail => String(mail.subject || '') === 'Your party at Go Ninja Waunakee'));
 
   const slot2 = await addSlot(22);
   const key2 = newKey();
@@ -214,6 +219,7 @@ test('Verona confirmation uses the Verona invitation and the Clarity Street addr
   await arm();
   const one = await booked({ guest_short: 'riley0313v' }, 18, 'goninjaV');
   assert.equal((await send(one.id, 'confirmation')).sent, true);
+  assert.equal(sent[0].subject, 'Your party at Go Ninja Verona');
   assert.match(String(sent[0].text), /Verona/);
   assert.match(String(sent[0].text), /1155 Clarity Street, Suite 203, Verona, WI 53593/);
   assert.match(String(sent[0].text), new RegExp(VERONA_INVITATION_LINK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

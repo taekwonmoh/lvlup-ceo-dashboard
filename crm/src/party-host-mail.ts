@@ -94,7 +94,7 @@ export function invitationLinkFor(locationId: string, stored: unknown): string {
 export function partyMailFields(party: Record<string, any>, settings: { invitationUrl?: unknown; fullRefundDays: number; cancelFeeCents: number }): PartyMailFields {
   const place = partyPlace(String(party.location_id));
   return {
-    school: place.school,
+    school: place.placeName,
     partyName: partyPublicName(party),
     when: partyWhen(String(party.date), String(party.time)),
     address: place.address,
