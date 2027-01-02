@@ -9,6 +9,7 @@ import { runFirstClassFollowups } from '../../src/first-class-followups.ts';
 import { runMemberAutomations } from '../../src/member-automations.ts';
 import { runFirstClassMessages } from '../../src/first-class-messages.ts';
 import { runLessonAlerts } from '../../src/lesson-alerts.ts';
+import { runPartyHostMail } from '../../src/party-host-mail.ts';
 import { deliverNewsletterBatch } from '../../src/newsletter-studio.ts';
 import type { SqlPool } from '../../src/query.ts';
 import type { CrmWorkerEnv } from './app.ts';
@@ -17,8 +18,9 @@ import type { CrmWorkerEnv } from './app.ts';
  * Every 5 minutes: students with a reservation are checked in once class starts, and then the free
  * class messages whose time has come go out. Then jobs that each read their switch first and do
  * nothing while it is off: first-class follow-ups, newsletters whose time has come, messages to
- * private lesson instructors, emails about family accounts, and the class reminder for tomorrow that a
- * family asked for. Last, a few students' badges are counted again (achievements.ts).
+ * private lesson instructors, emails about family accounts, the class reminder for tomorrow that a
+ * family asked for, and Go Ninja party confirmation and reminder emails to the host. Last, a few
+ * students' badges are counted again (achievements.ts).
  * Nothing else runs then, and never billing.
  */
 export const AUTO_CHECKIN_CRON = '*/5 * * * *';
@@ -68,6 +70,10 @@ export async function runTimer(event: TimerEvent, pool: SqlPool, env: CrmWorkerE
     await alone('class_reminders', async () => {
       const run = await sendDayBeforeReminders(pool, env, { now: deps.now });
       if (run.sent) console.log(JSON.stringify({ event: 'class_reminders', sent: run.sent }));
+    });
+    await alone('party_host_mail', async () => {
+      const run = await runPartyHostMail(pool, env, { now: deps.now });
+      if (run.sent || run.failed) console[run.failed ? 'error' : 'log'](JSON.stringify({ event: 'party_host_mail', ...run }));
     });
     // Last, so it never holds up a message. Off: one read of its switch. On: it counts a few students' badges and sends nothing.
     await alone('achievements', async () => {
