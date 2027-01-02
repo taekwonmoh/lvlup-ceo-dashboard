@@ -47,6 +47,7 @@ export const FEATURE_KEYS = [
   'private_lessons_online',
   'private_lesson_setup',
   'achievements',
+  'party_host_emails',
   'party_checklist',
   'party_checklist_slack',
 ] as const;

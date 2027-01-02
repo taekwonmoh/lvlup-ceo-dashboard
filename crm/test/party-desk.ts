@@ -66,7 +66,7 @@ export async function clearParties(): Promise<void> {
   await clearMoney();
   // Each points at the other, and a paid party cannot lose its payment.
   await pool.query(`update party_orders set booking_id = null`);
-  for (const table of ['party_rsvps', 'party_bookings', 'party_orders', 'party_slots', 'party_settings', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
+  for (const table of ['party_message_sends', 'party_rsvps', 'party_bookings', 'party_orders', 'party_slots', 'party_settings', 'public_rate_events', 'job_runs']) await pool.query(`delete from ${table}`);
   await pool.query(`insert into party_settings (location_id, booking_on) values ('goninjaW', true), ('goninjaV', true)`);
   await pool.query(`update merchant_accounts set pass_through = true, card_fee_bps = 290, card_fee_fixed_cents = 0, billing_day_cap_cents = null where location_id like 'goninja%'`);
 }
