@@ -28,7 +28,7 @@ import { planAudience, readAudience, SCHOOL_NAMES, type NewsletterAudience } fro
 import type { Problem } from './newsletter-doc.ts';
 import { NEWSLETTER_BOT_FLAG, NEWSLETTER_BOT_SEND_FLAG, newsletterSwitchOn } from './newsletter-flag.ts';
 import { isOwner } from './owner-rules.ts';
-import { isUuid, type SqlPool } from './query.ts';
+import { isUuid, withTx, type SqlPool } from './query.ts';
 
 type Row = Record<string, any>;
 
@@ -308,15 +308,20 @@ export async function decideBotSend(input: BotSendDecision): Promise<{ status: n
     throw new CrmError(409, 'changed_since_request', 'This newsletter was changed a moment ago. Nothing was sent. Open it again.');
   }
   const queued = await input.queue(staff, claimed, found.audience);
-  const detail = { requestId: found.ask.id, bot: found.bot.name, hash: found.hash, recipientCount: queued.plan.recipientCount, sendId: String(queued.send.send_id) };
-  // Written once for one ask, also when two taps got this far together.
-  const noted = await pool.query(
-    `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
-     select $1, $2, 'newsletter_draft', $3::uuid, $4, $5::jsonb
-      where not exists (select 1 from audit_log where entity_type = 'newsletter_draft' and entity_id = $3::uuid and action = $2 and detail->>'requestId' = $6)`,
-    [actor.email, BOT_SEND_APPROVED, draft.id, location, JSON.stringify(detail), found.ask.id],
-  );
-  if (noted.rowCount) await auditBot(pool, found.bot, BOT_SEND_DONE, location, 'newsletter_draft', String(draft.id), { ...detail, approvedBy: actor.email });
+  const bot = found.bot;
+  const detail = { requestId: found.ask.id, bot: bot.name, hash: found.hash, recipientCount: queued.plan.recipientCount, sendId: String(queued.send.send_id) };
+  // Written once for one ask, also when two taps got this far together. The lock makes the
+  // second tap wait, so it sees the first tap's row and does not count a second send.
+  await withTx(pool, async client => {
+    await client.query(`select id from newsletter_studio_drafts where id = $1 for update`, [draft.id]);
+    const noted = await client.query(
+      `insert into audit_log (actor_email, action, entity_type, entity_id, location_id, detail)
+       select $1, $2, 'newsletter_draft', $3::uuid, $4, $5::jsonb
+        where not exists (select 1 from audit_log where entity_type = 'newsletter_draft' and entity_id = $3::uuid and action = $2 and detail->>'requestId' = $6)`,
+      [actor.email, BOT_SEND_APPROVED, draft.id, location, JSON.stringify(detail), found.ask.id],
+    );
+    if (noted.rowCount) await auditBot(client, bot, BOT_SEND_DONE, location, 'newsletter_draft', String(draft.id), { ...detail, approvedBy: actor.email });
+  });
   const remaining = (await pool.query(
     `select count(*)::int as n from newsletter_studio_recipients where send_row_id = $1 and status in ('pending', 'sending')`,
     [queued.send.id],
