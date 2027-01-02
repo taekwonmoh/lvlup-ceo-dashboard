@@ -29,6 +29,13 @@ const me = (over: Record<string, unknown>, access: Record<string, boolean> | nul
   if (call.path === '/v1/desk/today' && access && !access.billing) return ok({ ...(full(call.path).body as object), failedPayments: undefined });
   return undefined;
 };
+/** A draft whose last day has passed gets no Publish button. Keep this camp ahead of today so the check is about the login. */
+const upcomingCamp = (call: Sent) => {
+  if (!call.path.startsWith('/v1/desk/events')) return undefined;
+  const body = full('/v1/desk/events').body as { events: Array<Record<string, unknown>> };
+  const day = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+  return ok({ ...body, events: body.events.map(row => ({ ...row, date: day, endDate: day, published: false })) });
+};
 
 test('a waiver page for one student and the profile of another do not ask the server forever', async () => {
   const page = await desk('#members', waivers);
@@ -79,6 +86,17 @@ test('a login without the switches does not see the shop, billing, new events, o
   }
   const events = await desk('#events', me({}, OFF, 'coach'));
   assert.match(events.text(), /Winter Camp/);
+  // The fixture camp is in January. Walk the calendar to that month so the check
+  // still sees the day buttons when today is not January.
+  for (let i = 0; i < 18 && !events.html().includes('title="Winter Camp'); i++) await events.click('event-cal-next');
+  for (let i = 0; i < 36 && !events.html().includes('title="Winter Camp'); i++) await events.click('event-cal-prev');
+  assert.match(events.html(), /title="Winter Camp/);
+  assert.doesNotMatch(events.html(), /data-act="(event-new|event-edit|event-publish)"/);
+  // The January day opens the roster. It must not open the edit form.
+  await events.click('event-jump', { 'data-id': EVENT });
+  assert.match(events.text(), /Winter Camp/);
+  assert.match(events.text(), /Registrations/);
+  assert.doesNotMatch(events.html(), /Edit event|data-act="event-save"|data-act="event-delete"/);
   assert.doesNotMatch(events.html(), /data-act="(event-new|event-edit|event-publish)"/);
   assert.match((await desk('#pos', me({}, OFF, 'coach'))).text(), /Your login cannot use the shop/);
   assert.match((await desk('#billing', me({}, OFF, 'coach'))).text(), /Your login cannot use billing/);
@@ -91,13 +109,16 @@ test('a login without the switches does not see the shop, billing, new events, o
 
 test('the front desk keeps its pages, but only a lead or an owner sees Publish', async () => {
   const access = { ...OFF, billing: true, pos: true, events: true, messaging: true };
-  const front = await desk('#events', me({}, access));
+  const front = await desk('#events', call => me({}, access)(call) ?? upcomingCamp(call));
   await front.click('menu-group', { 'data-group': 'money' });
   assert.match(front.html(), /data-tab="pos"/);
   assert.match(front.html(), /data-tab="money"/);
   assert.match(front.html(), /data-act="event-new"/);
   assert.doesNotMatch(front.html(), /data-act="event-publish"/);
-  assert.match((await desk('#events', me({}, access, 'school_lead'))).html(), new RegExp(`data-act="event-publish" data-id="${EVENT}"`));
+  await front.click('event-edit', { 'data-id': EVENT });
+  assert.match(front.html(), /Edit event/);
+  assert.match(front.html(), /data-act="event-save"/);
+  assert.match((await desk('#events', call => me({}, access, 'school_lead')(call) ?? upcomingCamp(call))).html(), new RegExp(`data-act="event-publish" data-id="${EVENT}"`));
   await front.click('tab', { 'data-tab': 'money' });
   assert.doesNotMatch(front.text(), /Sales tax report|Billing run/);
 });

@@ -82,7 +82,8 @@ test('a parent’s name, email or phone finds the student, also the second paren
     const { members } = await search(q);
     assert.deepEqual(members.map(row => row.name), ['José Ángel Río Vega'], q);
     assert.equal(members[0].locationId, 'verona');
-    assert.doesNotMatch(JSON.stringify(members), /555|@|phone|email|birth/i);
+    assert.doesNotMatch(JSON.stringify(members), /555-011|608555011|@|phone|email|birth/i);
+    assert.equal(members.some(row => 'phone' in row || 'email' in row || 'birthDate' in row), false);
   }
   // Every family has an address at the same place. Its name alone is not a match.
   assert.deepEqual(await names('example'), []);

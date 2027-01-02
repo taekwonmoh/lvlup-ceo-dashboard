@@ -6,8 +6,10 @@ import { EVENT, full, ok } from './live-desk-fixtures.ts';
 import { openDesk } from './live-desk-harness.ts';
 
 const URL = 'https://lvlupma.com/events/winter-clinic-2027-01-20';
+/** The price note is only for an event that is not over. Keep the clinic ahead of today. */
+const DAY = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
 const ROW = {
-  id: EVENT, title: 'Winter Clinic', name: 'Winter Clinic', type: 'clinic', eventType: 'clinic', date: '2027-01-20', endDate: '2027-01-20', time: '', locationId: 'waunakee', brand: 'lvlup',
+  id: EVENT, title: 'Winter Clinic', name: 'Winter Clinic', type: 'clinic', eventType: 'clinic', date: DAY, endDate: DAY, time: '', locationId: 'waunakee', brand: 'lvlup',
   capacity: 10, registered: 0, memberPriceCents: 5000, nonMemberPriceCents: 6500, tiers: [], published: true, slug: 'winter-clinic-2027-01-20', publicUrl: URL, audience: 'public', membersOnly: false, bookOnGoNinja: false,
 };
 const desk = async (more: Record<string, unknown> = {}, focus = true) => {
