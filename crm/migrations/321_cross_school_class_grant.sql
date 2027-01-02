@@ -1,4 +1,4 @@
--- 317: a cross-school grant can name the classes it covers and a weekly cap.
+-- 321: a cross-school grant can name the classes it covers and a weekly cap.
 --
 -- membership_location_access already lets a membership check in and be booked
 -- by staff at another school. These columns are optional. Null means the grant
@@ -12,7 +12,7 @@
 --
 -- Additive. No existing row is rewritten. Apply by hand, to the TEST database
 -- first. Do not run npm run migrate against production.
--- Undo: migrations/undo/317_cross_school_class_grant.sql.
+-- Undo: migrations/undo/321_cross_school_class_grant.sql.
 
 alter table membership_location_access add column if not exists class_template_ids uuid[];
 alter table membership_location_access add column if not exists class_name_match text;

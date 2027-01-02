@@ -133,8 +133,8 @@ test('a grant covers the named templates and the weekly message names Legacy', (
   assert.equal(grantWeekMessage(grant), 'You can book 1 Legacy class per week at Waunakee.');
 });
 
-test('migration 317 is additive and can run twice', async () => {
-  const sql = readFileSync(join(root, '../migrations/317_cross_school_class_grant.sql'), 'utf8');
+test('migration 321 is additive and can run twice', async () => {
+  const sql = readFileSync(join(root, '../migrations/321_cross_school_class_grant.sql'), 'utf8');
   await pool.query(sql);
   const cols = await pool.query(
     `select column_name from information_schema.columns
