@@ -14,6 +14,8 @@ import {
   overrideUpcoming,
   patchMembership,
   patchSaleCredit,
+  membershipIdForMember,
+  readLocationAccess,
   replaceLocationAccess,
   replaceSaleCredits,
   undoOverride,
@@ -67,7 +69,8 @@ export function isStaffWave2Path(method: string, parts: string[], search: URLSea
   if (head === 'memberships' && parts[3] === 'upcoming') return method === 'GET' || method === 'POST';
   if (head === 'memberships' && method === 'PATCH' && parts.length === 3) return true;
   if (head === 'memberships' && method === 'POST' && parts[3] === 'staff-alert') return true;
-  if (head === 'memberships' && parts[3] === 'location-access' && method === 'PUT') return true;
+  if (head === 'memberships' && parts[3] === 'location-access' && (method === 'PUT' || method === 'GET')) return true;
+  if (head === 'members' && parts[3] === 'location-access' && (method === 'PUT' || method === 'GET') && parts.length === 4) return true;
   if (head === 'payment-overrides' && method === 'POST' && parts[3] === 'undo') return true;
   if (head === 'members.csv' && method === 'GET') return true;
   if (head === 'members' && method === 'GET' && parts.length === 2 && MEMBER_FILTERS.some(key => search.has(key))) return true;
@@ -114,8 +117,17 @@ export async function handleWave2(input: {
   if (parts[1] === 'memberships' && method === 'POST' && parts[3] === 'staff-alert') {
     return newMemberStaffAlert(pool, actor, parts[2], body, env);
   }
+  if (parts[1] === 'memberships' && parts[3] === 'location-access' && method === 'GET') {
+    return readLocationAccess(pool, actor, parts[2]);
+  }
   if (parts[1] === 'memberships' && method === 'PUT' && parts[3] === 'location-access') {
     return replaceLocationAccess(pool, actor, parts[2], body);
+  }
+  if (parts[1] === 'members' && parts[3] === 'location-access' && (method === 'GET' || method === 'PUT')) {
+    const membershipId = await membershipIdForMember(pool, actor, parts[2]);
+    return method === 'GET'
+      ? readLocationAccess(pool, actor, membershipId)
+      : replaceLocationAccess(pool, actor, membershipId, body);
   }
   if (parts[1] === 'payment-overrides' && method === 'POST') return undoOverride(pool, actor, parts[2]);
   if (parts[1] === 'members.csv' && method === 'GET') return filteredMembers(pool, actor, search, true);

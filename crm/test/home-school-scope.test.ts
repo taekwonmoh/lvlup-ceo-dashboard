@@ -102,6 +102,7 @@ function makeMock() {
         ? { rows: [{ id: s.id, location_id: s.location_id, capacity: s.capacity, waitlist_capacity: s.waitlist_capacity, status: s.status, starts_at: s.starts_at, cancel_cutoff_min: 120 }], rowCount: 1 }
         : empty;
     }
+    if (q.includes('/* location-grant')) return empty;
     if (q.includes('membership_location_access') && q.includes('as ok')) {
       const schools = access.get(String(params[0])) || new Set<string>();
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };

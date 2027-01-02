@@ -1317,7 +1317,7 @@
 
   function canceledHere(who) {
     if (uiLib.dataMode() !== 'live') return '';
-    return (ui.liveCanceled || []).filter(function (row) { return row.date === ui.day && row.locationId === who.school; }).map(function (row) {
+    return (ui.liveCanceled || []).filter(function (row) { return row.date === ui.day; }).map(function (row) {
       return '<div class="card"><h3>' + esc(row.title) + '</h3><div>' + esc(rules.prettyTime(row.time)) + '</div><div class="note">Canceled' + (row.reason ? ': ' + esc(row.reason) : '') + '</div></div>';
     }).join('');
   }

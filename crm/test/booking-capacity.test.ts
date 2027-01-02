@@ -132,6 +132,7 @@ function makeMock(): Mock {
       return m ? { rows: [{ id: m.id, family_id: m.familyId, location_id: m.locationId }], rowCount: 1 } : empty;
     }
     // familyHasLocationAccess.
+    if (q.includes('/* location-grant')) return empty;
     if (q.includes('membership_location_access') && q.includes('as ok')) {
       const schools = access.get(String(params[0])) || new Set<string>();
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };

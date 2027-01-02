@@ -28,6 +28,7 @@ test('staff event cards badge all-schools vs a single school', () => {
 });
 
 test('member classFits and event listing honor home school and allSchools', () => {
+  assert.match(rules, /eligibleMemberIds/);
   assert.match(rules, /person\.school !== cls\.locationId/);
   assert.match(member, /function memberCanSeeEvent/);
   assert.match(member, /eventAllSchools/);

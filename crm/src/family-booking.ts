@@ -50,13 +50,19 @@ import { sessionSeatCapacity } from './eligibility.ts';
 import { familyHasLocationAccess } from './schedule-booking.ts';
 import { DID_NOT_COME, MARKED_ABSENT } from './booking-again.ts';
 import {
-  assertFamilyHomeSchoolClass,
   assertMemberCanRegisterEvent,
   assertNotFirstClass,
   eventIsAllSchools,
   memberAtHomeSchool,
   memberCanSeeEvent,
 } from './home-school.ts';
+import {
+  assertFamilyMayBookClass,
+  grantSchools,
+  loadMemberGrants,
+  memberMaySeeGrantedClass,
+  type GrantSession,
+} from './location-grant.ts';
 import { usualClasses } from './usual-classes.ts';
 import {
   bookClassSeat,
@@ -277,11 +283,13 @@ type SessionRow = {
   starts_at?: string;
   ends_at?: string;
   trial_open?: boolean;
+  template_id?: string | null;
+  title?: string | null;
 };
 
 async function loadSession(db: Sql, sessionId: string): Promise<SessionRow> {
   const found = await db.query(
-    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, trial_open from class_sessions where id = $1`,
+    `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at, trial_open, template_id, title from class_sessions where id = $1`,
     [sessionId],
   );
   if (!found.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
@@ -345,7 +353,8 @@ async function previewClassSeats(
       outcomes.push({ memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false });
       continue;
     }
-    if (!memberAtHomeSchool(member.locationId, school)) {
+    if (actor) await assertFamilyMayBookClass(db, actor, member.id, member.locationId, session);
+    else if (!memberAtHomeSchool(member.locationId, school)) {
       throw new CrmError(403, 'wrong_school', 'This class is at another school. Members can only book classes at their own school.');
     }
     const reaches = await familyHasLocationAccess(db, member.id, school);
@@ -404,7 +413,9 @@ function classOutcomeFromError(member: FamilyMember, err: unknown): ClassMemberO
     if (err.code === 'already_booked') return { memberId: member.id, memberName: name, result: 'already', bookingId: null, message: `${name} is already on this class.`, charged: false };
     if (err.code === 'full') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is full.', charged: false };
     if (err.code === 'no_location_access') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name}'s membership is not valid at this school.`, charged: false };
-    if (err.code === 'wrong_school') throw err;
+    if (err.code === 'wrong_school' || err.code === 'grant_scope' || err.code === 'grant_week') {
+      return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: err.message, charged: false };
+    }
     if (err.code === 'membership_frozen') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: `${name} is on hold and cannot book.`, charged: false };
     if (err.code === 'session_closed') return { memberId: member.id, memberName: name, result: 'unavailable', bookingId: null, message: 'That class is not open for booking.', charged: false };
     if (err.code === 'class_access' || err.code === 'past_due' || err.code === 'no_payment_method' || err.code === 'override_reason_required') {
@@ -434,8 +445,20 @@ export async function bookFamilyForClass(
   const sessionId = assertUuid(String(input.sessionId == null ? '' : input.sessionId));
   const members = await resolveFamilySelection(pool, actor, input.memberIds);
   const session = await loadSession(pool, sessionId);
+  const grantBlocks: ClassMemberOutcome[] = [];
+  const allowed: FamilyMember[] = [];
   for (const member of members) {
-    assertFamilyHomeSchoolClass(actor, member.locationId, session.location_id);
+    try {
+      await assertFamilyMayBookClass(pool, actor, member.id, member.locationId, session);
+      allowed.push(member);
+    } catch (err) {
+      if (err instanceof CrmError && (err.code === 'grant_scope' || err.code === 'grant_week')) {
+        grantBlocks.push({ memberId: member.id, memberName: memberName(member), result: 'unavailable', bookingId: null, message: err.message, charged: false });
+      } else throw err;
+    }
+  }
+  if (!allowed.length) {
+    return summariseClass(session, grantBlocks, { enabled: bookingEnabled(env ?? undefined), mode: bookingEnabled(env ?? undefined) ? 'live' : 'preview', persisted: false });
   }
   assertNotFirstClass(actor, session);
   const bookingSettings = await loadSchoolBookingSettings(pool, String(session.location_id));
@@ -445,12 +468,12 @@ export async function bookFamilyForClass(
 
   // Gate OFF — a read-only preview, no writes, no charge.
   if (!bookingEnabled(env ?? undefined)) {
-    const results = await previewClassSeats(pool, session, members, env, selfOf(actor), actor);
+    const results = [...grantBlocks, ...await previewClassSeats(pool, session, allowed, env, selfOf(actor), actor)];
     await addWeeks(pool, sessionId, results);
     return summariseClass(session, results, { enabled: false, mode: 'preview', persisted: false });
   }
 
-  const unsigned = await membersNeedingEasyWaiver(pool, members.map(member => member.id));
+  const unsigned = await membersNeedingEasyWaiver(pool, allowed.map(member => member.id));
   if (unsigned.length) {
     throw new CrmError(409, 'waiver_required', 'Sign the waiver, then this booking continues. Nothing you picked was lost.');
   }
@@ -458,8 +481,8 @@ export async function bookFamilyForClass(
   // Gate ON — book each member live through the existing per-member path, in order,
   // so capacity rolls to the waitlist per member. A per-member capacity/double-book
   // result is caught and recorded; a real fault still throws.
-  const results: ClassMemberOutcome[] = [];
-  for (const member of members) {
+  const results: ClassMemberOutcome[] = [...grantBlocks];
+  for (const member of allowed) {
     try {
       const res = await bookClassSeat(pool, actor, { sessionId, memberId: member.id }, env ?? {});
       if (res.status === 201 && res.body && typeof res.body === 'object') {
@@ -1104,16 +1127,18 @@ export type FamilyClassAccess = { memberId: string; allowed: boolean; reason: st
 
 /** For each class at a school that limits classes: which students can book it, and why not. */
 async function familyClassLimits(
-  db: Sql, sessions: { id: string; locationId: string }[], members: FamilyMember[], now: Date, you: string | null,
+  db: Sql, sessions: { id: string; locationId: string; templateId?: string | null; title?: string | null }[], members: FamilyMember[], now: Date, you: string | null,
 ): Promise<{ weeks: StudentWeek[]; access: Map<string, FamilyClassAccess[]> } | null> {
   const classes = await loadClasses(db, sessions.filter(row => isLvlupSchool(row.locationId)).map(row => row.id));
   if (!classes.size) return null;
   const schools = new Set([...classes.values()].map(cls => cls.locationId));
-  const mine = members.filter(member => schools.has(String(member.locationId)));
+  const grants = await loadMemberGrants(db, members.map(member => member.id));
+  const mine = members.filter(member => schools.has(String(member.locationId)) || grants.some(grant => grant.memberId === member.id && schools.has(grant.locationId)));
   const days = [...classes.values()].map(cls => cls.day).sort();
   const [from, to] = [days[0], days[days.length - 1]];
   const students = await loadStudents(db, mine.map(member => member.id), from, to);
-  const access = new Map([...classes.values()].map(cls => [cls.id, mine.filter(member => member.locationId === cls.locationId && students.has(member.id)).map(member => {
+  const sessionById = new Map(sessions.map(row => [row.id, row]));
+  const access = new Map([...classes.values()].map(cls => [cls.id, mine.filter(member => students.has(member.id) && memberMaySeeGrantedClass(member, { location_id: cls.locationId, title: cls.title, template_id: sessionById.get(cls.id)?.templateId, id: cls.id }, grants)).map(member => {
     const student = students.get(member.id)!;
     const verdict = decide(student, cls);
     return {
@@ -1137,13 +1162,14 @@ export async function listFamilySchedule(
   const family = requireFamilyActor(actor);
   const household = await loadHouseholdMembers(pool, family);
   const members = scopeHouseholdMembers(household, search.get('memberId'));
-  const schools = [...new Set(members.map(m => m.locationId).filter(Boolean))];
+  const grants = await loadMemberGrants(pool, members.map(m => m.id));
+  const schools = [...new Set([...members.map(m => m.locationId).filter(Boolean), ...grantSchools(grants)])];
   const today = chicagoToday(now);
   const from = search.get('from') || today;
   const to = search.get('to') || today;
   if (!schools.length) return { from, to, sessions: [], canceled: [], charges: false };
   const rows = await pool.query(
-    `select s.id, s.location_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
+    `select s.id, s.location_id, s.template_id, s.title, s.starts_at, s.ends_at, s.capacity, s.waitlist_capacity, s.status, s.program,
             s.cancel_reason, coalesce(s.substitute_instructor, t.instructor) as instructor,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'booked') as booked_count,
             (select count(*)::int from bookings b where b.session_id = s.id and b.status = 'waitlist') as waitlist_count
@@ -1157,7 +1183,7 @@ export async function listFamilySchedule(
       order by s.starts_at, s.title`,
     [schools, from, to, FIRST_CLASS_SCHOOLS],
   );
-  const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id) })), members, now, selfOf(family));
+  const limits = await familyClassLimits(pool, rows.rows.filter(row => row.status !== 'cancelled').map(row => ({ id: String(row.id), locationId: String(row.location_id), templateId: row.template_id == null ? null : String(row.template_id), title: String(row.title || '') })), members, now, selfOf(family));
   // Only a suggestion, so a problem with it never keeps the classes from loading.
   const usual = await usualClasses(pool, family, members.filter(member => memberIsLinked(member.status)), rows.rows,
     (memberId, sessionId) => limits?.access.get(sessionId)?.find(row => row.memberId === memberId)?.allowed !== false, now)
@@ -1170,13 +1196,15 @@ export async function listFamilySchedule(
     // How many classes each student has left, one row for each student and week. Only at schools that limit classes.
     ...(limits ? { classWeeks: limits.weeks } : {}),
     // Classes the school canceled, apart from the ones a family can book.
-    canceled: rows.rows.filter(row => row.status === 'cancelled').map(row => ({
+    canceled: rows.rows.filter(row => row.status === 'cancelled' && members.some(m => memberMaySeeGrantedClass(m, row, grants))).map(row => ({
       id: String(row.id), locationId: String(row.location_id), title: String(row.title || ''),
       startsAt: iso(row.starts_at), endsAt: iso(row.ends_at), reason: String(row.cancel_reason || ''),
     })),
-    sessions: rows.rows.filter(row => row.status !== 'cancelled').map(row => {
+    sessions: rows.rows.filter(row => row.status !== 'cancelled').flatMap(row => {
       const locationId = String(row.location_id);
-      return {
+      const eligibleMemberIds = members.filter(m => memberMaySeeGrantedClass(m, row, grants)).map(m => m.id);
+      if (!eligibleMemberIds.length) return [];
+      return [{
         id: String(row.id),
         locationId,
         title: String(row.title || ''),
@@ -1189,9 +1217,9 @@ export async function listFamilySchedule(
         status: String(row.status || ''),
         program: row.program == null ? null : String(row.program),
         instructor: row.instructor == null ? '' : String(row.instructor),
-        eligibleMemberIds: members.filter(m => m.locationId === locationId).map(m => m.id),
+        eligibleMemberIds,
         ...(limits?.access.has(String(row.id)) ? { access: limits.access.get(String(row.id)) } : {}),
-      };
+      }];
     }),
     charges: false as const,
   };
@@ -1273,11 +1301,18 @@ export async function getFamilySessionRoster(
   if (!staff) {
     const household = await loadHouseholdMembers(pool, caller);
     ownIds = new Set(household.map(member => member.id));
-    const homeSchools = new Set(
-      household.filter(member => memberIsLinked(member.status)).map(member => member.locationId).filter(Boolean),
-    );
+    const linked = household.filter(member => memberIsLinked(member.status));
+    const homeSchools = new Set(linked.map(member => member.locationId).filter(Boolean));
     if (!homeSchools.has(locationId)) {
-      throw new CrmError(403, 'wrong_school', ROSTER_HOME_SCHOOL_MESSAGE);
+      const grants = await loadMemberGrants(pool, linked.map(member => member.id));
+      const sessionFacts = await pool.query(
+        `select id, location_id, template_id, title from class_sessions where id = $1`,
+        [sessionId],
+      );
+      const facts = (sessionFacts.rows[0] || { location_id: locationId }) as GrantSession;
+      if (!linked.some(member => memberMaySeeGrantedClass(member, facts, grants))) {
+        throw new CrmError(403, 'wrong_school', ROSTER_HOME_SCHOOL_MESSAGE);
+      }
     }
   }
 

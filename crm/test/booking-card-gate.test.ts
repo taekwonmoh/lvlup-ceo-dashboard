@@ -77,6 +77,7 @@ function makeMock(billing = false) {
     if (q.includes('from members where id =')) {
       return { rows: [{ id: MEMBER, family_id: FAM, location_id: 'waunakee', first_name: 'Riley', last_name: 'Sample' }], rowCount: 1 };
     }
+    if (q.includes('/* location-grant')) return empty;
     if (q.includes('membership_location_access') && q.includes('as ok')) {
       return { rows: [{ ok: true }], rowCount: 1 };
     }

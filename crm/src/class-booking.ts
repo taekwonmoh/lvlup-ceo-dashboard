@@ -13,7 +13,8 @@ import { chicagoToday } from './dates.ts';
 import { sessionSeatCapacity } from './eligibility.ts';
 import { CrmError } from './errors.ts';
 import { holdBlocksVisit, membershipFrozenOn, staffOverrideRequested } from './hold-gate.ts';
-import { assertFamilyHomeSchoolClass, assertNotFirstClass } from './home-school.ts';
+import { assertNotFirstClass } from './home-school.ts';
+import { assertFamilyMayBookClass } from './location-grant.ts';
 import { assertUuid, rethrowDb, withTx, type SqlPool } from './query.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { consumeSessionCredit, familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
@@ -52,7 +53,7 @@ export async function bookMembersIntoClass(
         if (!member) throw new CrmError(404, 'not_found', 'Not found.');
         if (family && !actor.familyIds.includes(member.family_id)) throw new CrmError(404, 'not_found', 'Not found.');
         if (actor.role === 'member' && actor.memberId !== memberId) throw new CrmError(404, 'not_found', 'Not found.');
-        assertFamilyHomeSchoolClass(actor, member.location_id, school);
+        await assertFamilyMayBookClass(client, actor, memberId, member.location_id, session);
         if (!family && !await familyHasLocationAccess(client, memberId, school)) {
           throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
         }
