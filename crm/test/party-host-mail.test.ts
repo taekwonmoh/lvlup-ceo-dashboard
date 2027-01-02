@@ -7,6 +7,7 @@ import {
 } from '../src/party-host-mail.ts';
 import { partyPublicName } from '../src/party-words.ts';
 import { chicagoToday } from '../src/dates.ts';
+import { containsPhoneText } from '../src/names.ts';
 import { gateway, pool } from './money-desk.ts';
 import { addSlot, clearParties, closeParties, dayAhead, newKey, openParties, orderRow, pay } from './party-desk.ts';
 
@@ -106,7 +107,7 @@ test('templates render for both schools and fail closed on an empty placeholder'
     assert.equal(confirmation.text.includes("What's Included\nWhat's Included"), false);
     assert.match(confirmation.text, /goninja\.net\/p\/riley0313/);
     assert.match(confirmation.text, /goninja\.net\/h\/abcdefghjkmn/);
-    assert.doesNotMatch(confirmation.text, /tel:|sms:|\(\d{3}\)/);
+    assert.equal(containsPhoneText(confirmation.text), false);
   }
   const verona = partyMailFields({ ...party, location_id: 'goninjaV', guest_short: 'riley0313v' }, { invitationUrl: null, fullRefundDays: 21, cancelFeeCents: 10000 });
   assert.equal(verona.school, 'Verona');
