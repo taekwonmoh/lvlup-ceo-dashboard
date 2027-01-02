@@ -124,7 +124,8 @@ const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId ===
 
 /** First names only. The title staff or Kiki gave the party often has the last name of the child, so it stays on the host page. */
 function guestNames(party: PartyRow): { childFirst: string; title: string; secondChildFirst: string | null } {
-  return { childFirst: partyChildFirstName(party), title: partyPublicName(party), secondChildFirst: secondFirst(party) };
+  const first = partyChildFirstName(party);
+  return { childFirst: first, title: first ? `${first}'s Birthday Party` : 'Birthday Party', secondChildFirst: secondFirst(party) };
 }
 
 /** Everything a stranger could read who guesses the short name. Think of that before adding to it. */

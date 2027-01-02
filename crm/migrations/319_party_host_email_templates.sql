@@ -1,12 +1,12 @@
 -- Go Ninja party host email copy: drop the doubled headings, label both reminder links.
 --
--- Numbered 318. Follows 317_party_host_emails.sql.
+-- Numbered 319. Follows 317_party_host_emails.sql. 318 is self-booking emails on main.
 -- Updates stored templates only. enabled stays false. Sends nothing.
 -- Do not apply this file to a live database from this pull request.
 -- {{address}} is filled at send time. Go Ninja Verona stays on Clarity Street:
 -- 1155 Clarity Street, Suite 203, Verona, WI 53593. If a stored template or
 -- settings value has that street without Suite 203, this file puts the suite back.
--- Undo: migrations/undo/318_party_host_email_templates.sql.
+-- Undo: migrations/undo/319_party_host_email_templates.sql.
 
 update party_message_templates
    set subject = 'Your party at {{school}}',

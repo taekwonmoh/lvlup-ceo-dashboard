@@ -130,7 +130,7 @@ The family that booked gets two links. One is for their guests. The other is the
 
 The CRM sends no message to guests. The payment receipt still goes to whoever paid, while receipts are on.
 
-Confirmation and reminder emails to the host stay off until all of these are true: `crm_feature_flags.party_host_emails` is on, `party_message_settings.cutoff_at` is set, the matching `party_message_templates` row is enabled, and `EMAIL_DELIVERY_ENABLED` is `1`. Bookings created before the cutoff, GymDesk imports, and canceled parties get none of these emails. Reminders use the existing 5-minute timer, at 9:00 AM America/Chicago unless `party_message_settings` says otherwise. Each school has its own invitation in `party_settings.invitation_url`. Verona's address stays 1155 Clarity Street, Suite 203, Verona, WI 53593. Migrations 317 and 318 add the switch, the cutoff, the send log, the invitations, and the template copy. They are applied by hand. Merging this change sends nothing.
+Confirmation and reminder emails to the host stay off until all of these are true: `crm_feature_flags.party_host_emails` is on, `party_message_settings.cutoff_at` is set, the matching `party_message_templates` row is enabled, and `EMAIL_DELIVERY_ENABLED` is `1`. Bookings created before the cutoff, GymDesk imports, and canceled parties get none of these emails. Reminders use the existing 5-minute timer, at 9:00 AM America/Chicago unless `party_message_settings` says otherwise. Each school has its own invitation in `party_settings.invitation_url`. Verona's address stays 1155 Clarity Street, Suite 203, Verona, WI 53593. Migrations 317 and 319 add the switch, the cutoff, the send log, the invitations, and the template copy. They are applied by hand. Merging this change sends nothing.
 
 **The look.** Everything a family or guest opens is on goninja.net. It carries the Go Ninja name, logo, red, black, and white, and nothing of LVLUP. The receipt does too: the sender is Go Ninja, and it gives (608) 602-4300. Set `RESEND_FROM_GONINJA` or `RESEND_FROM_GONINJAW` and `RESEND_FROM_GONINJAV` on the Worker. If only the shared `RESEND_FROM` is set, the sender's name still says Go Ninja, but the address is the shared one. The old party pages under `crm/preview/` only send people to goninja.net.
 
@@ -164,7 +164,7 @@ Public paths start with `/v1/public/party-booking/`. goninja.net calls them stra
 
 Paths from before this answer 410 and do nothing: everything else under `/v1/public/party-booking`, `/v1/public/goninja/slots` and `/bookings`, and the old staff paths. `party-flow.ts`, `party-flow-http.ts`, and the booking half of `parties.ts` are not reachable any more and can be deleted in a later release. `/v1/public/parties/<slug>` still answers with made-up sample parties and saves nothing.
 
-Migrations: 210 (times and settings), 211 (payments), 212 (party details), 252 (short links), 317 (host email switch, cutoff, and send log), 318 (host email template copy). Each can run twice. The undo files are in `migrations/undo/`.
+Migrations: 210 (times and settings), 211 (payments), 212 (party details), 252 (short links), 317 (host email switch, cutoff, and send log), 319 (host email template copy). Each can run twice. The undo files are in `migrations/undo/`.
 
 ### Putting the short links live, and going back
 

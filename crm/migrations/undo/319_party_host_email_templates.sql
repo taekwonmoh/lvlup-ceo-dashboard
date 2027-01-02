@@ -1,4 +1,4 @@
--- Undo 318. Puts back the template copy from 157. enabled stays false.
+-- Undo 319. Puts back the template copy from 157. enabled stays false.
 -- Safe to run twice. Sends nothing.
 
 update party_message_templates
@@ -22,4 +22,4 @@ update party_message_templates
  where location_id in ('goninjaW', 'goninjaV')
    and kind = 'reminder_1d';
 
-delete from schema_migrations where name = '318_party_host_email_templates.sql';
+delete from schema_migrations where name = '319_party_host_email_templates.sql';
