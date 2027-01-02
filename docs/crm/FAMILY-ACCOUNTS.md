@@ -6,7 +6,7 @@ family app and the API answer as before. SQL: `253_family_accounts.sql` (undo in
 | Switch | What it adds | Code |
 |---|---|---|
 | `family_logins` | A parent gives another adult a sign-in, newsletters, or both | `family-logins.ts`, `family-contacts.ts` |
-| `message_choices` | "Messages and calendar": each sign-in chooses for itself, and gets a private calendar link | `message-choices.ts`, `class-reminder-emails.ts`, `family-calendar.ts` |
+| `message_choices` | "Messages and calendar": each sign-in chooses for itself, and gets a private calendar link | `message-choices.ts`, `class-reminder-emails.ts`, `booking-confirm-emails.ts`, `family-calendar.ts` |
 | `family_links` | "Add a family member who already trains here", and an adult leaving a family | `family-links.ts`, `family-money.ts` |
 
 The emails and their wording: `family-account-mail.ts`. Pages leave a row, and the 5-minute timer sends it.
@@ -34,6 +34,7 @@ The emails and their wording: `family-account-mail.ts`. Pages leave a row, and t
 - Never chosen means what happened before. Nobody gets a reminder who did not turn it on.
 - Reminders need four things: this switch, scheduled sending in Settings, email delivery, and `AUTOMATION_DELIVERY_ENABLED`. When one is off, the page says reminders have not started.
 - They go out from 4 to 8 PM Chicago for tomorrow's classes, one for each student, class, and address. The booking is read again right before each email. Each one is claimed in `class_reminder_claims` first, so two timer runs cannot both send it.
+- "Email me when I book a class" (`booking-confirm-emails.ts`, migration 318, column `message_choices.self_booking_emails`) is off until a sign-in turns it on. Then each press of Book in the app sends that address one email: first names, class, day, start and end time, school, and a calendar file for the students who got a seat. Several children booked together are one email. A waitlist spot is said as that and has no calendar file. Nothing emails when a waitlist spot later becomes a seat. It needs this switch and `EMAIL_DELIVERY_ENABLED`. It sends nothing to an address on the unsubscribe list, or to staff who opened a family's page. The booking is saved first; the answer waits 4 seconds for the email at most and never fails because of it. Before 318 is run the page has no such switch and nothing is sent. The email the school sends when the desk books (`booking_emails`) is apart and did not change.
 - A scheduled newsletter asks again right before each copy. Somebody who said no or was removed since then is skipped, and the row says why.
 - A "no" to newsletters counts even when the switch is turned off later. It holds Newsletter Studio, HTML newsletters, and an email staff write to more than one student at once. Staff see "Opted out" for it in the preview. An email to one student still goes.
 - After an unsubscribe, turning one thing on leaves the others at no, so group emails stay held until newsletters are turned on.

@@ -59,6 +59,44 @@ export function dayWords(date: string): string {
 }
 export const partyWhen = (date: string, time: string) => `${dayWords(date)} at ${clock(time)}`;
 
+const PLACEHOLDER_FIRST = /^(rsvp|family|birthday|party|guest|host|ninja|available|booking)$/i;
+
+/** A child's first name that can stand in a party title. Empty when it is a surname, a placeholder, or a whole party title. */
+export function usablePartyFirstName(raw: unknown, hostLast = ''): string {
+  let name = String(raw || '').trim().replace(/['’]s$/i, '').trim();
+  if (!name || /birthday\s+party/i.test(name)) return '';
+  name = name.split(/\s+/)[0] || '';
+  if (!name || PLACEHOLDER_FIRST.test(name)) return '';
+  if (hostLast && name.toLowerCase() === hostLast.toLowerCase()) return '';
+  return name;
+}
+
+/**
+ * The name families see for a party: the child's first name, or "Birthday Party".
+ * A surname, "RSVP", or a saved title is never used.
+ */
+export function partyPublicName(party: Record<string, any>): string {
+  const hostLast = String(party.host_name || '').trim().split(/\s+/).slice(-1)[0] || '';
+  const storedFirst = String(party.child_first || '').trim();
+  const storedLast = String(party.child_last || '').trim();
+  let first = usablePartyFirstName(storedFirst, storedLast ? '' : hostLast);
+  if (!first) {
+    const fromChild = String(party.child_name || '').trim().replace(/['’]s\s+birthday\s+party.*$/i, '').trim();
+    first = usablePartyFirstName(fromChild, hostLast);
+  }
+  const second = usablePartyFirstName(party.second_child?.first, '');
+  if (first && second && second.toLowerCase() !== first.toLowerCase()) return `${first} and ${second}'s Birthday Party`;
+  if (first) return `${first}'s Birthday Party`;
+  return 'Birthday Party';
+}
+
+/** First name for the guest page. Empty when the stored name is a placeholder or a surname-only title. */
+export function partyChildFirstName(party: Record<string, any>): string {
+  const title = partyPublicName(party);
+  if (title === 'Birthday Party') return '';
+  return title.replace(/'s Birthday Party$/, '').split(' and ')[0] || '';
+}
+
 const SOCKS = 'Grip socks are required on the course. They are $6 on-site, credit card only. Bare feet and shoes are not allowed on the course.';
 const ARRIVE = 'Please do not arrive more than 5 minutes before the party starts. Check in at the front desk.';
 const parking = (school: string) => `Park in the striped Go Ninja zone at the back of the ${school} lot. Use those back-of-lot stalls, then come in the front door.`;

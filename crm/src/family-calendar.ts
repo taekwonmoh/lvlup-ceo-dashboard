@@ -24,7 +24,7 @@ import { withTx, type Sql, type SqlPool } from './query.ts';
 
 export type CalendarEnv = { CRM_TOKEN_SECRET?: string; CRM_PUBLIC_BASE_URL?: string };
 type Row = Record<string, any>;
-type Entry = { uid: string; title: string; names: string[]; school: string; start: string; end: string; allDay: boolean };
+export type Entry = { uid: string; title: string; names: string[]; school: string; start: string; end: string; allDay: boolean };
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Programs ask every few hours. More than this in an hour is not a calendar. */
@@ -93,10 +93,10 @@ function fold(line: string): string {
 
 const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '');
 
-/** The file itself. Pure. */
-export function calendarText(entries: Entry[], now = new Date()): string {
+/** The file itself. Pure. `feed` false is a file sent once with an email: it has no name of its own and is never asked for again. */
+export function calendarText(entries: Entry[], now = new Date(), feed = true): string {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LVLUP Martial Arts//Family calendar//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
-    'X-WR-CALNAME:Family classes', 'X-WR-TIMEZONE:America/Chicago', 'REFRESH-INTERVAL;VALUE=DURATION:PT4H', 'X-PUBLISHED-TTL:PT4H',
+    ...(feed ? ['X-WR-CALNAME:Family classes', 'X-WR-TIMEZONE:America/Chicago', 'REFRESH-INTERVAL;VALUE=DURATION:PT4H', 'X-PUBLISHED-TTL:PT4H'] : []),
     ...entries.flatMap(row => ['BEGIN:VEVENT', `UID:${words(row.uid)}@lvlupma.com`, `DTSTAMP:${utc(now)}`,
       ...(row.allDay ? [`DTSTART;VALUE=DATE:${dayOnly(row.start)}`, `DTEND;VALUE=DATE:${dayOnly(row.end)}`] : [`DTSTART:${utc(new Date(row.start))}`, `DTEND:${utc(new Date(row.end))}`]),
       `SUMMARY:${words(`${listed(row.names)}: ${row.title}`)}`, ...(row.school ? [`LOCATION:${words(row.school)}`] : []), 'END:VEVENT']),
