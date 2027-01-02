@@ -44,7 +44,8 @@ import { sessionSeatCapacity } from './eligibility.ts';
 import { assertClassAccess, classAccessFor } from './class-access.ts';
 import { cancelMissed, fillClasses, lockForRoom, openSeats, settleWaitlist } from './class-seats.ts';
 import { familyHasLocationAccess, promoteEarliestWaitlist, returnSessionCredits } from './schedule-booking.ts';
-import { assertFamilyHomeSchoolClass, assertNotFirstClass } from './home-school.ts';
+import { assertNotFirstClass } from './home-school.ts';
+import { assertFamilyMayBookClass } from './location-grant.ts';
 import { waiverGate, type WaiverEnforcementEnv } from './waiver-enforcement.ts';
 import { classBookingRules, enforceRegistration, type RegistrationBillingEnv } from './registration-eligibility.ts';
 import { assertUuid, rethrowDb, withTx, type Sql, type SqlPool } from './query.ts';
@@ -153,7 +154,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       // lock a plain count-then-insert lets two requests both see the last seat.
       const session = await client.query(
         `select id, location_id, capacity, waitlist_capacity, status, starts_at, ends_at,
-                cancel_cutoff_min, book_close_min, book_open_hours, trial_open
+                cancel_cutoff_min, book_close_min, book_open_hours, trial_open, template_id, title
          from class_sessions where id = $1 for update`,
         [sessionId],
       );
@@ -172,7 +173,7 @@ export async function bookClassSeat(pool: SqlPool, actor: Actor | null, body: Re
       assertMemberOwnership(actor, memberId, familyId, school);
       // Family actors book only at this member's own school. A sibling's school
       // does not open that class. Staff still use the location-access grant.
-      assertFamilyHomeSchoolClass(actor, member.rows[0].location_id, school);
+      await assertFamilyMayBookClass(client, actor, memberId, member.rows[0].location_id, session.rows[0]);
       if (platformRoleOf(actor) !== 'family' && !await familyHasLocationAccess(client, memberId, school)) {
         throw new CrmError(403, 'no_location_access', 'That membership is not valid at this school.');
       }

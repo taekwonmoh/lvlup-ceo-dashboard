@@ -116,6 +116,7 @@ function makeMock(): Mock {
     }
 
     // --- familyHasLocationAccess ---
+    if (q.includes('/* location-grant')) return empty;
     if (q.includes('membership_location_access') && q.includes('as ok')) {
       const schools = access.get(String(params[0])) || new Set<string>();
       return { rows: [{ ok: schools.has(String(params[1])) }], rowCount: 1 };

@@ -1578,6 +1578,7 @@
     loadMemberNotes(opened);
     loadBlackBeltCard(opened);
     loadMemberDesk(opened);
+    if (window.CrmLocationAccess && opened) window.CrmLocationAccess.load(locationAccessCtx(), opened.id);
   }
 
   function studioCtx() {
@@ -5427,7 +5428,18 @@
       '<h2>Membership</h2><div class="card">' + (down ? '<strong>' + esc(who.plan) + '</strong>' : window.CrmPlanChange.html(planChangeCtx(), who, desk)) + '</div>' +
       (window.CrmFamilyHolds && !ui.actorCoach && !ninja ? window.CrmFamilyHolds.profileHtml(moneyCtx(), who.id) : '') +
       (ninja ? '' : scheduledCancelPanel(who) + membershipLinks(who, desk, status)) +
-      (ninja || down || !window.CrmReferrals ? '' : window.CrmReferrals.profileHtml(who));
+      (ninja || down || !window.CrmReferrals ? '' : window.CrmReferrals.profileHtml(who)) +
+      (window.CrmLocationAccess ? window.CrmLocationAccess.html(locationAccessCtx(), who) : '');
+  }
+
+  function locationAccessCtx() {
+    return {
+      live: liveDesk() && !!uiLib.token(),
+      api: uiLib.api,
+      render: render,
+      toast: toast,
+      schoolName: function (id) { return uiLib.school(id).name; },
+    };
   }
 
   function drawer() {
@@ -13018,6 +13030,7 @@
     if (act === 'life-open') { ui.transferDraft = null; ui.transferPlans = null; ui.lifeForm = el.getAttribute('data-form') || ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-cancel') { ui.lifeForm = ''; ui.holdScroll = true; render(); return; }
     if (act === 'life-submit') { lifecycleSubmit(el.getAttribute('data-kind') || ''); return; }
+    if (window.CrmLocationAccess && window.CrmLocationAccess.handle(act, el, locationAccessCtx())) return;
     if (act === 'hold-save' || act === 'hold-edit') { lifecycleSubmit('freeze'); return; }
     if (act === 'hold-resume') { lifecycleSubmit('resume'); return; }
     if (act === 'hold-cancel-scheduled') {
@@ -14844,6 +14857,7 @@
     if (settingsDesk() && settingsDesk().change(event.target, settingsCtx(), true)) return;
     if (membershipsDesk() && membershipsDesk().change(event.target, settingsCtx())) return;
     if (window.CrmPlanChange && window.CrmPlanChange.change(event.target, planChangeCtx(), true)) return;
+    if (window.CrmLocationAccess && window.CrmLocationAccess.change(event.target, locationAccessCtx())) return;
     if (event.target.classList && event.target.classList.contains('gd-choice') && event.target.getAttribute('data-key') === 'cancelNoticeUnit') {
       var unitLib = window.CrmGymdeskSettings;
       var unitState = unitLib ? policyState(ui.adminSchool || 'waunakee') : null;

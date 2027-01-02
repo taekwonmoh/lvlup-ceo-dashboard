@@ -610,26 +610,167 @@ export async function patchSaleCredit(db: Sql, actor: Actor | null, id: string, 
   }
 }
 
+type GrantWrite = {
+  locationId: string;
+  classTemplateIds: string[] | null;
+  classNameMatch: string | null;
+  maxBookingsPerWeek: number | null;
+};
+
+function cleanGrantWrite(raw: Record<string, unknown>, home: string): GrantWrite | null {
+  const locationId = String(raw.locationId || raw.location_id || '');
+  if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  if (locationId === home) return null;
+  const idsRaw = raw.classTemplateIds ?? raw.class_template_ids;
+  let classTemplateIds: string[] | null = null;
+  if (Array.isArray(idsRaw) && idsRaw.length) {
+    classTemplateIds = [...new Set(idsRaw.map(id => assertUuid(String(id))))];
+  }
+  const nameRaw = raw.classNameMatch ?? raw.class_name_match;
+  const classNameMatch = nameRaw == null || String(nameRaw).trim() === '' ? null : String(nameRaw).trim();
+  if (classNameMatch && (classNameMatch.length < 1 || classNameMatch.length > 80)) {
+    throw new CrmError(400, 'bad_grant', 'A class name can be up to 80 characters.');
+  }
+  const capRaw = raw.maxBookingsPerWeek ?? raw.max_bookings_per_week;
+  let maxBookingsPerWeek: number | null = null;
+  if (capRaw != null && capRaw !== '') {
+    const cap = Number(capRaw);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 14) throw new CrmError(400, 'bad_grant', 'Classes per week must be a whole number from 1 to 14.');
+    maxBookingsPerWeek = cap;
+  }
+  return { locationId, classTemplateIds, classNameMatch, maxBookingsPerWeek };
+}
+
+async function grantsBody(db: Sql, membership: { id: string; locationId: string }) {
+  const rows = await db.query(
+    `select location_id, class_template_ids, class_name_match, max_bookings_per_week
+       from membership_location_access where membership_id = $1 order by 1`,
+    [membership.id],
+  );
+  const grants = [];
+  for (const row of rows.rows as Record<string, unknown>[]) {
+    const locationId = String(row.location_id);
+    const classTemplateIds = Array.isArray(row.class_template_ids) ? row.class_template_ids.map(id => String(id)) : [];
+    const templates = classTemplateIds.length
+      ? (await db.query(
+        `select id::text as id, title, weekday, to_char(start_local, 'HH24:MI') as start_local
+           from class_templates where id = any($1::uuid[]) order by weekday, start_local, title`,
+        [classTemplateIds],
+      )).rows
+      : [];
+    grants.push({
+      locationId,
+      classTemplateIds,
+      classNameMatch: row.class_name_match == null ? null : String(row.class_name_match),
+      maxBookingsPerWeek: row.max_bookings_per_week == null ? null : Number(row.max_bookings_per_week),
+      classes: templates.map(item => ({
+        id: String(item.id),
+        title: String(item.title || ''),
+        weekday: Number(item.weekday),
+        startLocal: String(item.start_local || ''),
+      })),
+    });
+  }
+  const schools = ['waunakee', 'eastmad', 'verona', 'deforest', 'goninjaW', 'goninjaV'].filter(id => id !== membership.locationId);
+  const templates = (await db.query(
+    `select id::text as id, location_id, title, weekday, to_char(start_local, 'HH24:MI') as start_local
+       from class_templates
+      where active = true and location_id = any($1::text[])
+      order by location_id, weekday, start_local, title`,
+    [schools],
+  )).rows.map(item => ({
+    id: String(item.id),
+    locationId: String(item.location_id),
+    title: String(item.title || ''),
+    weekday: Number(item.weekday),
+    startLocal: String(item.start_local || ''),
+  }));
+  return {
+    membershipId: membership.id,
+    homeLocationId: membership.locationId,
+    locationIds: grants.map(grant => grant.locationId),
+    grants,
+    templates,
+  };
+}
+
+export async function readLocationAccess(db: Sql, actor: Actor | null, membershipId: string) {
+  const staff = requireStaff(actor);
+  const membership = await loadMembership(db, staff, membershipId);
+  return { status: 200, body: await grantsBody(db, membership) };
+}
+
+export async function membershipIdForMember(db: Sql, actor: Actor | null, memberId: string): Promise<string> {
+  const staff = requireStaff(actor);
+  const member = await db.query(`select id, location_id from members where id = $1`, [assertUuid(memberId)]);
+  if (!member.rowCount) throw new CrmError(404, 'not_found', 'Not found.');
+  requireSchool(staff, String(member.rows[0].location_id));
+  const found = await db.query(
+    `select ms.id::text as id
+       from membership_members mm
+       join memberships ms on ms.id = mm.membership_id
+      where mm.member_id = $1
+        and ms.status::text in ('active', 'trial', 'past_due', 'hold', 'pending_cancel')
+      order by (ms.location_id = $2) desc, ms.started_on desc, ms.id
+      limit 1`,
+    [memberId, member.rows[0].location_id],
+  );
+  if (!found.rowCount) throw new CrmError(404, 'not_found', 'This student has no membership to grant.');
+  return String(found.rows[0].id);
+}
+
 export async function replaceLocationAccess(db: Sql, actor: Actor | null, membershipId: string, body: Record<string, unknown>) {
   const staff = requireStaff(actor);
   const membership = await loadMembership(db, staff, membershipId);
-  const locationIds = Array.isArray(body.locationIds) ? body.locationIds.map(id => String(id)) : [];
-  for (const locationId of locationIds) {
-    if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+  const writes: GrantWrite[] = [];
+  if (Array.isArray(body.grants)) {
+    for (const item of body.grants) {
+      if (!item || typeof item !== 'object') throw new CrmError(400, 'bad_grant', 'Each grant needs a school.');
+      const grant = cleanGrantWrite(item as Record<string, unknown>, membership.locationId);
+      if (grant && !writes.some(row => row.locationId === grant.locationId)) writes.push(grant);
+    }
+  } else {
+    const locationIds = Array.isArray(body.locationIds) ? body.locationIds.map(id => String(id)) : [];
+    for (const locationId of locationIds) {
+      if (!isLocationId(locationId)) throw new CrmError(400, 'bad_location', 'Unknown school.');
+    }
+    const previous = await db.query(
+      `select location_id, class_template_ids, class_name_match, max_bookings_per_week
+         from membership_location_access where membership_id = $1`,
+      [membership.id],
+    );
+    const kept = new Map((previous.rows as Record<string, unknown>[]).map(row => [String(row.location_id), row]));
+    for (const locationId of locationIds) {
+      if (locationId === membership.locationId) continue;
+      const old = kept.get(locationId);
+      writes.push({
+        locationId,
+        classTemplateIds: old && Array.isArray(old.class_template_ids) ? old.class_template_ids.map(id => String(id)) : null,
+        classNameMatch: old?.class_name_match == null ? null : String(old.class_name_match),
+        maxBookingsPerWeek: old?.max_bookings_per_week == null ? null : Number(old.max_bookings_per_week),
+      });
+    }
+  }
+  for (const grant of writes) {
+    if (!grant.classTemplateIds?.length) continue;
+    const found = await db.query(
+      `select id from class_templates where location_id = $1 and id = any($2::uuid[])`,
+      [grant.locationId, grant.classTemplateIds],
+    );
+    if (found.rowCount !== grant.classTemplateIds.length) {
+      throw new CrmError(400, 'bad_grant', 'Pick classes from that school.');
+    }
   }
   await db.query(`delete from membership_location_access where membership_id = $1`, [membership.id]);
-  for (const locationId of locationIds) {
-    if (locationId === membership.locationId) continue;
+  for (const grant of writes) {
     await db.query(
-      `insert into membership_location_access (membership_id, location_id) values ($1, $2) on conflict do nothing`,
-      [membership.id, locationId],
+      `insert into membership_location_access
+         (membership_id, location_id, class_template_ids, class_name_match, max_bookings_per_week)
+       values ($1, $2, $3::uuid[], $4, $5)`,
+      [membership.id, grant.locationId, grant.classTemplateIds, grant.classNameMatch, grant.maxBookingsPerWeek],
     );
   }
-  const rows = await db.query(
-    `select location_id from membership_location_access where membership_id = $1 order by 1`,
-    [membership.id],
-  );
-  return { status: 200, body: { membershipId: membership.id, locationIds: rows.rows.map(row => row.location_id) } };
+  return { status: 200, body: await grantsBody(db, membership) };
 }
 
 export async function feeForLocation(db: Sql, locationId: string, amountCents: number, method: 'card' | 'ach'): Promise<number> {
