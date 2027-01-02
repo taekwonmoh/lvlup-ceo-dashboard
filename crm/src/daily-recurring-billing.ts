@@ -1190,62 +1190,123 @@ async function listRuns(pool: SqlPool, actor: Actor, search: URLSearchParams, no
     `select ${RUN_COLUMNS} from recurring_billing_runs where (location_ids is null or location_ids && $1::text[]) and actor_email is distinct from 'system:desk-payments' order by run_date desc, started_at desc limit ${limit}`,
     [seesRun(actor)],
   );
-  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)), /** Runs that stopped early and nobody has run again since. */ stopped: await openStops(pool, actor, now), today: await todayBilling(pool, actor, now) } };
+  return { status: 200, body: { config, runs: runs.rows.map(row => runView(row, actor, false)), /** Runs that stopped early and nobody has run again since. */ stopped: await openStops(pool, actor, now), today: await todayBilling(pool, actor, now, false) } };
 }
 
-type TodaySchool = { chargedCount: number; chargedCents: number; declinedCount: number; errorCount: number; unconfirmedCount: number; leftoverCount: number };
+type DayCounts = { chargedCount: number; chargedCents: number; declinedCount: number; errorCount: number; unconfirmedCount: number; leftoverCount: number };
+type DayLine = {
+  scheduleId: string; membershipId: string | null; memberId: string | null; memberNames: string; locationId: string;
+  status: 'charged' | 'declined' | 'error' | 'unconfirmed' | 'leftover'; totalCents: number; reason: string | null; reasonText: string | null;
+};
 
-/** What today's live runs have done so far, including a continuation after a pause. */
-async function todayBilling(pool: SqlPool, actor: Actor, now: Date) {
+const emptyDay = (): DayCounts => ({ chargedCount: 0, chargedCents: 0, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0 });
+
+/**
+ * The whole billing day, not one run. Paid comes from the ledger. Declined, error, and no clear
+ * answer come from the bills as they stand now, so a later retry that went through is paid, not
+ * still declined. Leftover is a bill a run today did not reach and nobody has charged since.
+ * A continuation run, a manual run, a single charge, and a retry all land here.
+ * `continuing` is a run still going, or leftovers a time pause will charge on the next timer.
+ */
+async function todayBilling(pool: SqlPool, actor: Actor, now: Date, withLines: boolean) {
   const on = chicagoToday(now);
-  const rows = (await pool.query(
-    `select id::text as id, triggered_by, started_at, finished_at, error_summary, leftover_count, lines
+  const schools = seesRun(actor);
+  const runs = (await pool.query(
+    `select triggered_by, started_at, finished_at, error_summary, leftover_count, lines
        from recurring_billing_runs
       where run_date = $1::date and mode = 'live' and actor_email is distinct from 'system:desk-payments'
       order by started_at`,
     [on],
   )).rows;
-  if (!rows.length) return null;
-  const empty = (): TodaySchool => ({ chargedCount: 0, chargedCents: 0, declinedCount: 0, errorCount: 0, unconfirmedCount: 0, leftoverCount: 0 });
-  const schools: Record<string, TodaySchool> = {};
-  const all = empty();
-  const add = (into: TodaySchool, line: RunLine) => {
-    if (!canSeeLocation(actor, line.locationId)) return;
-    if (line.status === 'charged') { into.chargedCount += 1; into.chargedCents += line.totalCents; }
-    if (line.status === 'declined') into.declinedCount += 1;
-    if (line.status === 'error') into.errorCount += 1;
-    if (line.status === 'unconfirmed') into.unconfirmedCount += 1;
-  };
-  for (const row of rows) {
-    for (const line of (Array.isArray(row.lines) ? row.lines : []) as RunLine[]) {
-      add(all, line);
-      schools[line.locationId] ||= empty();
-      add(schools[line.locationId], line);
+  const paid = (await pool.query(
+    `select location_id, count(*)::int as n, coalesce(sum(amount_cents), 0)::int as cents
+       from billing_charge_ledger
+      where period_on = $1::date and status = 'charged' and location_id = any($2::text[])
+      group by location_id`,
+    [on, schools],
+  )).rows;
+  const items = (await pool.query(
+    `select i.schedule_id::text as schedule_id, i.membership_id::text as membership_id, i.location_id, i.status, i.reason, i.total_cents,
+            (select min(mm.member_id::text) from membership_members mm where mm.membership_id = i.membership_id) as member_id,
+            (select string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id)
+               from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = i.membership_id) as names
+       from recurring_billing_items i
+      where i.bill_date = $1::date and i.location_id = any($2::text[])
+        and i.status in ('charged', 'declined', 'error', 'unconfirmed', 'settled', 'waived', 'split')`,
+    [on, schools],
+  )).rows;
+  if (!runs.length && !paid.length && !items.length) return null;
+  const bySchool: Record<string, DayCounts> = {};
+  const all = emptyDay();
+  const schoolOf = (id: string) => (bySchool[id] ||= emptyDay());
+  for (const row of paid) {
+    const mine = schoolOf(String(row.location_id));
+    mine.chargedCount += Number(row.n);
+    mine.chargedCents += Number(row.cents);
+    all.chargedCount += Number(row.n);
+    all.chargedCents += Number(row.cents);
+  }
+  const lines: DayLine[] = [];
+  const seen = new Set(items.map(row => String(row.schedule_id)));
+  for (const row of items) {
+    const status = String(row.status);
+    if (status !== 'charged' && status !== 'declined' && status !== 'error' && status !== 'unconfirmed') continue;
+    const mine = schoolOf(String(row.location_id));
+    if (status === 'declined') { mine.declinedCount += 1; all.declinedCount += 1; }
+    if (status === 'error') { mine.errorCount += 1; all.errorCount += 1; }
+    if (status === 'unconfirmed') { mine.unconfirmedCount += 1; all.unconfirmedCount += 1; }
+    if (withLines) {
+      lines.push({
+        scheduleId: String(row.schedule_id), membershipId: row.membership_id == null ? null : String(row.membership_id),
+        memberId: row.member_id == null ? null : String(row.member_id), memberNames: String(row.names || ''),
+        locationId: String(row.location_id), status, totalCents: Number(row.total_cents),
+        reason: row.reason == null ? null : String(row.reason), reasonText: status === 'charged' ? null : runText(row.reason == null ? null : String(row.reason)),
+      });
     }
   }
-  const last = rows[rows.length - 1];
-  const going = !last.finished_at && now.getTime() - new Date(last.started_at as string).getTime() <= STILL_GOING_MS;
-  const pause = [...rows].reverse().find(row => row.finished_at && Number(row.leftover_count) > 0 && pausedForLimits(row.error_summary as string | null));
-  const charged = new Set(rows.flatMap(row => ((Array.isArray(row.lines) ? row.lines : []) as RunLine[]).filter(line => line.status === 'charged' || line.status === 'declined' || line.status === 'settled').map(line => line.scheduleId)));
-  const still = pause ? ((Array.isArray(pause.lines) ? pause.lines : []) as RunLine[]).filter(line => line.status === 'leftover' && !charged.has(line.scheduleId) && canSeeLocation(actor, line.locationId)) : [];
-  const continuing = going || still.length > 0;
-  all.leftoverCount = continuing ? still.length : 0;
-  if (continuing) {
-    for (const line of still) {
-      schools[line.locationId] ||= empty();
-      schools[line.locationId].leftoverCount += 1;
+  const leftover = new Map<string, RunLine>();
+  for (const run of runs) {
+    for (const line of (Array.isArray(run.lines) ? run.lines : []) as RunLine[]) {
+      if (line.status !== 'leftover' || !canSeeLocation(actor, line.locationId) || seen.has(line.scheduleId) || leftover.has(line.scheduleId)) continue;
+      leftover.set(line.scheduleId, line);
     }
   }
-  const finishedAt = !continuing && last.finished_at ? new Date(last.finished_at as string).toISOString() : null;
-  return {
-    runDate: on,
-    going,
-    continuing,
-    finishedAt,
-    runIds: rows.map(row => String(row.id)),
-    ...all,
-    schools,
-  };
+  if (leftover.size) {
+    const still = (await pool.query(
+      `select schedule_id::text as id, status from recurring_billing_items where bill_date = $1::date and schedule_id = any($2::uuid[])`,
+      [on, [...leftover.keys()]],
+    )).rows;
+    for (const row of still) if (String(row.status) !== 'planned') leftover.delete(String(row.id));
+  }
+  const leftoverNames = leftover.size && withLines ? new Map((await pool.query(
+    `select mm.membership_id::text as id, string_agg(btrim(concat_ws(' ', m.first_name, m.last_name)), ', ' order by m.first_name, m.id) as names, min(m.id::text) as member_id
+       from membership_members mm join members m on m.id = mm.member_id where mm.membership_id = any($1::uuid[]) group by 1`,
+    [[...new Set([...leftover.values()].flatMap(line => line.membershipId || []))]],
+  )).rows.map(item => [String(item.id), { names: String(item.names), memberId: String(item.member_id) }])) : new Map();
+  for (const line of leftover.values()) {
+    const mine = schoolOf(line.locationId);
+    mine.leftoverCount += 1;
+    all.leftoverCount += 1;
+    if (withLines) {
+      const named = leftoverNames.get(line.membershipId || '');
+      lines.push({
+        scheduleId: line.scheduleId, membershipId: line.membershipId, memberId: named?.memberId || line.memberId, memberNames: named?.names || '',
+        locationId: line.locationId, status: 'leftover', totalCents: line.totalCents, reason: line.reason, reasonText: runText(line.reason) || 'Not reached yet.',
+      });
+    }
+  }
+  const last = runs[runs.length - 1];
+  const going = !!(last && !last.finished_at && now.getTime() - new Date(last.started_at as string).getTime() <= STILL_GOING_MS);
+  const laterRuns = runs.length > 1 || (runs.length === 1 && String(runs[0].triggered_by) !== 'cron');
+  const paused = runs.some(run => run.finished_at && Number(run.leftover_count) > 0 && pausedForLimits(run.error_summary == null ? null : String(run.error_summary)));
+  const continuing = going || (all.leftoverCount > 0 && paused);
+  const finishedAt = !continuing && last?.finished_at ? new Date(last.finished_at as string).toISOString() : null;
+  return { runDate: on, laterRuns, going, continuing, finishedAt, ...all, schools: bySchool, ...(withLines ? { lines } : {}) };
+}
+
+async function getToday(pool: SqlPool, actor: Actor, now: Date) {
+  const today = await todayBilling(pool, actor, now, true);
+  return { status: 200, body: today || { runDate: chicagoToday(now), laterRuns: false, going: false, continuing: false, finishedAt: null, ...emptyDay(), schools: {}, lines: [] } };
 }
 
 /** Names are joined when a run is opened, never saved with it. */
@@ -1307,6 +1368,7 @@ export async function handleDailyRecurringBilling(ctx: {
   if (!ctx.actor) throw new CrmError(401, 'unauthorized', 'Sign in required.');
   assertFinance(ctx.actor);
   try {
+    if (ctx.parts.length === 5 && ctx.parts[4] === 'today') return await getToday(ctx.pool, ctx.actor, ctx.deps?.now || new Date());
     if (ctx.parts.length === 5) return await getRun(ctx.pool, ctx.actor, ctx.parts[4]);
     if (ctx.method === 'POST') return await triggerRun(ctx.pool, ctx.actor, ctx.body, ctx.env, { ...(ctx.deps || {}), ...(ctx.waitUntil ? { waitUntil: ctx.waitUntil } : {}) });
     return await listRuns(ctx.pool, ctx.actor, ctx.search, ctx.deps?.now || new Date());
