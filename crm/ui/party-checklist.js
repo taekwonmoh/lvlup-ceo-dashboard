@@ -68,24 +68,24 @@
     var done = Number(body.done) || 0;
     var required = Number(body.required) || 24;
     var pct = required ? Math.min(100, Math.round(done / required * 100)) : 0;
-    return '<div class="pc-progress" role="status"><div class="pc-progress-top"><strong>' + done + ' of ' + required + ' steps</strong>' +
-      (body.partyStartedAt ? '<span class="pc-timer">Party timer ' + esc(ctx, elapsed(body.partyStartedAt)) + '</span>' : '') +
-      '</div><div class="pc-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div></div>';
+    return '<div class="pcl-progress" role="status"><div class="pcl-progress-top"><strong>' + done + ' of ' + required + ' steps</strong>' +
+      (body.partyStartedAt ? '<span class="pcl-timer">Party timer ' + esc(ctx, elapsed(body.partyStartedAt)) + '</span>' : '') +
+      '</div><div class="pcl-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div></div>';
   }
 
   function fieldsHtml(ctx, body, locked) {
     var incident = body.incident || {};
     var dis = locked ? ' disabled' : '';
-    return '<section class="card pc-fields"><h2>Party details</h2>' +
-      '<label for="pc-tip">Tip amount<input id="pc-tip" inputmode="decimal" value="' + esc(ctx, tipText(body.tipCents)) + '"' + dis + '></label>' +
-      '<label class="pc-tick"><input id="pc-incident-on" type="checkbox"' + (incident.occurred ? ' checked' : '') + dis + '> Incident or injury</label>' +
-      (incident.occurred ? '<label for="pc-incident-who">Who<input id="pc-incident-who" value="' + esc(ctx, incident.who || '') + '"' + dis + '></label>' +
-        '<label for="pc-incident-what">What happened<textarea id="pc-incident-what"' + dis + '>' + esc(ctx, incident.what || '') + '</textarea></label>' +
-        '<label class="pc-tick"><input id="pc-incident-aid" type="checkbox"' + (incident.firstAid ? ' checked' : '') + dis + '> First aid applied</label>' +
-        '<label class="pc-tick"><input id="pc-incident-parent" type="checkbox"' + (incident.parentNotified ? ' checked' : '') + dis + '> Parent notified</label>' +
-        '<label class="pc-tick"><input id="pc-incident-manager" type="checkbox"' + (incident.managerNotified ? ' checked' : '') + dis + '> Manager notified</label>' : '') +
-      '<label for="pc-supplies">Supplies running low<textarea id="pc-supplies" placeholder="List anything we\'re running low on..."' + dis + '>' + esc(ctx, body.suppliesLow || '') + '</textarea></label>' +
-      (locked ? '' : '<button type="button" class="big" data-act="pc-save-fields">Save party details</button>') +
+    return '<section class="card pcl-fields"><h2>Party details</h2>' +
+      '<label for="pcl-tip">Tip amount<input id="pcl-tip" inputmode="decimal" value="' + esc(ctx, tipText(body.tipCents)) + '"' + dis + '></label>' +
+      '<label class="pcl-tick"><input id="pcl-incident-on" type="checkbox"' + (incident.occurred ? ' checked' : '') + dis + '> Incident or injury</label>' +
+      (incident.occurred ? '<label for="pcl-incident-who">Who<input id="pcl-incident-who" value="' + esc(ctx, incident.who || '') + '"' + dis + '></label>' +
+        '<label for="pcl-incident-what">What happened<textarea id="pcl-incident-what"' + dis + '>' + esc(ctx, incident.what || '') + '</textarea></label>' +
+        '<label class="pcl-tick"><input id="pcl-incident-aid" type="checkbox"' + (incident.firstAid ? ' checked' : '') + dis + '> First aid applied</label>' +
+        '<label class="pcl-tick"><input id="pcl-incident-parent" type="checkbox"' + (incident.parentNotified ? ' checked' : '') + dis + '> Parent notified</label>' +
+        '<label class="pcl-tick"><input id="pcl-incident-manager" type="checkbox"' + (incident.managerNotified ? ' checked' : '') + dis + '> Manager notified</label>' : '') +
+      '<label for="pcl-supplies">Supplies running low<textarea id="pcl-supplies" placeholder="List anything we\'re running low on..."' + dis + '>' + esc(ctx, body.suppliesLow || '') + '</textarea></label>' +
+      (locked ? '' : '<button type="button" class="big" data-act="pcl-save-fields">Save party details</button>') +
       '</section>';
   }
 
@@ -93,24 +93,24 @@
     var row = stepOf(body, step.n) || {};
     var lastOff = !!step.lp && !body.lastParty;
     var done = !!row.initialed;
-    var html = '<article class="pc-step' + (done ? ' done' : '') + (step.lp ? ' lp' : '') + (lastOff ? ' off' : '') + '">' +
-      '<div class="pc-step-row"><div class="pc-num">' + step.n + '</div><div class="pc-col">' +
-      '<div class="pc-title">' + esc(ctx, step.t) + '</div>' +
-      (step.d ? '<div class="pc-desc">' + esc(ctx, step.d) + '</div>' : '') +
-      (step.lp ? '<span class="pc-badge">Last Party Only</span>' : '') +
-      (step.extra ? '<label class="pc-extra" for="pc-extra-' + step.n + '">' + esc(ctx, step.extra.label) +
-        '<input id="pc-extra-' + step.n + '" type="' + esc(ctx, step.extra.type) + '" value="' + esc(ctx, row.extraValue || '') + '"' + (locked ? ' disabled' : '') + '></label>' : '') +
+    var html = '<article class="pcl-step' + (done ? ' done' : '') + (step.lp ? ' lp' : '') + (lastOff ? ' off' : '') + '">' +
+      '<div class="pcl-step-row"><div class="pcl-num">' + step.n + '</div><div class="pcl-col">' +
+      '<div class="pcl-title">' + esc(ctx, step.t) + '</div>' +
+      (step.d ? '<div class="pcl-desc">' + esc(ctx, step.d) + '</div>' : '') +
+      (step.lp ? '<span class="pcl-badge">Last Party Only</span>' : '') +
+      (step.extra ? '<label class="pcl-extra" for="pcl-extra-' + step.n + '">' + esc(ctx, step.extra.label) +
+        '<input id="pcl-extra-' + step.n + '" type="' + esc(ctx, step.extra.type) + '" value="' + esc(ctx, row.extraValue || '') + '"' + (locked ? ' disabled' : '') + '></label>' : '') +
       (step.n === 16 ? '<p class="meta">' + esc(ctx, body.photoTodo || 'Party group photos are not stored yet. Skip the photo, or keep it on the Go Ninja phone.') + '</p>' +
-        (locked ? '' : '<button type="button" class="chip" data-act="pc-skip-photo">' + (body.photoSkipped ? 'Photo skipped' : 'Skip group photo') + '</button>') : '') +
-      '<label class="pc-note" for="pc-note-' + step.n + '">Note<textarea id="pc-note-' + step.n + '" placeholder="Note anything unusual..."' + (locked ? ' disabled' : '') + '>' + esc(ctx, row.note || '') + '</textarea></label>' +
-      (locked ? '' : '<button type="button" class="textbtn" data-act="pc-save-note" data-n="' + step.n + '">Save note</button>') +
+        (locked ? '' : '<button type="button" class="chip" data-act="pcl-skip-photo">' + (body.photoSkipped ? 'Photo skipped' : 'Skip group photo') + '</button>') : '') +
+      '<label class="pcl-note" for="pcl-note-' + step.n + '">Note<textarea id="pcl-note-' + step.n + '" placeholder="Note anything unusual..."' + (locked ? ' disabled' : '') + '>' + esc(ctx, row.note || '') + '</textarea></label>' +
+      (locked ? '' : '<button type="button" class="textbtn" data-act="pcl-save-note" data-n="' + step.n + '">Save note</button>') +
       '</div></div>';
     if (done) {
-      html += '<div class="pc-foot"><div class="pc-done"><span class="pc-check">✓</span><div><div class="pc-who">' + esc(ctx, row.initialedName || '') + '</div>' +
+      html += '<div class="pcl-foot"><div class="pcl-done"><span class="pcl-check">✓</span><div><div class="pcl-who">' + esc(ctx, row.initialedName || '') + '</div>' +
         '<div class="meta">' + esc(ctx, row.initialedAtText || '') + '</div></div>' +
-        (locked ? '' : '<button type="button" class="chip" data-act="pc-undo" data-n="' + step.n + '">Undo</button>') + '</div></div>';
+        (locked ? '' : '<button type="button" class="chip" data-act="pcl-undo" data-n="' + step.n + '">Undo</button>') + '</div></div>';
     } else {
-      html += '<div class="pc-foot"><button type="button" class="big pc-initial" data-act="pc-initial" data-n="' + step.n + '"' +
+      html += '<div class="pcl-foot"><button type="button" class="big pcl-initial" data-act="pcl-initial" data-n="' + step.n + '"' +
         (locked || lastOff ? ' disabled' : '') + '>' + (lastOff ? 'Last Party Only' : 'Tap to initial') + '</button></div>';
     }
     return html + '</article>';
@@ -120,7 +120,7 @@
     if (!body) return '<p class="quiet" role="status">Loading the checklist.</p>';
     if (body.on === false) return '<div class="card"><p>The party checklist is not turned on.</p></div>';
     var out = progressHtml(ctx, body);
-    if (body.completedAt) out += '<div class="pc-done-banner" role="status">Checklist complete' + (body.completedBy ? ' · ' + esc(ctx, body.completedBy) : '') + '</div>';
+    if (body.completedAt) out += '<div class="pcl-done-banner" role="status">Checklist complete' + (body.completedBy ? ' · ' + esc(ctx, body.completedBy) : '') + '</div>';
     out += fieldsHtml(ctx, body, locked);
     var sections = body.sections && body.sections.length ? body.sections : SECTIONS.map(function (section) {
       return { id: section.id, label: section.label, hasLastParty: !!section.hasLastParty, steps: section.steps.map(function (step) { return { n: step.n, key: String(step.n), title: step.t, description: step.d, extra: step.extra, lastPartyOnly: !!step.lp }; }) };
@@ -129,16 +129,16 @@
       var catalog = SECTIONS[index] || SECTIONS.filter(function (row) { return row.id === section.id; })[0];
       var steps = catalog ? catalog.steps : [];
       var done = steps.filter(function (step) { var row = stepOf(body, step.n); return row && row.initialed; }).length;
-      out += '<section class="pc-section"><div class="pc-section-hdr"><h2>' + esc(ctx, section.label) + '</h2>';
+      out += '<section class="pcl-section"><div class="pcl-section-hdr"><h2>' + esc(ctx, section.label) + '</h2>';
       if (section.hasLastParty || (catalog && catalog.hasLastParty)) {
-        out += '<label class="pc-tick pc-last"><input id="pc-last-party" type="checkbox"' + (body.lastParty ? ' checked' : '') + (locked ? ' disabled' : '') + '> Last party of the day</label>';
+        out += '<label class="pcl-tick pcl-last"><input id="pcl-last-party" type="checkbox"' + (body.lastParty ? ' checked' : '') + (locked ? ' disabled' : '') + '> Last party of the day</label>';
       }
       out += '<span class="meta">' + done + ' / ' + steps.length + '</span></div>';
       steps.forEach(function (step) { out += stepHtml(ctx, body, step, locked); });
       out += '</section>';
     });
     if (!locked && !body.completedAt) {
-      out += '<button type="button" class="big primary pc-complete" data-act="pc-complete"' + (body.done >= body.required ? '' : ' disabled') + '>Complete checklist</button>';
+      out += '<button type="button" class="big primary pcl-complete" data-act="pcl-complete"' + (body.done >= body.required ? '' : ' disabled') + '>Complete checklist</button>';
     }
     return out;
   }
@@ -151,14 +151,14 @@
   }
 
   function incidentFromPage(body) {
-    var on = fieldValue('pc-incident-on') === true;
+    var on = fieldValue('pcl-incident-on') === true;
     return {
       occurred: on,
-      who: on ? fieldValue('pc-incident-who') : '',
-      what: on ? fieldValue('pc-incident-what') : '',
-      firstAid: on && fieldValue('pc-incident-aid') === true,
-      parentNotified: on && fieldValue('pc-incident-parent') === true,
-      managerNotified: on && fieldValue('pc-incident-manager') === true,
+      who: on ? fieldValue('pcl-incident-who') : '',
+      what: on ? fieldValue('pcl-incident-what') : '',
+      firstAid: on && fieldValue('pcl-incident-aid') === true,
+      parentNotified: on && fieldValue('pcl-incident-parent') === true,
+      managerNotified: on && fieldValue('pcl-incident-manager') === true,
     };
   }
 

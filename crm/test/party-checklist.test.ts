@@ -106,10 +106,10 @@ test('the staff party page shows a Checklist tab for a Go Ninja party, with tap 
   }
   assert.match(html, /Last Party Only/);
   assert.doesNotMatch(html, PHONE_LINK);
-  html = await page.press('pc-initial', { 'data-n': '2' });
+  html = await page.press('pcl-initial', { 'data-n': '2' });
   assert.equal(page.calls.filter(call => call.method === 'POST' && call.path.endsWith('/steps/2')).length, 1);
   assert.match(html, /Undo/);
-  html = await page.press('pc-undo', { 'data-n': '2' });
+  html = await page.press('pcl-undo', { 'data-n': '2' });
   assert.equal(page.calls.filter(call => call.path.endsWith('/undo')).length, 1);
 });
 

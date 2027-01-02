@@ -8,7 +8,7 @@
  *   PATCH /v1/parties/bookings/:id/checklist/steps/:key
  *   POST  /v1/parties/bookings/:id/checklist/steps/:key/undo
  *
- * Switch: crm_feature_flags.party_checklist (PARTY_CHECKLIST_ENABLED), default off.
+ * Switch: crm_feature_flags.party_checklist, default off. The Worker needs no new binding.
  * Slack summary: crm_feature_flags.party_checklist_slack, default off. There is no
  * party Slack post path in the CRM, so a completion never posts.
  *

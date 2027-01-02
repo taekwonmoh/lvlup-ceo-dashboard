@@ -363,7 +363,7 @@
     var check = checklist(ctx, p.id);
     var checkOn = check.body && check.body.on === true;
     if (checkOn) {
-      html += '<div class="pd-tabs pc-tabs" role="group" aria-label="Party page">' +
+      html += '<div class="pd-tabs pcl-tabs" role="group" aria-label="Party page">' +
         button(ctx, 'pd-tab', 'Party', { 'data-tab': 'party', 'aria-pressed': S.tab !== 'checklist' ? 'true' : 'false' }, 'chip' + (S.tab !== 'checklist' ? ' on' : '')) +
         button(ctx, 'pd-tab', 'Checklist', { 'data-tab': 'checklist', 'aria-pressed': S.tab === 'checklist' ? 'true' : 'false' }, 'chip' + (S.tab === 'checklist' ? ' on' : '')) +
         '</div>';
@@ -893,7 +893,7 @@
   function handle(act, node, ctx) {
     // The refund window closed. What is still to give back may be different now.
     if (act === 'tx-refund-close') { stale(); return false; }
-    if (act.indexOf('pd-') !== 0 && act.indexOf('pc-') !== 0) return false;
+    if (act.indexOf('pd-') !== 0 && act.indexOf('pcl-') !== 0) return false;
     if (!signedIn(ctx)) return true;
     var at = function (key) { return node.getAttribute(key) || ''; };
     var s = S.sheet;
@@ -907,7 +907,7 @@
     if (act === 'pd-board') { go(ctx, 'board'); return true; }
     if (act === 'pd-party') { go(ctx, 'party', at('data-id')); return true; }
     if (act === 'pd-tab') { S.tab = at('data-tab') === 'checklist' ? 'checklist' : 'party'; ctx.render(); return true; }
-    if (act.indexOf('pc-') === 0) { checkAct(act, node, ctx); return true; }
+    if (act.indexOf('pcl-') === 0) { checkAct(act, node, ctx); return true; }
     if (act === 'pd-copy') { copy(ctx, at('data-from')); return true; }
     if (act === 'pd-qr') { openQr(ctx); return true; }
     if (act === 'pd-qr-save') { if (s && s.kind === 'qr' && s.picture) saveQr(ctx, s); return true; }
@@ -1026,13 +1026,13 @@
   /** Keeps what is typed, so a redraw loses nothing. The card is never kept here. */
   function onInput(target, ctx) {
     var id = target.id || '';
-    if (id.indexOf('pc-') === 0) {
+    if (id.indexOf('pcl-') === 0) {
       var p = current();
       var kit = root.CrmPartyChecklist;
       if (!p || !kit) return true;
-      if (id === 'pc-last-party') {
-        checkAct('pc-last', { getAttribute: function () { return target.checked ? '1' : '0'; } }, ctx);
-      } else if (id === 'pc-incident-on') {
+      if (id === 'pcl-last-party') {
+        checkAct('pcl-last', { getAttribute: function () { return target.checked ? '1' : '0'; } }, ctx);
+      } else if (id === 'pcl-incident-on') {
         var row = S.cache['check|' + p.id];
         if (row && row.body) { row.body.incident = Object.assign({}, row.body.incident || {}, { occurred: !!target.checked }); ctx.render(); }
       }
@@ -1081,27 +1081,27 @@
         ctx.render();
       });
     };
-    if (act === 'pc-initial') {
-      var extra = kit.fieldValue('pc-extra-' + n);
-      var note = kit.fieldValue('pc-note-' + n);
+    if (act === 'pcl-initial') {
+      var extra = kit.fieldValue('pcl-extra-' + n);
+      var note = kit.fieldValue('pcl-note-' + n);
       send('POST', path + '/steps/' + encodeURIComponent(n), { extra: extra || undefined, note: note || undefined });
       return;
     }
-    if (act === 'pc-undo') { send('POST', path + '/steps/' + encodeURIComponent(n) + '/undo', {}); return; }
-    if (act === 'pc-save-note') { send('PATCH', path + '/steps/' + encodeURIComponent(n), { note: kit.fieldValue('pc-note-' + n) }); return; }
-    if (act === 'pc-skip-photo') { send('PATCH', path, { photoSkipped: true }); return; }
-    if (act === 'pc-complete') { send('POST', path + '/complete', {}, function () { flash('Checklist complete.'); }); return; }
-    if (act === 'pc-save-fields') {
-      send('PATCH', path, { tip: kit.fieldValue('pc-tip'), suppliesLow: kit.fieldValue('pc-supplies'), incident: kit.incidentFromPage() });
+    if (act === 'pcl-undo') { send('POST', path + '/steps/' + encodeURIComponent(n) + '/undo', {}); return; }
+    if (act === 'pcl-save-note') { send('PATCH', path + '/steps/' + encodeURIComponent(n), { note: kit.fieldValue('pcl-note-' + n) }); return; }
+    if (act === 'pcl-skip-photo') { send('PATCH', path, { photoSkipped: true }); return; }
+    if (act === 'pcl-complete') { send('POST', path + '/complete', {}, function () { flash('Checklist complete.'); }); return; }
+    if (act === 'pcl-save-fields') {
+      send('PATCH', path, { tip: kit.fieldValue('pcl-tip'), suppliesLow: kit.fieldValue('pcl-supplies'), incident: kit.incidentFromPage() });
       return;
     }
-    if (act === 'pc-last') { send('PATCH', path, { lastParty: node.getAttribute('data-on') === '1' }); }
+    if (act === 'pcl-last') { send('PATCH', path, { lastParty: node.getAttribute('data-on') === '1' }); }
   }
 
   /** A redraw replaces every box. The typed card stays in the boxes, in this page only. */
   function keep() {
     var active = document.activeElement;
-    var focus = active && active.id && (active.id.indexOf('pd-') === 0 || active.id.indexOf('pc-') === 0) ? active.id : '';
+    var focus = active && active.id && (active.id.indexOf('pd-') === 0 || active.id.indexOf('pcl-') === 0) ? active.id : '';
     var rows = CARD.map(function (id) { var node = el(id); return node && node.value ? [id, node.value] : null; }).filter(Boolean);
     if (!focus && !rows.length) return null;
     var from = null;
