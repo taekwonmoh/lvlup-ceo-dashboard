@@ -29,6 +29,7 @@ import { FRESH, withTx, type Sql, type SqlPool } from './query.ts';
 import { emailSaleReceipt } from './sale-receipt.ts';
 import { giveBack, isFree, lockSlots, NOTHING, setSlot, takeTime, whenSql, type PartyEnv, type PartyPrice, type PartySettings, type Slot } from './party-times.ts';
 import { giveShortCodes } from './party-short.ts';
+import { sendPaidPartyConfirmation } from './party-host-mail.ts';
 import {
   cancelRuleWords, dollars, guestLink, hostGoodToKnow, hostLink, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PACKAGE, PARTY_PHONE, PARTY_TEXT,
   partyPlace, partyWhen, SET_UP_MINUTES, type Child, type Confirmation, type PaidHow, type PartyDetails, type PartyQuote,
@@ -370,6 +371,14 @@ export async function chargeParty(pool: SqlPool, env: PartyEnv, deps: PartyDeps,
       const { paymentRef } = await recordGatewayPayment(pool, { ...payment, methodLabel, brand: result.brand, last4: result.last4, transactionId: result.transactionId });
       const saved = await withTx(pool, client => settlePartyOrder(client, claimKey, { charged: true, transactionId: result.transactionId, methodLabel, last4: result.last4 }));
       if (host.email !== PARTY_EMAIL) await emailSaleReceipt(pool, deps.followUp, paymentRef, undefined, true);
+      // Confirmation is a separate email. A failure here never changes the payment or the receipt.
+      if (input.channel === 'online' && saved?.bookingId) {
+        try {
+          await sendPaidPartyConfirmation(pool, saved.bookingId, { followUp: deps.followUp });
+        } catch (mailErr) {
+          console.error(JSON.stringify({ event: 'party_host_confirmation_failed', bookingId: saved.bookingId, message: mailErr instanceof Error ? mailErr.message.slice(0, 200) : 'unknown' }));
+        }
+      }
       return await partyAnswer(pool, saved!, settings, deps);
     } catch (err) {
       // The claim is approved, so the next look at this order, or the daily jobs, finish it.
