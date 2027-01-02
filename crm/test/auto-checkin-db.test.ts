@@ -840,15 +840,15 @@ test('the 5 minute timer never runs the daily jobs, and an unknown timer runs no
   try {
     await runTimer({ cron: AUTO_CHECKIN_CRON }, watched, env());
     // Who to check in, whether a free class message is on, whether first-class follow-ups are on, whether member messages are on, whether newsletters are on, whether
-    // messages to instructors are on, then whether family requests and the family account emails are on, then whether badges are on. Nothing else.
+    // messages to instructors are on, then whether family requests and the family account emails are on, then party host mail, then whether badges are on. Nothing else.
     assert.deepEqual(
       [seen.length, /auto_checkin_on/.test(seen[0]), /from first_class_settings/.test(seen[1]), /select enabled from crm_feature_flags where key = \$1/.test(seen[2] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[3] || ''), /select enabled from crm_feature_flags where key = \$1/.test(seen[4] || ''), /select enabled, .* from crm_feature_flags where key = \$1/.test(seen[5] || ''),
         seen.slice(6).every(sql => /from crm_feature_flags/.test(sql))],
-      [9, true, true, true, true, true, true, true]);
-    // The one before the last asks for all switches at once. The last is badges, which stops there while its switch is off.
+      [10, true, true, true, true, true, true, true]);
+    // The family mail asks for all switches at once. Then party host mail, then badges. Each stops while its switch is off.
     assert.deepEqual(keys.slice(0, 5), ['first_class_followups', 'member_automations', 'newsletter_studio', 'lesson_alerts', 'family_links']);
     assert.ok((keys[5] as string[]).includes('family_logins'));
-    assert.deepEqual(keys.slice(6), ['achievements']);
+    assert.deepEqual(keys.slice(6), ['party_host_emails', 'achievements']);
     assert.ok(!seen.some(sql => /billing|job_runs/.test(sql)));
     seen.length = 0;
     for (const cron of ['*/15 * * * *', '* * * * *', undefined]) await runTimer({ cron }, watched, env());

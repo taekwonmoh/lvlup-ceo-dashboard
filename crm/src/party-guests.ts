@@ -32,7 +32,7 @@ import { minutesBefore } from './party-orders.ts';
 import { partySettings, whenSql, type PartyEnv, type PartySettings } from './party-times.ts';
 import {
   cancelRuleWords, COUNTS_FROM_AGE, EXTRA_CHILD_CENTS, guestGoodToKnow, guestLink, hostGoodToKnow, INCLUDED_CHILDREN, MAX_CHILDREN, PARTY_EMAIL, PARTY_PHONE, PARTY_TEXT,
-  partyPlace, SET_UP_MINUTES,
+  partyChildFirstName, partyPlace, partyPublicName, SET_UP_MINUTES,
 } from './party-words.ts';
 import { GUEST_SHORT, HOST_SHORT } from './party-short.ts';
 import { assertRateLimit, networkOf, takeGuess } from './public-guard.ts';
@@ -124,8 +124,7 @@ const schoolBrand = (locationId: string): 'goninja' | 'lvlup' => (locationId ===
 
 /** First names only. The title staff or Kiki gave the party often has the last name of the child, so it stays on the host page. */
 function guestNames(party: PartyRow): { childFirst: string; title: string; secondChildFirst: string | null } {
-  const { first } = birthdayChild(party);
-  return { childFirst: first, title: first ? `${first}'s Birthday Party` : 'Birthday Party', secondChildFirst: secondFirst(party) };
+  return { childFirst: partyChildFirstName(party), title: partyPublicName(party), secondChildFirst: secondFirst(party) };
 }
 
 /** Everything a stranger could read who guesses the short name. Think of that before adding to it. */
