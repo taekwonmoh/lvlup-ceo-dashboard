@@ -32,6 +32,8 @@
  * result carries `charged: false`.
  */
 import { canSeeLocation, type Actor } from './auth.ts';
+import { confirmOwnBookingQuietly } from './booking-confirm-emails.ts';
+import type { OutboundDeps } from './outbound.ts';
 import { chicagoToday, dayLabel } from './dates.ts';
 import { mayShowBought, payersOf } from './payer-scope.ts';
 import { deskEventPayments } from './desk-due.ts';
@@ -1781,7 +1783,8 @@ export async function handleFamilyBooking(input: {
   actor: Actor | null;
   pool: SqlPool;
   env: FamilyBookingEnv;
-  deps?: CheckoutDeps;
+  /** `notices` is set in tests, so no email leaves. */
+  deps?: CheckoutDeps & { notices?: OutboundDeps };
 }): Promise<{ status: number; body: unknown }> {
   const { method, parts, body, actor, pool, env, deps = {} } = input;
   const search = input.search || new URLSearchParams();
@@ -1828,6 +1831,10 @@ export async function handleFamilyBooking(input: {
         sessionId: body.sessionId ?? body.session_id,
         memberIds: body.memberIds ?? body.member_ids,
       });
+      // "Email me when I book a class", for a sign-in that turned it on. The seats are saved by now.
+      if (result.mode === 'live' && result.persisted) {
+        await confirmOwnBookingQuietly(pool, env, { actor, sessionId: result.sessionId, results: result.results, ...(deps.notices ? { deps: deps.notices } : {}) });
+      }
       return { status: 200, body: { booking: result, charges: false } };
     }
     const result = await registerFamilyForEvent(pool, env, {

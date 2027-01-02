@@ -26,4 +26,4 @@ Group photos are not stored yet. Staff can skip the photo. Slack is not posted.
 
 ## Database
 
-Migration `317_party_checklist.sql` adds `party_checklist_runs` and `party_checklist_steps`. Apply it by hand to the test database first. Do not run it on production from this change.
+Migration `320_party_checklist.sql` adds `party_checklist_runs` and `party_checklist_steps`. Apply it by hand to the test database first. Do not run it on production from this change.

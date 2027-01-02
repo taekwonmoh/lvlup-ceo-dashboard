@@ -8,20 +8,20 @@ import { BADGES, GROUPS, isAwarded } from '../src/achievement-badges.ts';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 // The families' app has the same block of text: lvlupma-website members/crm-preview/portal-badge-art.js, checked there against this same value.
-const ART_FINGERPRINT = 'f19ddb3292068e062c47f6c3abe613a7b251d921b6d8d3387b6c443ab966eb8b';
+const ART_FINGERPRINT = 'ee1bb941a71926c1f7f31633250fcf766df2882b46e01cf0055823107ef8b791';
 
 const top = (over = {}) => ({
-  on: true, groups: GROUPS, canAward: true, canSetRewards: false, schools: [{ id: 'waunakee', name: 'Waunakee' }],
-  badges: BADGES.map(badge => ({ key: badge.key, group: badge.group, name: badge.name, how: badge.how, need: badge.need || null, given: isAwarded(badge), reward: { reward: '', on: false, fromDay: null } })),
+  on: true, groups: GROUPS, canAward: true, schools: [{ id: 'waunakee', name: 'Waunakee' }],
+  badges: BADGES.map(badge => ({ key: badge.key, group: badge.group, name: badge.name, how: badge.how, need: badge.need || null, given: isAwarded(badge) })),
   ...over,
 });
 const student = (over = {}) => ({
   id: 'kid-1', name: 'Ana <b>Alder', school: 'Waunakee', status: 'active',
   earned: [
-    { id: 'a1', key: 'classes_25', earnedOn: '2026-11-20', fresh: false, note: null, given: false, reward: { words: 'LVLUP patch', handedOut: false } },
-    { id: 'a2', key: 'respect', earnedOn: '2026-10-02', fresh: false, note: 'Helped a new student.', given: true, by: 'coach@example.test', reward: null },
+    { id: 'a1', key: 'classes_25', earnedOn: '2026-11-20', fresh: false, note: null, given: false },
+    { id: 'a2', key: 'respect', earnedOn: '2026-10-02', fresh: false, note: 'Helped a new student.', given: true, by: 'coach@example.test' },
   ],
-  next: [{ key: 'classes_50', have: 31, need: 50, reward: null }],
+  next: [{ key: 'classes_50', have: 31, need: 50 }],
   numbers: { classes: 31, streak: 2, bestStreak: 6, years: 0 },
   ...over,
 });
@@ -98,7 +98,7 @@ test('find a student, give a character badge with a note, and take it back with 
   assert.match(html, /data-id="respect" aria-pressed="false" disabled>[\s\S]+Has it/, 'a badge the student has cannot be given twice');
   assert.match(html, /given by coach@example\.test[\s\S]+“Helped a new student\.”[\s\S]+data-act="bg-take" data-id="a2"/);
   assert.doesNotMatch(html, /data-act="bg-take" data-id="a1"/, 'a badge that was earned has no Take back');
-  assert.match(html, /Reward owed: LVLUP patch/);
+  assert.doesNotMatch(html, /reward/i);
   assert.match(html, /Fifty Strong[\s\S]+31 of 50/);
   assert.doesNotMatch(html, /bg-give/, 'no button until a badge is picked');
 
@@ -133,36 +133,33 @@ test('a login that may not give badges sees them and has no button, and what the
   assert.match(await refused.page(), /role="alert">Ana already has Leadership\./);
 });
 
-test('rewards: the list to hand out, and owners write what a badge comes with', async () => {
-  const withReward = top({ canSetRewards: true });
-  withReward.badges.find(badge => badge.key === 'classes_100')!.reward = { reward: 'LVLUP patch', on: true, fromDay: null } as never;
+test('badges are virtual only: no Rewards tab, no reward settings, and nothing about a reward even when an old answer has one', async () => {
+  // An answer shaped like the one before this release, with rewards in it.
+  const old = top({ canSetRewards: true }) as any;
+  old.badges.forEach((badge: any) => { badge.reward = { reward: 'LVLUP patch', on: true, fromDay: null }; });
   const ui = boot({
-    'GET /v1/achievements': withReward,
-    'GET /v1/achievements/rewards': { show: 'owed', rows: [{ id: 'r1', studentId: 'kid-2', student: 'Ben Birch', school: 'Waunakee', badgeKey: 'classes_100', badge: 'Century Club', earnedOn: '2026-12-01', reward: 'LVLUP patch' }] },
-    'POST /v1/achievements/r1/reward': { ok: true, state: 'given', charged: false, sent: false }, 'POST /v1/achievements/settings': withReward,
+    'GET /v1/achievements': old,
+    'GET /v1/achievements/member/kid-1': { student: student({ earned: [{ id: 'a1', key: 'classes_25', earnedOn: '2026-11-20', given: false, reward: { words: 'LVLUP patch', handedOut: false } }], next: [{ key: 'classes_50', have: 31, need: 50, reward: 'A water bottle' }] }), canAward: true },
   });
-  await ui.page();
-  await ui.press('bg-view', { 'data-id': 'rewards' });
   let html = await ui.page();
-  assert.match(html, /Ben Birch[\s\S]+Century Club · earned Dec 1, 2026[\s\S]+LVLUP patch[\s\S]+data-state="given"[^>]*>Handed out[\s\S]+data-state="skipped"/);
-  assert.match(html, /never changes a bill and never sends a message/);
-  await ui.press('bg-reward', { 'data-id': 'r1', 'data-state': 'given' });
-  assert.deepEqual(ui.calls.find(call => call.method === 'POST'), { path: '/v1/achievements/r1/reward', method: 'POST', body: { state: 'given' } });
-
+  assert.match(html, /data-id="give"[^>]*>Students<[\s\S]+data-id="set"[^>]*>All badges</);
+  assert.equal((html.match(/data-act="bg-view"/g) || []).length, 2);
+  assert.doesNotMatch(html, /reward/i);
+  // An old link to the Rewards tab lands on Students.
+  await ui.press('bg-view', { 'data-id': 'rewards' });
+  assert.match(await ui.page(), /Find a LVLUP student/);
+  await ui.press('bg-student', { 'data-id': 'kid-1' });
+  html = await ui.page();
+  assert.match(html, /Warming Up[\s\S]+Fifty Strong/);
+  assert.doesNotMatch(html, /reward|patch|water bottle/i);
   await ui.press('bg-view', { 'data-id': 'set' });
   html = await ui.page();
-  assert.equal((html.match(/data-act="bg-save"/g) || []).length, BADGES.length);
-  assert.match(html, /data-bg-set="classes_100"[\s\S]+?value="LVLUP patch"[\s\S]+?type="checkbox" data-bg-f="on" checked/);
-  const box = { querySelector: (selector: string) => ({ '[data-bg-f="reward"]': { value: ' A shirt ' }, '[data-bg-f="on"]': { checked: true }, '[data-bg-f="fromDay"]': { value: '2027-01-01' } } as any)[selector] };
-  ui.fields['[data-bg-set="classes_250"]'] = box;
-  await ui.press('bg-save', { 'data-id': 'classes_250' });
-  assert.deepEqual(ui.calls.filter(call => call.method === 'POST')[1].body, { badgeKey: 'classes_250', reward: ' A shirt ', on: true, fromDay: '2027-01-01' });
-
-  // Somebody who is not an owner reads the list and has nothing to save.
-  const desk = boot({ 'GET /v1/achievements': top() });
-  await desk.page();
-  await desk.press('bg-view', { 'data-id': 'set' });
-  html = await desk.page();
-  assert.doesNotMatch(html, /bg-save|<input/);
-  assert.match(html, /An owner sets what a badge comes with/);
+  assert.match(html, /Every badge a LVLUP student can earn\. A badge shows in the family’s app and comes with nothing to hand out\./);
+  for (const badge of BADGES) assert.ok(html.includes(badge.name.replace(/&/g, '&amp;')), badge.name);
+  assert.doesNotMatch(html, /reward|patch|<input|bg-save|type="checkbox"/i);
+  assert.deepEqual(ui.calls.filter(call => /reward|settings/.test(call.path)), [], 'no reward address is asked for');
+  assert.doesNotMatch(read('../ui/achievements.js') + read('../ui/achievements.css'), /reward|bg-gift|bg-set\b/i);
+  assert.doesNotMatch(read('../ui/staff.js'), /rewards to hand out/);
+  // The Worker has no reward address left.
+  assert.doesNotMatch(read('../src/achievements.ts'), /achievements\/rewards|\/reward'|saveSetting|rewardList|achievement_rewards\b(?! of migration)/);
 });

@@ -1,4 +1,4 @@
--- Undo 317: the party checklist tables and its two switches go. Checklist rows are deleted
+-- Undo 320: the party checklist tables and its two switches go. Checklist rows are deleted
 -- with the tables, so copy them first if they should be kept. No party booking, payment, or
 -- guest row changes. Every other switch and its name stay. Safe to run twice.
 drop table if exists party_checklist_steps;

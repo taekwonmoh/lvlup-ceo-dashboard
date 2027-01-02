@@ -4,18 +4,20 @@ Switch `achievements` in `crm_feature_flags`. Off until the owner turns it on. W
 
 LVLUP only. Go Ninja students have no badges, and Go Ninja classes, camps and events do not count.
 
+A badge is virtual only. It shows in the families' app and on the staff page, and it comes with nothing to hand out: no patch, no prize, no discount. No screen and no address says anything about a reward.
+
 ## What is where
 
 | Piece | File |
 |---|---|
 | The badge list and the counting rules (no database) | `crm/src/achievement-badges.ts` |
 | Reading the history, saving, the routes, the timer step | `crm/src/achievements.ts` |
-| Tables and the switch | `crm/migrations/312_achievements.sql`, undo in `crm/migrations/undo/` |
+| Tables and the switch | `crm/migrations/312_achievements.sql`, undo in `crm/migrations/undo/`. The reward columns and `achievement_rewards` in it are not used. |
 | Staff page `#badges` | `crm/ui/achievements.js`, `achievements.css`, pictures in `badge-art.js` |
 | Families' page | lvlupma-website `members/crm-preview/portal-achievements.js`, pictures in `portal-badge-art.js` |
 | What the families' app may ask for | lvlupma-website `functions/_lib/crm-member-proxy.js` |
 
-## The 25 badges
+## The 26 badges
 
 - **Showing up:** first class, 25, 50, 100, 250, 500 classes.
 - **Consistency:** 4, 12 and 26 weeks in a row. A week is Monday to Sunday. One missed week does not break a run (`STREAK_GRACE_WEEKS`); two in a row do.
@@ -23,7 +25,7 @@ LVLUP only. Go Ninja students have no badges, and Go Ninja classes, camps and ev
 - **Competitor:** 1 and 5 tournaments.
 - **Community:** 1 and 5 events, a camp, a family the student's family sent who joined.
 - **Character:** Respect, Leadership, Perseverance, Helping Hand. Given by a person, never counted.
-- **Loyalty:** 1, 3 and 5 years.
+- **Loyalty:** 1, 3, 5 and 10 years.
 
 Names, wording and numbers are in `BADGES` in `achievement-badges.ts`. A new badge also needs a picture in both art files.
 
@@ -56,14 +58,14 @@ Never on a plain page load of the staff app. A student's numbers are kept in `me
 | See their own students' badges | The family. A student login sees only that student. No list of other families exists. |
 | See a student's badges | Staff, at their schools. |
 | Give or take back a character badge | A coach, a school lead or an owner. Taking back needs a reason. Both are in `audit_log`. A student holds each character badge once. |
-| Mark a reward handed out, not needed, or put it back | Staff at that school. |
-| Write what a badge comes with | An owner. |
 
-## Rewards
+Nothing here charges, discounts, makes a promo code or sends a message.
 
-No badge has a reward until an owner writes one on Badges, All badges, and turns it on. An optional day limits it to badges earned from that day on; empty means every student who ever earned the badge is on the list.
+## Rewards were taken out
 
-The list "To hand out" is every earned badge whose reward is on and not yet handed out. Nothing here charges, discounts, makes a promo code or sends a message. A Pro Shop discount as a reward is words on the list until somebody gives it by hand.
+The first release had a Rewards tab for staff and a place for owners to write what a badge comes with. Both are gone, with their addresses (`/v1/achievements/rewards`, `/v1/achievements/:id/reward`, `/v1/achievements/settings`), which now answer 404 like any address that does not exist.
+
+Migration 312 was already applied, so its reward columns on `member_achievements` (`reward_state`, `reward_text`, `reward_by`, `reward_at`) and its table `achievement_rewards` stay in the database. Nothing reads or writes them. Anything saved there before is kept and shown nowhere.
 
 ## Turning it on
 
@@ -71,7 +73,7 @@ The list "To hand out" is every earned badge whose reward is on and not yet hand
 2. Deploy the Worker.
 3. Publish the staff pages.
 4. Publish lvlupma-website (the app files and the proxy).
-5. Write the rewards, if any, then set the switch `achievements` on.
+5. Set the switch `achievements` on.
 
 Old app with the new Worker: nothing asks for badges. New app with an old Worker, or with the switch off: the app gets 404 and shows nothing.
 

@@ -1,4 +1,4 @@
--- 317: the Go Ninja party playbook checklist, saved on each party booking.
+-- 320: the Go Ninja party playbook checklist, saved on each party booking.
 -- One switch, off: crm_feature_flags.party_checklist (PARTY_CHECKLIST_ENABLED).
 -- A second switch, off: crm_feature_flags.party_checklist_slack. Slack is not posted
 -- from this file. The Worker that is live today does not know these names.
@@ -10,7 +10,7 @@
 --
 -- Additive. No existing table or row is changed or removed. Nothing is charged or sent.
 -- Apply by hand, to the TEST database first. Do not run npm run migrate against production.
--- Undo: migrations/undo/317_party_checklist.sql.
+-- Undo: migrations/undo/320_party_checklist.sql.
 --
 -- The list of switch names only grows: every name it allows now and every name stored stays allowed.
 do $$

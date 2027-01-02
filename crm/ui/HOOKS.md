@@ -220,12 +220,12 @@ The price sheet, at `#prices`, on both sides. In no menu and never asked for unt
 
 ## window.CrmBadges (achievements.js), acts `bg-`, and window.CrmBadgeArt (badge-art.js)
 
-Badges (LVLUP achievements), at `#badges`, in the LVLUP menu only. In no menu and never asked for until `CrmTools.flag('achievements')` is true. Everything comes from `/v1/achievements` (`src/achievements.ts`, and `docs/crm/ACHIEVEMENTS.md`): the badge list with names and words, one student's badges, the rewards to hand out, and what this login may do (`canAward`, `canSetRewards`). The page works out nothing. Nothing on it charges, discounts or sends.
+Badges (LVLUP achievements), at `#badges`, in the LVLUP menu only. In no menu and never asked for until `CrmTools.flag('achievements')` is true. Everything comes from `/v1/achievements` (`src/achievements.ts`, and `docs/crm/ACHIEVEMENTS.md`): the badge list with names and words, one student's badges, and what this login may do (`canAward`). The page works out nothing. A badge is virtual only: nothing on the page is about a reward, and nothing on it charges, discounts or sends.
 
 | Call | When |
 |---|---|
 | `on()` | The switch is on. `tabAllowed('badges')` in `staff.js` reads it. |
-| `page(ctx)` | The page: Students (find one, give or take back a character badge), Rewards (to hand out, handed out), All badges (owners write what a badge comes with). |
+| `page(ctx)` | The page: Students (find one, give or take back a character badge), All badges (the list, read only). |
 | `handle(act, el, ctx)` | Every tap. The search box listens for typing by itself and redraws only the list under it. |
 | `reset()` | Another person signed in. |
 
